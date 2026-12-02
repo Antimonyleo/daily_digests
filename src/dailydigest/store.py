@@ -8,7 +8,7 @@ import sys
 import uuid
 import zlib
 from collections.abc import Iterable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1434,14 +1434,15 @@ def load_publication_companions(rows: Iterable[ItemRow]) -> dict[int, list[dict]
         return companion_entries(parents, _publication_companion_rows(session))
 
 
-def exclude_publication_companions(rows: list[ItemRow]) -> list[ItemRow]:
+def exclude_publication_companions(rows: list[ItemRow], *, session: Session | None = None) -> list[ItemRow]:
     """Also suppress generic copies of companions evidenced by an older source."""
     from .dedupe import candidate_identity_keys
     from .publications import is_companion
 
     if not rows:
         return []
-    init_db()
+    if session is None:
+        init_db()
 
     def durable_keys(row):
         try:
@@ -1452,9 +1453,9 @@ def exclude_publication_companions(rows: list[ItemRow]) -> list[ItemRow]:
             # guessed identity. Explicit companion metadata still applies.
             return set()
 
-    with session_scope() as session:
+    with (nullcontext(session) if session is not None else session_scope()) as read_session:
         companion_keys = {
-            key for row in _publication_companion_rows(session) if is_companion(row)
+            key for row in _publication_companion_rows(read_session) if is_companion(row)
             for key in durable_keys(row)
         }
     return [row for row in rows if not is_companion(row)

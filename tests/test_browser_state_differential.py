@@ -224,6 +224,36 @@ def test_real_mutating_routes_match_full_private_export_after_writer_flush(track
     _assert_real_writer_matches(checkpoints)
 
 
+def test_reading_study_preserves_archived_and_recorded_slates_with_one_connection(tracked_app):
+    app = tracked_app
+    recorded_day = '2026-05-06'
+    with app.store.session_scope() as session:
+        session.add(app.store.DigestRow(id=recorded_day, item_count=1))
+        session.flush()
+        session.add(app.store.DigestItemRow(digest_id=recorded_day, item_id=app.item_id, item_label='R1'))
+        session.add(app.store.VoteRow(item_id=app.item_id, value=1, grade=70))
+
+    engine = app.store._ENGINE
+
+    def database_contents():
+        with engine.connect() as connection:
+            return list(connection.connection.driver_connection.iterdump())
+
+    contents = database_contents()
+    engine.dispose()
+    cold_generation = app.runtime.state_generation()
+    response = _request(app, 'GET', '/reading/study')
+    assert response['status'] == 200
+    for day in ('2026-05-05', recorded_day):
+        assert f'<th scope="row">{day}</th><td>1</td><td>1</td><td>0</td>' in response['body']
+    # A cold physical connection invalidates the snapshot for possible WAL recovery.
+    assert app.runtime.state_generation() == cold_generation + 1
+    pooled_generation = app.runtime.state_generation()
+    assert _request(app, 'GET', '/reading/study')['body'] == response['body']
+    assert app.runtime.state_generation() == pooled_generation
+    assert database_contents() == contents
+
+
 def test_mid_brew_uncommitted_transaction_defers_snapshot_and_restores_after_commit(tracked_app):
     app = tracked_app
     # A browser job can yield for HTTP/embeddings with a SQLite transaction open.

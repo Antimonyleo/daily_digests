@@ -80,7 +80,8 @@ def recent_usefulness(limit: int = 14) -> list[dict]:
                   .order_by(ItemRow.id))
         rows.extend(session.execute(legacy))
         unique_rows = {row.id: row for _, _, row in rows}
-        visible_ids = {row.id for row in exclude_publication_companions(list(unique_rows.values()))}
+        visible = exclude_publication_companions(list(unique_rows.values()), session=session)
+        visible_ids = {row.id for row in visible}
         latest_first = (
             select(VoteRow.item_id, VoteRow.value, VoteRow.grade)
             .where(VoteRow.item_id.in_(visible_ids))
