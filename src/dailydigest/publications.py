@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 _LABELS = {
@@ -57,6 +57,111 @@ def normalize_doi(value) -> str | None:
     while value.endswith(')') and value.count(')') > value.count('('):
         value = value[:-1]
     return value.lower() if _DOI.fullmatch(value) else None
+
+
+def article_doi(value) -> str | None:
+    """Read a record's own DOI from an identifier or a publisher's article URL."""
+    direct = normalize_doi(value)
+    if direct or not isinstance(value, str) or not value.lower().startswith(('https://', 'http://')):
+        return direct
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+    except ValueError:
+        return None
+    if not host:
+        return None
+    path = unquote(parsed.path).strip('/')
+    article = re.fullmatch(
+        r'(?:doi/(?:abs/|full/|pdf/|epdf/)?|articles?/|content/|(?:[\w-]+/)?(?:abstract|pdf)/)?'
+        r'(10\.\d{4,9}/.+)', path, re.I,
+    )
+    if article:
+        return normalize_doi(article[1])
+    if host in {'nature.com', 'www.nature.com'}:
+        nature = re.fullmatch(r'articles/([a-z0-9]+-[0-9]+-[0-9]+-[\da-z]+)', path, re.I)
+        if nature:
+            return normalize_doi('10.1038/' + nature[1])
+    if host == 'journals.plos.org' and re.fullmatch(r'[\w-]+/article', path):
+        identifiers = parse_qs(parsed.query).get('id', [])
+        if len(identifiers) == 1:
+            return normalize_doi(identifiers[0])
+    return None
+
+
+def recorded_version_links(payload) -> list[dict]:
+    """Read explicit edition links from decoded metadata or an archived features row."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return []
+    links = payload.get('publication_versions') if isinstance(payload, dict) else None
+    return [dict(link) for link in links if isinstance(link, dict)] if isinstance(links, list) else []
+
+
+def version_dois(link) -> set[str]:
+    return {doi for value in (link.get('doi'), link.get('url')) if (doi := article_doi(value))}
+
+
+def open_access_location(value) -> dict | None:
+    """Keep the landing page and version from an explicitly open index location."""
+    if not isinstance(value, dict) or value.get("is_oa") is not True:
+        return None
+    url = value.get("landing_page_url")
+    if not isinstance(url, str) or len(url) > 8000:
+        return None
+    url = url.strip()
+    if "\\" in url or any(c.isspace() or ord(c) < 32 for c in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+            return None
+        _ = parsed.port
+    except ValueError:
+        return None
+    location = {"is_oa": True, "landing_page_url": url}
+    if value.get("version") in ("submittedVersion", "acceptedVersion", "publishedVersion"):
+        location["version"] = value["version"]
+    return location
+
+
+def _copy_destination(value: str) -> str:
+    """Recognize common ways of linking to the same DOI or arXiv landing page."""
+    from .dedupe import _extract_arxiv_id, canonicalize_url
+
+    doi = normalize_doi(value)
+    if doi:
+        if doi.startswith("10.48550/arxiv."):
+            arxiv = _extract_arxiv_id("", doi.removeprefix("10.48550/arxiv."), "arxiv")
+            if arxiv:
+                return "arxiv:" + arxiv
+        return "doi:" + doi
+    try:
+        arxiv = _extract_arxiv_id(value, "", "")
+        return "arxiv:" + arxiv if arxiv else canonicalize_url(value)
+    except ValueError:
+        return ""
+
+
+def open_copy_link(row, version_links=()) -> dict[str, str] | None:
+    """Offer an indexed open copy only when existing links lead elsewhere."""
+    metadata = _metadata(row)
+    location = open_access_location(metadata.get("best_oa_location"))
+    if not location:
+        return None
+    url = location["landing_page_url"]
+    destination = _copy_destination(url)
+    shown = [_get(row, "url")]
+    shown.extend(link.get("doi") or link.get("url") for link in version_links)
+    if any(_copy_destination(value) == destination for value in shown if isinstance(value, str)):
+        return None
+    label = {"submittedVersion": "Read preprint", "acceptedVersion": "Read accepted manuscript",
+             "publishedVersion": "Read open publication"}.get(location.get("version"), "Read open copy")
+    if urlsplit(url).hostname in {"arxiv.org", "www.arxiv.org"}:
+        label += " on arXiv"
+    return {"url": url, "label": label}
 
 
 def retraction_label(row) -> str | None:
@@ -168,7 +273,17 @@ def companion_metadata(row) -> dict:
 
 def _identity_dois(row) -> set[str]:
     values = [_metadata(row).get('doi'), _get(row, 'external_id'), _get(row, 'url')]
-    return {doi for value in values if (doi := normalize_doi(value))}
+    return {doi for value in values if (doi := article_doi(value))}
+
+
+def work_search_dois(group) -> list[str]:
+    """Index a card's primary, sibling and historically recorded version DOIs."""
+    dois = _identity_dois(group.primary)
+    for row in group.versions:
+        dois.update(_identity_dois(row))
+    for link in group.links:
+        dois.update(version_dois(link))
+    return sorted(dois)
 
 
 def _retracted(row) -> bool:

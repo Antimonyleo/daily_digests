@@ -51,8 +51,9 @@ def _seed_votes_correlated_with_score(n_each: int = 10) -> None:
         feats.append((f"D{i}", down, 0.30, {"ranker_version": RANKER_VERSION}))
         actions.append((down, -1))
     store_mod.write_digest_features("2026-01-01", feats)
-    for item_id, value in actions:
-        votes_mod.record_vote_by_id(item_id, value)
+    # Score calibration consumes stored votes and does not use an embedding model.
+    with store_mod.session_scope() as session:
+        session.add_all(store_mod.VoteRow(item_id=iid, value=value) for iid, value in actions)
 
 
 def test_no_calibrator_returns_default_floor():
@@ -90,6 +91,36 @@ def test_fit_and_apply_calibrator():
     # the configured default.
     floor = adaptive_relevance_floor(0.58)
     assert 0.48 <= floor <= 0.78
+
+
+def test_manual_refresh_uses_the_calibrator_threshold_separately_from_preference_ranking():
+    _seed_votes_correlated_with_score(calib_mod.MIN_VOTES_FOR_CALIBRATION // 2)
+    status = votes_mod.lr_training_status()
+    assert status['ranking_status'] == 'cosine_baseline'
+    assert status['remaining_votes_for_lr'] > 0
+    assert status['can_train']
+    result = votes_mod.train_lr_ranker()
+    assert result['trained'] and result['calibrated_votes'] == calib_mod.MIN_VOTES_FOR_CALIBRATION
+    assert load_calibrator()['n'] == result['calibrated_votes']
+
+
+def test_manual_calibration_explains_missing_sign_and_same_policy_scores():
+    from dailydigest import web
+    from tests.test_web import _json_payload, _request
+
+    ids = [_insert_item(f'positive-{i}') for i in range(calib_mod.MIN_VOTES_FOR_CALIBRATION)]
+    with store_mod.session_scope() as session:
+        session.add_all(store_mod.VoteRow(item_id=iid, value=1) for iid in ids)
+    request = _request('POST', '/ranking/train', headers={'X-CSRF-Token': web._CSRF_TOKEN})
+    response = _json_payload(web.ranking_train(request))
+    assert not response['started']
+    assert 'both positive and negative' in response['message']
+    with store_mod.session_scope() as session:
+        session.query(store_mod.VoteRow).filter_by(item_id=ids[0]).one().value = -1
+    result = votes_mod.train_lr_ranker()
+    assert result['ok'] and not result['trained']
+    assert 'current ranking version' in result['message']
+    assert load_calibrator() is None
 
 
 def test_load_round_trip():

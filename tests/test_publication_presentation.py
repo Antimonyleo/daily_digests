@@ -3,7 +3,73 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from starlette.requests import Request
+
+
+def test_openalex_open_copy_survives_feed_deduplication_and_storage(monkeypatch):
+    from dailydigest import publications, store, web
+    from dailydigest.dedupe import dedupe_by_url
+    from dailydigest.ingest import openalex
+    from dailydigest.models import SourceSpec
+
+    journal = "https://doi.org/10.1103/fr2n-j76d"
+    preprint = "https://arxiv.org/abs/2509.07284"
+    location = {"is_oa": True, "version": "submittedVersion", "landing_page_url": preprint}
+    payload = {"id": "W1", "title": "Quantum Theory of Exciton Magnetic Moment",
+               "doi": journal, "best_oa_location": location}
+    monkeypatch.setattr(openalex, "_get_json", lambda *args: {"results": [payload], "meta": {"count": 1}})
+    item, = openalex.OpenAlexSource().fetch(SourceSpec(name="Physics", kind="openalex", section="research"))
+    expected = {"url": preprint, "label": "Read preprint on arXiv"}
+    assert publications.open_copy_link(item) == expected
+    publisher = item.model_copy(update={"source": "Publisher", "metadata": {"doi": "10.1103/fr2n-j76d"}})
+    representative, = dedupe_by_url([publisher, item])
+    assert publications.open_copy_link(representative) == expected
+    store.upsert_items([representative])
+    with store.session_scope() as session:
+        stored = session.query(store.ItemRow).one()
+        item_id = stored.id
+        assert publications.open_copy_link(stored) == expected
+        assert publications.open_copy_link(stored, [{"doi": "10.48550/arxiv.2509.07284", "url": preprint}]) is None
+    edition = "2026-11-17"
+    store.write_digest(edition, [("R1", item_id, .9)])
+    store.set_bookmark(item_id, True)
+    monkeypatch.setattr(web, "_digest_id", lambda: edition)
+    for route, path in ((web.index, "/"), (web.saved_items, "/saved")):
+        request = Request({"type": "http", "method": "GET", "path": path, "query_string": b"",
+                           "headers": [], "scheme": "http", "server": ("testserver", 80)})
+        html = route(request).body.decode()
+        assert f'href="{journal}"' in html
+        assert html.count(f'href="{preprint}"') == 1
+        assert ">Read preprint on arXiv</a>" in html
+    item.url = "https://doi.org/10.48550/arXiv.2509.07284"
+    assert publications.open_copy_link(item) is None
+
+
+def test_open_copy_checks_the_links_actually_displayed():
+    from dailydigest.publications import open_copy_link
+
+    doi = "10.1234/example"
+    journal = f"https://doi.org/{doi}"
+    row = {"url": "https://pubmed.ncbi.nlm.nih.gov/1234/", "metadata": {
+        "doi": doi, "best_oa_location": {"is_oa": True, "version": "publishedVersion", "landing_page_url": journal},
+    }}
+    assert open_copy_link(row) == {"url": journal, "label": "Read open publication"}
+    assert open_copy_link(row, [{"doi": doi}]) is None
+
+
+@pytest.mark.parametrize("location", [
+    None, {"is_oa": False, "landing_page_url": "https://arxiv.org/abs/2509.07284"},
+    {"is_oa": True, "landing_page_url": ""}, {"is_oa": True, "landing_page_url": "#"},
+    {"is_oa": True, "landing_page_url": "javascript:unusable"},
+    {"is_oa": True, "landing_page_url": "https://a:b@arxiv.org/abs/2509.07284"},
+    {"is_oa": True, "landing_page_url": "https://invalid hostname.example/paper"},
+])
+def test_missing_or_unusable_open_location_leaves_the_journal_link(location):
+    from dailydigest.publications import open_copy_link
+
+    row = {"url": "https://doi.org/10.1103/fr2n-j76d", "metadata": {"best_oa_location": location}}
+    assert open_copy_link(row) is None
 
 
 def _store_paper(store, *, title, doi, metadata, digest_id=None):

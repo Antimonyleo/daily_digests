@@ -9,7 +9,7 @@ import uuid
 import zlib
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -27,6 +27,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
+    case,
     create_engine,
     delete,
     event,
@@ -42,6 +43,7 @@ from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 
 from .config import SETTINGS, ensure_data_dir
 from .models import Item
+from .publications import article_doi, normalize_doi, recorded_version_links, version_dois
 
 
 def mark_private_state_changed(path: str | Path) -> None:
@@ -64,6 +66,15 @@ class SavedItem:
     published_at: datetime | None
     saved_at: datetime
     metadata: dict | None = None
+
+
+@dataclass(frozen=True)
+class BookmarkChange:
+    item_ids: list[int]
+    saved: bool
+    can_undo: bool = False
+    revisions: dict[int, str] = field(default_factory=dict)
+    refresh_required: bool = False
 
 
 class ItemRow(Base):
@@ -174,6 +185,16 @@ class BookmarkRow(Base):
     item = relationship("ItemRow")
 
     __table_args__ = (UniqueConstraint("item_id", name="uq_bookmarks_item_id"),)
+
+
+class BookmarkRemovalRow(Base):
+    """The last reversible Saved removal for this item, separate from active bookmarks."""
+    __tablename__ = "bookmark_removals"
+
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    bookmark_id = Column(Integer, index=True)
+    saved_at = Column(DateTime(timezone=True))
+    action = Column(String, nullable=False, index=True)
 
 
 class TeaDeckDayRow(Base):
@@ -475,6 +496,7 @@ def _engine():
 
         @event.listens_for(_ENGINE, "connect")
         def _set_sqlite_pragma(dbapi_conn, _record):
+            dbapi_conn.create_function("dd_article_doi", 1, article_doi, deterministic=True)
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA journal_mode=WAL")
@@ -664,19 +686,114 @@ def session_scope():
 
 def set_bookmark(item_id: int, saved: bool) -> bool:
     """Idempotently save or remove an item. False means the item does not exist."""
+    return change_bookmarks([int(item_id)], saved) is not None
+
+
+def _bookmark_item_key(item: ItemRow) -> str:
+    """Distinguish source records even when SQLite recycles their primary key."""
+    identity = json.dumps([item.id, item.source, item.external_id]).encode()
+    return hashlib.blake2b(identity, digest_size=16).hexdigest()
+
+
+def _bookmark_revision(item: ItemRow, bookmark: BookmarkRow, last_action: str | None) -> str:
+    """Identify both the record on the card and that particular save of it."""
+    stamp = bookmark.created_at.isoformat() if bookmark.created_at is not None else ""
+    generation = f"{bookmark.id}/{stamp}/{last_action or ''}".encode()
+    return _bookmark_item_key(item) + "." + hashlib.blake2b(generation, digest_size=16).hexdigest()
+
+
+def _change_saved_work(s: Session, item_id: int, saved: bool, action: str, revisions: tuple[str, ...]) -> BookmarkChange:
+    from .dedupe import group_publication_versions
+
+    # A receipt survives on each affected item, even if pruning has since
+    # deleted the displayed primary. Newly saved siblings can join the work
+    # between rendering and clicking Remove.
+    receipt = list(s.scalars(select(BookmarkRemovalRow).where(BookmarkRemovalRow.action == action)))
+    if saved and not receipt:
+        # No surviving action can establish that this numeric ID still belongs
+        # to the paper on the card. An expired Undo cannot confirm any save.
+        return BookmarkChange([], False, refresh_required=True)
+    # SQLite may reuse a pruned item's numeric ID for an unrelated paper.
+    # Once an action exists, its surviving receipts identify the original work.
+    anchors = {row.item_id for row in receipt} or {item_id}
+    sections = select(ItemRow.section).where(ItemRow.id.in_(anchors))
+    candidates = select(ItemRow).where(ItemRow.section.in_(sections), or_(
+        ItemRow.id.in_(anchors), ItemRow.id.in_(select(BookmarkRow.item_id)),
+    ))
+    rows = {item.id: item for item in s.scalars(candidates)}
+    if not receipt:
+        displayed_records = {token.partition(".")[0] for token in revisions}
+        if item_id not in rows or _bookmark_item_key(rows[item_id]) not in displayed_records:
+            return BookmarkChange([], False, refresh_required=True)
+    work_ids = [iid for group in group_publication_versions(list(rows.values())) if anchors.intersection(group.item_ids)
+                for iid in group.item_ids]
+    if saved:
+        for row in receipt:
+            if row.bookmark_id is not None:
+                s.execute(sqlite_insert(BookmarkRow).values(
+                    id=row.bookmark_id, item_id=row.item_id, created_at=row.saved_at
+                ).on_conflict_do_nothing(index_elements=["item_id"]))
+            row.bookmark_id = row.saved_at = None
+    current = s.execute(select(BookmarkRow, BookmarkRemovalRow)
+                        .outerjoin(BookmarkRemovalRow, BookmarkRemovalRow.item_id == BookmarkRow.item_id)
+                        .where(BookmarkRow.item_id.in_(work_ids))).all()
+    keys = {bookmark.item_id: _bookmark_revision(rows[bookmark.item_id], bookmark, prior.action if prior else None)
+            for bookmark, prior in current}
+    # An Undo, a retry, or a stale card reports the current work. A second
+    # deliberate Remove must use the revisions shown for its current versions.
+    if saved or receipt or not set(keys.values()).issubset(revisions):
+        can_undo = not saved and any(row.bookmark_id is not None for row in receipt)
+        return BookmarkChange(work_ids, bool(current), can_undo, keys)
+    for bookmark, previous in current:
+        if previous is None:
+            previous = BookmarkRemovalRow(item_id=bookmark.item_id)
+            s.add(previous)
+        previous.bookmark_id = bookmark.id
+        previous.saved_at = bookmark.created_at
+        previous.action = action
+    if current:
+        s.execute(delete(BookmarkRow).where(BookmarkRow.item_id.in_(keys)))
+    return BookmarkChange(work_ids, False, bool(current))
+
+
+def change_bookmarks(ids: list[int], saved: bool, action: str = "",
+                     revisions: tuple[str, ...] = ()) -> BookmarkChange | None:
+    """Change a work atomically. A Saved action can restore only what its own removal captured."""
+    if not ids:
+        return None
     init_db()
     with session_scope() as s:
-        if s.get(ItemRow, int(item_id)) is None:
-            return False
+        # Serialize the capture with any fresh save or Undo from another tab or process.
+        s.execute(text("BEGIN IMMEDIATE"))
+        if action:
+            return _change_saved_work(s, ids[0], saved, action, revisions)
+        existing = set(s.scalars(select(ItemRow.id).where(ItemRow.id.in_(ids))))
+        if ids[0] not in existing:
+            return None
+        ids = [iid for iid in ids if iid in existing]
+        current = {row.item_id: row for row in s.scalars(select(BookmarkRow).where(BookmarkRow.item_id.in_(ids)))}
+        history = {row.item_id: row for row in s.scalars(
+            select(BookmarkRemovalRow).where(BookmarkRemovalRow.item_id.in_(ids)))}
+        for row in history.values():
+            row.bookmark_id = row.saved_at = None
         if saved:
-            s.execute(
-                sqlite_insert(BookmarkRow)
-                .values(item_id=int(item_id))
-                .on_conflict_do_nothing(index_elements=["item_id"])
-            )
-        else:
-            s.execute(delete(BookmarkRow).where(BookmarkRow.item_id == int(item_id)))
-    return True
+            missing = [iid for iid in ids if iid not in current]
+            if missing:
+                # SQLite can otherwise reuse a removed row ID, the tie-breaker for equal saved times.
+                highest = max(s.scalar(select(func.max(BookmarkRow.id))) or 0,
+                              s.scalar(select(func.max(BookmarkRemovalRow.bookmark_id))) or 0)
+                s.execute(sqlite_insert(BookmarkRow), [
+                    {"id": highest + offset, "item_id": iid} for offset, iid in enumerate(missing, 1)])
+        elif current:
+            # A fresh save can otherwise reuse the same SQLite ID and clock tick.
+            generation = uuid.uuid4().hex
+            for iid in current:
+                if iid in history:
+                    history[iid].action = generation
+                else:
+                    s.add(BookmarkRemovalRow(item_id=iid, action=generation))
+            s.execute(delete(BookmarkRow).where(BookmarkRow.item_id.in_(current)))
+        return BookmarkChange(ids, saved)
 
 
 def bookmarked_item_ids(item_ids: Iterable[int]) -> set[int]:
@@ -912,37 +1029,105 @@ def clear_carryover_items(item_ids: Iterable[int]) -> None:
         s.execute(delete(CarryoverItemRow).where(CarryoverItemRow.item_id.in_(ids)))
 
 
+def _paper_doi_fields():
+    # Older feeds can supply a DOI in any of these three identity fields.
+    metadata = case((func.json_valid(ItemRow.metadata_json), ItemRow.metadata_json), else_="{}")
+    values = (ItemRow.external_id, ItemRow.url, func.json_extract(metadata, "$.doi"))
+    return tuple(func.dd_article_doi(value) for value in values)
+
+
+def _archived_paper_titles(wanted: set[str]) -> dict[str, str]:
+    """Look for the DOI's own title first, then its retained edition's representative."""
+    from .config import get_settings
+
+    if not Path(get_settings().db_path).is_file():
+        return {}
+    init_db()
+    fields = _paper_doi_fields()
+    papers = (select(ItemRow.title, *fields)
+              .where(ItemRow.section == "research", or_(*(field.in_(wanted) for field in fields)))
+              .order_by(ItemRow.id))
+    titles: dict[str, str] = {}
+    with session_scope() as session:
+        for title, *dois in session.execute(papers):
+            if title and title.strip():
+                for doi in wanted.intersection(dois):
+                    titles.setdefault(doi, " ".join(title.split()))
+        remaining = wanted.difference(titles)
+        if not remaining:
+            return titles
+        features = (
+            select(ItemRow.title, DigestItemFeatureRow.features_json)
+            .join(DigestItemFeatureRow, DigestItemFeatureRow.item_id == ItemRow.id)
+            .where(ItemRow.section == "research", DigestItemFeatureRow.features_json.contains('"publication_versions"'))
+            .order_by(DigestItemFeatureRow.digest_id.desc(), ItemRow.id)
+        )
+        for title, payload in session.execute(features):
+            if not title or not title.strip():
+                continue
+            for link in recorded_version_links(payload):
+                for doi in remaining.intersection(version_dois(link)):
+                    titles[doi] = " ".join(title.split())
+                    remaining.remove(doi)
+            if not remaining:
+                break
+    return titles
+
+
+def resolve_paper_examples(entries: list[str]) -> tuple[list[str], list[str]]:
+    """Return usable local paper titles or descriptions and the identifiers still missing."""
+    identified = {entry: doi for entry in entries if (doi := normalize_doi(entry))}
+    if not identified:
+        return entries, []
+    titles = _archived_paper_titles(set(identified.values()))
+    resolved, missing = [], []
+    for entry in entries:
+        title = titles.get(identified[entry]) if entry in identified else entry
+        if title is None:
+            missing.append(entry)
+        elif title not in resolved:
+            resolved.append(title)
+    return resolved, missing
+
+
+def _bookmark_match(query: str):
+    term = str(query or "").strip()
+    if not term:
+        return true()
+    if doi := normalize_doi(term):
+        return or_(*(field == doi for field in _paper_doi_fields()))
+    fields = (ItemRow.title, ItemRow.source, ItemRow.abstract, ItemRow.summary, ItemRow.authors, ItemRow.url)
+    return or_(*(column.icontains(term, autoescape=True) for column in fields))
+
+
+def saved_library_rows(session: Session, query: str):
+    """Keep every saved version for grouping, alongside its individual search match."""
+    query_rows = (
+        select(ItemRow, BookmarkRow, _bookmark_match(query), BookmarkRemovalRow.action)
+        .join(BookmarkRow, BookmarkRow.item_id == ItemRow.id)
+        .outerjoin(BookmarkRemovalRow, BookmarkRemovalRow.item_id == ItemRow.id)
+        .order_by(BookmarkRow.created_at.desc(), BookmarkRow.id.desc())
+    )
+    return [(item, bookmark.created_at, match, _bookmark_revision(item, bookmark, action))
+            for item, bookmark, match, action in session.execute(query_rows)]
+
+
 def count_bookmarks(query: str = "") -> int:
     """Count the complete saved library, using the same search as its pages."""
     init_db()
     with session_scope() as s:
         stmt = select(func.count(BookmarkRow.id)).join(ItemRow, ItemRow.id == BookmarkRow.item_id)
-        term = str(query or "").strip()
-        if term:
-            pattern = f"%{term}%"
-            stmt = stmt.where(or_(ItemRow.title.ilike(pattern), ItemRow.source.ilike(pattern),
-                                  ItemRow.abstract.ilike(pattern), ItemRow.summary.ilike(pattern)))
-        return int(s.scalar(stmt) or 0)
+        return int(s.scalar(stmt.where(_bookmark_match(query))) or 0)
 
 
 def search_bookmarks(query: str = "", limit: int = 200, *, offset: int = 0) -> list[SavedItem]:
     """Return saved items newest-first, optionally matching their readable text."""
     init_db()
-    term = str(query or "").strip()
     with session_scope() as s:
         stmt = select(BookmarkRow, ItemRow).join(
             ItemRow, ItemRow.id == BookmarkRow.item_id
         )
-        if term:
-            pattern = f"%{term}%"
-            stmt = stmt.where(
-                or_(
-                    ItemRow.title.ilike(pattern),
-                    ItemRow.source.ilike(pattern),
-                    ItemRow.abstract.ilike(pattern),
-                    ItemRow.summary.ilike(pattern),
-                )
-            )
+        stmt = stmt.where(_bookmark_match(query))
         rows = s.execute(
             stmt.order_by(BookmarkRow.created_at.desc(), BookmarkRow.id.desc()).limit(
                 max(1, min(int(limit), 500))

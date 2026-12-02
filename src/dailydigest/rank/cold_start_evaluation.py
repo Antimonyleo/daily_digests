@@ -18,22 +18,28 @@ INPUT_MODES = ('provided', 'context', 'intent', 'anchors', 'examples')
 
 def _check_example_overlap(entry: dict, examples: list[str]) -> None:
     from ..dedupe import _extract_doi, canonicalize_url
+    from ..publications import article_doi, normalize_doi
 
     def normalized(text):
         return ' '.join(str(text).casefold().split())
 
     for example in examples:
         title_text = normalized(example)
-        doi = _extract_doi(example)
         urls = {canonicalize_url(unquote(url).rstrip('.,;)'))
                 for url in re.findall(r'https?://[^\s<>]+', example)}
+        # An example is free text and can cite more than one evaluated paper.
+        identifiers = re.findall(r'\b10\.\d{4,9}/[^\s<>"?#]+', unquote(example), re.I)
+        dois = {article_doi(url) for url in urls}
+        for token in identifiers:
+            # Preserve a literal suffix and also recognize prose delimiters.
+            dois.update((normalize_doi(token), normalize_doi(token.rstrip('.,;:]}'))))
         for item in entry['pool']:
             title = normalized(item.get('title', ''))
             item_doi = _extract_doi(str(item.get('metadata', {}).get('doi', '')),
                                     item.get('url', ''), item.get('external_id', ''))
             if ((title and (title == title_text or f'{title}.' == title_text
                             or title_text.startswith(title + '. ')))
-                    or (doi and doi == item_doi)
+                    or (item_doi and item_doi in dois)
                     or canonicalize_url(item.get('url', '')) in urls):
                 raise ValueError('Representative examples overlap the evaluated candidate pool')
 

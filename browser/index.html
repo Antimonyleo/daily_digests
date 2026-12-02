@@ -36,12 +36,12 @@
     </div>
     <div class="tea-cup" aria-hidden="true"><span class="steam s1"></span><span class="steam s2"></span><span class="steam s3"></span><span class="cup-bowl"></span><span class="cup-handle"></span></div>
     <h1 id="startup-title">Putting the kettle on…</h1>
-    <p>Find relevant new papers, save what matters, and shape your next digest with ratings. <a href="./example.html" target="_blank" rel="noopener">See an example digest (new tab)</a>.</p>
-    <p>DailyDigest runs on this device. Your interests, ratings and saved papers stay in this browser profile; another browser or profile has its own separate copy.</p>
+    <p>Find relevant new papers, save what matters, and shape your next digest with ratings. <a id="open-example" href="./example.html">See an example digest</a>.</p>
+    <p>This browser stores your profile, ratings and saved papers. Setup can send an edited topic to PubMed for spelling. Brewing searches sources including PubMed and OpenAlex with your topics.</p>
     <form id="startup-topics-form" hidden>
       <label for="startup-topics">What would you like to read about?</label>
       <textarea id="startup-topics" rows="3" maxlength="1800" placeholder="Induced proximity&#10;Asymmetric catalysis&#10;RNA delivery" aria-describedby="startup-topics-hint"></textarea>
-      <p id="startup-topics-hint">Start with two or three topics, one per line (up to ten). They start with equal priority; you can refine them later. Type while the app loads.</p>
+      <p id="startup-topics-hint">Start with two or three topics, one per line (up to ten). This draft stays in this tab. You can adjust priorities in Setup.</p>
       <button type="submit" id="startup-topics-continue">Continue with these topics</button>
       <p id="startup-topics-message" role="status"></p>
       <p class="startup-restore">Used DailyDigest in another browser or at another address? That data stays there until you bring a backup over. <button type="button" id="startup-restore">Restore a backup instead</button></p>
@@ -58,8 +58,12 @@
       <button id="recovery-reset" type="button">Start a fresh reading desk</button>
     </div>
   </main>
+  <dialog id="example-dialog" aria-label="Example digest">
+    <form method="dialog"><button type="submit" autofocus>Back to my topics</button></form>
+    <iframe title="Illustrative research digest" sandbox="allow-same-origin"></iframe>
+  </dialog>
   <aside id="reading-view-notice" class="reading-view-notice" aria-label="Saved reading view" hidden>
-    <p id="reading-view-status"></p>
+    <p class="reading-view-edition"><span id="reading-view-status"></span><button id="reading-view-latest" type="button" hidden>Latest digest</button></p>
     <div><button id="reading-view-open" type="button">Open controls</button><button id="reading-view-brew" type="button">Brew</button></div>
   </aside>
   <aside id="backup-reminder" class="backup-reminder" role="status" hidden><span id="backup-reminder-text"></span> <button id="backup-reminder-open" type="button">Backup &amp; transfer</button><button id="backup-reminder-dismiss" type="button">Later</button></aside>

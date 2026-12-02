@@ -147,6 +147,40 @@ def test_clearing_rating_removes_only_its_topic_learning(tmp_path, monkeypatch):
     assert not path.exists()
 
 
+def test_status_counts_topic_preferences_separately_from_recorded_ratings(tmp_path, monkeypatch):
+    from dailydigest import web
+    from tests.test_web import _json_payload, _request
+
+    add, vectors, _path = setup_feedback(tmp_path, monkeypatch)
+    for i in range(29):
+        item_id = add(f"known-{i}", [1., 0.], -1)
+        assert votes.record_vote_reason(item_id, "already_known")
+
+    item_id = add("last-known", [1., 0.], -1)
+    headers = {"X-CSRF-Token": web._CSRF_TOKEN}
+    reason_url = f"/vote/{item_id}/reason/already_known"
+    response = web.vote_reason(_request("POST", reason_url, headers=headers), item_id, "already_known")
+    status = _json_payload(response)["ranking_status"]
+    assert status["vote_counts"]["signed"] == status["vote_counts"]["total"] == 30
+    assert status["ranking_status"] == "cosine_baseline"
+    assert status["model_trained"] is False
+    assert status["preference_examples"] == 0
+    assert "30 ratings recorded · 0 express a topic preference" in status["learning_message"]
+    assert "uses your selected topics" in status["message"]
+    vectors.update({997: [1., 0.], 998: [0., 1.], 999: [0., -1.]})
+    candidates = [SimpleNamespace(id=i) for i in (997, 998, 999)]
+    assert votes.knn_preference_scores(candidates).tolist() == [0., 0., 0.]
+
+    changed = web.vote(_request("POST", f"/vote/{item_id}/100", headers=headers), item_id, 100)
+    status = _json_payload(changed)["ranking_status"]
+    assert status["vote_counts"]["total"] == 30
+    assert status["preference_examples"] == 1
+    assert status["ranking_status"] == "preference_active"
+    assert status["model_trained"] is True
+    assert "30 ratings recorded · 1 expresses a topic preference" in status["learning_message"]
+    assert votes.knn_preference_scores(candidates).tolist() == pytest.approx([1., 0., 0.])
+
+
 def test_clearing_positive_invalidates_stale_models_even_if_rebuild_fails(tmp_path, monkeypatch):
     from dailydigest.rank import ranker
 

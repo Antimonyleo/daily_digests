@@ -23,7 +23,8 @@ from jinja2 import FileSystemLoader
 web.templates.env.loader=FileSystemLoader(str(root/'templates'))
 now=datetime.now(timezone.utc);day=now.date().isoformat()
 titles=['Programmable DNA origami assembly design','De novo protein binder engineering','Machine learning for synthetic condensates']
-store.upsert_items([Item(source='Fixture Journal',section='research',external_id=str(i),url=f'https://reading.invalid/{i}',title=title,abstract='A fictional assembly and molecular design method.',authors='Sample Author',published_at=now) for i,title in enumerate(titles)])
+metadata=[{}, {'doi':'10.5555/fixture-binder'}, {'doi':'10.5555/fixture-binder-2'}]
+store.upsert_items([Item(source='Fixture Journal',section='research',external_id=str(i),url=f'https://reading.invalid/{i}',title=title,abstract='A fictional assembly and molecular design method.',authors='Sample Author',published_at=now,metadata=metadata[i]) for i,title in enumerate(titles)])
 with store.session_scope() as session:
  rows=session.query(store.ItemRow).order_by(store.ItemRow.id).all();ids=[row.id for row in rows]
  for row in rows:row.summary='Key finding: A programmable assembly method connects molecular building blocks.\\nWhy read: Compare geometry and binding rules.\\nCaveat: Tested only in one fictional cell line.'
@@ -89,9 +90,14 @@ try{for(const width of [1366,1536,390,320]){
  for(const [path,name] of [['/','digest'],['/setup','settings'],['/saved','saved']]){await page.goto('http://reading-ui.test'+path);await page.locator('h1').waitFor();await page.evaluate(()=>document.fonts.ready);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.equal(await page.locator('#tea-pet').count(),1);await verifySurface(page,path);await page.screenshot({path:resolve(output,`${name}-${width}.png`)});}
  report.checks.push({width,name:'Three actual pages share type, gradient and Pip without overflow'});
  await page.goto('http://reading-ui.test/');assert.equal(await page.locator('.item:not([hidden])').count(),3);
- await page.locator('#digest-search').fill('binder');assert.equal(await page.locator('.item:not([hidden])').count(),1);await page.reload();assert.equal(await page.locator('.item:not([hidden])').count(),1);
+ for (const query of ['binder', '10.5555/fixture-binder', 'https://doi.org/10.5555/FIXTURE-BINDER',
+                      'doi:10.5555/fixture-binder', 'https://dx.doi.org/10.5555%2Ffixture-binder?ref=test']) {
+   await page.locator('#digest-search').fill(query);
+   assert.deepEqual(await page.locator('.item:not([hidden]) .title-link').allTextContents(),['De novo protein binder engineering'],query);
+ }
+ await page.reload();assert.deepEqual(await page.locator('.item:not([hidden]) .title-link').allTextContents(),['De novo protein binder engineering']);
  await page.locator('[data-filter=all]').click();await page.locator('.more-filters>summary').click();await page.locator('#topic-filter').selectOption('DNA origami');assert.equal(await page.locator('.item:not([hidden])').count(),1);await page.locator('[data-filter=preprints]').click();assert.equal(await page.locator('.item:not([hidden])').count(),0);await page.keyboard.press('Escape');await page.locator('[data-filter=all]').click();assert.equal(await page.locator('.item:not([hidden])').count(),3);
- report.checks.push({width,name:'Search URL/reload, combined topic/source filtering and reset'});
+ report.checks.push({width,name:'Text and DOI searches find the same card across reloads, with working topic and source filters and reset'});
  await page.locator('.contents-links a').first().click();assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('section-toggle')),true);
  await page.evaluate(()=>{window.__copied='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.__copied=text}});});await page.locator('.item').first().locator('.item-more > summary').click();await page.locator('.copy-summary').first().click();assert.doesNotMatch(await page.evaluate(()=>window.__copied),/Why read:/);await page.locator('.item').nth(1).locator('.item-more > summary').click();await page.locator('.copy-summary').nth(1).click();assert.match(await page.evaluate(()=>window.__copied),/Why read: Compare geometry/);assert.match(await page.evaluate(()=>window.__copied),/Caveat: Tested only in one fictional cell line/);
  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('denied');}}}));await page.locator('.item').first().locator('.item-more > summary').click();await page.locator('.copy-summary').first().click();await page.locator('.copy-fallback').waitFor();assert.equal(await page.locator('.copy-fallback').evaluate(node=>node===document.activeElement),true);

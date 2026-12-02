@@ -1365,7 +1365,7 @@ def test_index_renders_reader_card_hierarchy_and_feedback_controls(tmp_path, mon
     assert "Too promotional" in text
     assert "Choose Seen or Not for me" not in text
     assert "Choose Less relevant or Not relevant" in text
-    assert "Refresh calibration" in text
+    assert "Check calibration" in text
     assert "Learned" not in text
 
     # Older summaries remain readable in full, without repeating their parsed
@@ -1669,7 +1669,7 @@ def test_saved_archive_is_searchable_and_escapes_item_content(tmp_path, monkeypa
             external_id="archive-rna",
             url="https://example.com/archive-rna",
             title="RNA origami archive paper",
-            summary="A programmable nanostructure.",
+            summary="A programmable nanostructure with a 90% yield on array_A.",
         )
         unsafe = store_mod.ItemRow(
             source="Unsafe",
@@ -1694,6 +1694,11 @@ def test_saved_archive_is_searchable_and_escapes_item_content(tmp_path, monkeypa
     assert 'name="q"' in text
     assert "1 saved item" in text
     assert len(re.findall(r"<main(?:\s|>)", text)) == 1
+
+    for term in ("%", "_"):
+        matches = web.saved_items(_request("GET", "/saved"), q=term)
+        assert [paper["id"] for paper in matches.context["items"]] == [rna_id]
+        assert store_mod.count_bookmarks(term) == 1
 
     all_items = _text_payload(web.saved_items(_request("GET", "/saved"), q=""))
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in all_items
@@ -2278,6 +2283,7 @@ def test_vote_reason_api_requires_csrf_and_persists_reason(tmp_path, monkeypatch
 
     assert response.status_code == 200
     assert _json_payload(response)["reasons"] == ["low_impact"]
+    assert _json_payload(response)["ranking_status"]["preference_examples"] == 0
     deleted = web.vote_reason_delete(
         _request("DELETE", f"/vote/{item_id}/reason/low_impact", headers=headers),
         item_id,
@@ -2285,6 +2291,7 @@ def test_vote_reason_api_requires_csrf_and_persists_reason(tmp_path, monkeypatch
     )
     assert deleted.status_code == 200
     assert _json_payload(deleted)["reasons"] == []
+    assert _json_payload(deleted)["ranking_status"]["preference_examples"] == 1
     with pytest.raises(HTTPException) as bad_reason:
         web.vote_reason(
             _request("POST", f"/vote/{item_id}/reason/not_a_reason", headers=headers),
@@ -2342,29 +2349,27 @@ def test_ranking_status_api_reports_vote_counts_without_training(tmp_path, monke
     assert status["ranking_status"] == "cosine_baseline"
 
 
-def test_ranking_status_does_not_claim_personalization_in_cosine_mode(
-    tmp_path, monkeypatch
-):
+def test_ranking_status_does_not_claim_personalization_in_cosine_mode(monkeypatch):
     from dailydigest import config as config_mod
+    from dailydigest import store
     from dailydigest import votes as votes_mod
 
-    monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
     monkeypatch.setenv("SCORING_MODE", "cosine")
     config_mod.reload_settings()
-    monkeypatch.setattr(
-        votes_mod,
-        "vote_counts",
-        lambda: {
-            "good": 30,
-            "bad": 0,
-            "neutral": 0,
-            "signed": 30,
-            "total": 30,
-        },
-    )
+    store.init_db()
+    with store.session_scope() as session:
+        papers = [
+            store.ItemRow(source="Test", section="research", external_id=str(i),
+                          url=f"https://example.test/paper/{i}", title=f"Paper {i}")
+            for i in range(30)
+        ]
+        session.add_all(papers)
+        session.flush()
+        session.add_all(store.VoteRow(item_id=paper.id, value=1) for paper in papers)
 
     status = votes_mod.lr_training_status()
 
+    assert status["preference_examples"] == status["vote_counts"]["signed"] == 30
     assert status["scoring_mode"] == "cosine"
     assert status["model_trained"] is False
     assert status["ranking_status"] == "cosine_baseline"
@@ -2383,7 +2388,8 @@ def test_ranking_train_api_uses_monkeypatched_dataset_and_ranker(tmp_path, monke
     store_mod._ENGINE = None
     store_mod._SessionLocal = None
     store_mod._INITIALIZED = False
-    monkeypatch.setattr(votes_mod, "MIN_VOTES_FOR_LR", 2)
+    from dailydigest.rank import calibrate
+    monkeypatch.setattr(calibrate, "MIN_VOTES_FOR_CALIBRATION", 2)
 
     release_train = threading.Event()
 
@@ -2425,7 +2431,7 @@ def test_ranking_train_api_uses_monkeypatched_dataset_and_ranker(tmp_path, monke
     assert payload["ok"] is True
     assert payload["started"] is True
     assert payload["running"] is True
-    assert payload["message"] == "Ranking training started."
+    assert payload["message"] == "Calibration check started."
 
     # A second click while training is in progress should return immediately
     # instead of starting another fit or hanging the UI.

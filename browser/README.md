@@ -7,9 +7,10 @@ HTML forms, feedback, history and live brew progress use that same interface.
 
 After opening a digest, returning to the home page can display a small saved
 reading view without starting Python or restoring the embedding cache. Article
-links and summaries are available immediately. **Open full reading desk** enables
-ratings, saves and settings; **Brew a new digest** opens the brewing controls.
-Both start the existing runtime on demand. Other deep links start it normally.
+links and summaries are available immediately. **Open controls** keeps your
+place and enables ratings, saves and settings. If you last read an older
+edition, you can resume it or choose **Latest digest**. **Brew** opens the
+brewing controls. Each action starts the runtime on demand.
 The reading view is explicitly dated, read-only, and stored only in this browser.
 It contains structured display text and optional publisher-image links, never
 scripts, API keys or a second private database. Canonical state changes invalidate it in the same storage transaction;
@@ -35,9 +36,10 @@ stays in an optional disclosure; separate topic/percentage inputs and the 100%
 total requirement remain unchanged.
 
 A first-time visitor can type topics in the startup screen while Python warms
-up. Continue transfers the draft into empty Setup rows with equal percentages;
-it does not save a profile or start a brew. Drafts stay in this tab's session
-storage until transferred. Existing profiles are never overwritten by this path.
+up. **See an example digest** previews the sample in place. **Back to my topics**
+returns to the draft, even after the app finishes loading. The draft stays in
+this tab until **Continue** transfers it into empty Setup rows with equal
+percentages. Saving and brewing are separate actions.
 Opening ordinary pages does not import the brew pipeline or NumPy. SciPy and
 scikit-learn packages load before the first brew/training request, with a
 retryable failure before any job is queued. Stop requests made during that
@@ -81,8 +83,10 @@ source card shows the latest attempted check, source response coverage and
 available public-feed update times separately from paper publication dates.
 Unavailable or limited feeds remain visible, including after a failed brew.
 
-Each interest has an optional **Check wording** action. It sends only that
-phrase to PubMed for spelling suggestions; it does not run while typing.
+Typing the initial topic draft stays local. Editing a topic in Setup can send
+that phrase to PubMed for a spelling suggestion after a brief pause or when
+leaving the field, even before saving. Brewing sends topic searches to sources
+including OpenAlex and PubMed.
 Accepting a suggestion updates the editor, and saving applies the corrected
 name to retrieval and ranking while retaining its weights and research details.
 Specialist vocabulary may have no suggestion, and unavailable checks leave the
@@ -165,7 +169,7 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
   ASGI requests and streaming, IndexedDB snapshots, tab ownership, backups and
   project-subpath navigation. SQLAlchemy and SQLite remain the native store.
 * Existing interface: setup, digest, saved reading, ratings/reasons, known items,
-  Time Machine, progress/reconnect/cancellation, display controls and Pip.
+  the digest date picker, progress/reconnect/cancellation, display controls and Pip.
 * Public feed collection: GitHub Actions gathers configured non-profile-driven
   RSS/arXiv metadata twice daily. Matching successful records remain usable for
   48 hours, with a freshness warning after 24 hours. Expired or failed records
@@ -654,15 +658,18 @@ and measured text-comparison estimates rather than an invented total ETA.
 
 ## Lightweight introduction and Companion guide
 
-`example.html` is an explicitly fictional digest preview; `companion.html` explains
-optional automation, setup, data transfer, and stopping the helper. Both are
-static pages with no runtime, reader storage, or provider access. The shell links
-to them in new tabs. The Companion scheduling checkbox only prepares a command;
-it does not start the helper or upload state.
+`example.html` is a fictional digest preview. Startup opens it in place, and
+direct visitors can choose **Start with your topics**. The separate Companion
+guide (`companion.html`) explains optional automation, setup, data transfer,
+and stopping the helper. Both guides use static HTML. The Companion scheduling
+checkbox prepares a command for the reader to run.
 
 `node browser/verify-onboarding.mjs` checks these pages and the command toggle at
-1280 px and 390 px using a local source-shell server and an idle worker stub.
-It attempts Chromium and Firefox, recording launch limitations honestly under
-`.full-review/onboarding-2026-10-28/`. This does not establish real-phone, Safari,
-full-runtime, or live scheduled-brew compatibility. Use the existing brew and
-storage harnesses for those respective runtime behaviors.
+1280 px and 390 px using a local source-shell server. It also checks the return
+to both draft topics when the worker signals that the reading desk is ready.
+Set `DAILYDIGEST_ONBOARDING_SITE` to a built site to repeat the journey in
+Chromium with the real worker and check when an edited topic triggers a PubMed
+spelling request. The test intercepts external requests. By default, Chromium
+and Firefox screenshots and launch results go to
+`.full-review/onboarding-2026-10-28/`. Set `DAILYDIGEST_ONBOARDING_REPORT` to
+choose another report directory.

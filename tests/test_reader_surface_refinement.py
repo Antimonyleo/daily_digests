@@ -106,3 +106,46 @@ def test_retained_edition_outside_picker_still_opens(reader, monkeypatch):
     page = reader.index(_request("GET", "/"), digest_id=archived).body.decode()
     assert loaded == [archived]
     assert archived in page
+
+
+@pytest.mark.parametrize(("retained", "viewing", "latest"), [
+    ([], "", ""),
+    (["2026-10-18", "2026-10-22"], "2026-10-18", "2026-10-22"),
+    (["2026-10-18", "2026-10-25"], "2026-10-18", "2026-10-25"),
+])
+def test_date_picker_exposes_latest_saved_edition(retained, viewing, latest, tmp_path, monkeypatch):
+    from dailydigest import store, web
+
+    profile = tmp_path / "profile.yaml"
+    profile.write_text("name: Ada\nkeywords: [materials]\n")
+    monkeypatch.setattr(web, "_get_profile_path", lambda: profile)
+    monkeypatch.setattr(web, "_digest_id", lambda: "2026-10-25")
+    _stub_index_dependencies(web, monkeypatch)
+    for edition in retained:
+        store.write_digest(edition, [])
+
+    page = web.index(_request("GET", "/"), digest_id=viewing).body.decode()
+
+    assert f'data-latest-saved-date="{latest}"' in page
+
+
+@pytest.mark.parametrize(("editions", "expected"), [
+    ([], "/"),
+    (["2026-10-18", "2026-10-22"], "/?digest_id=2026-10-22"),
+    (["2026-10-22", "2026-10-25"], "/?digest_id=2026-10-25"),
+])
+def test_latest_redirect_resolves_the_live_library_without_rendering_an_edition(
+    editions, expected, tmp_path, monkeypatch,
+):
+    from dailydigest import store, web
+
+    profile = tmp_path / "profile.yaml"
+    profile.write_text("name: Ada\nkeywords: [materials]\n")
+    monkeypatch.setattr(web, "_get_profile_path", lambda: profile)
+    monkeypatch.setattr(web, "_digest_id", lambda: "2026-10-25")
+    for edition in editions:
+        store.write_digest(edition, [])
+    response = web.latest_digest()
+
+    assert response.status_code == 302
+    assert response.headers["location"] == expected

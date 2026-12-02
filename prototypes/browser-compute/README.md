@@ -122,7 +122,7 @@ application and its private defaults remain supported.
 | Ranking, venue quality, topic alignment, freshness, novelty and selection | Carry over the enabled production stages, including feedback, facet priorities and negative-interest handling; compare with the native pipeline. Experimental disabled models remain disabled. |
 | Preprint/journal identity and fourteen-day cooldown | Preserve within-brew selection, same-day upgrades and retained-history behavior. |
 | Full/usual/minimal sessions, explanations and extractive summaries | Preserve reading modes, recommendation evidence and the default local summarizer. |
-| Ratings, reasons, training, saved reading, known items and Time Machine | Persist in browser storage with recovery and explicit import/export; protect retained items during pruning. |
+| Ratings, reasons, training, saved reading, known items and edition history | Persist in browser storage with recovery and explicit import/export; protect retained items during pruning. |
 | Brew progress, reconnect, cancellation and last successful digest | Worker-driven progress and safe publication; preserve the previous digest when research coverage is degraded. |
 | Calendar files, display controls, accessibility, mobile layout and Pip | Transfer the existing interactions and export behavior. |
 | Model/summary caches, retention, diagnostics, evaluation and backups | Adapt persistence and maintenance; verify incremental brewing and recoverability. |

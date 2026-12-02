@@ -142,7 +142,9 @@ def _profile_parts_with_weights(
     # Preserve representative text, including short titles and non-Latin goals.
     # Row weights above one do not boost _multi_cosine: it bounds each row to
     # unit cosine. Examples supply semantic content, not guaranteed precedence.
-    for work in getattr(profile, "seed_works", None) or []:
+    from ..store import resolve_paper_examples
+    examples, _ = resolve_paper_examples(getattr(profile, "seed_works", None) or [])
+    for work in examples:
         text = str(work).strip()
         if any(char.isalpha() for char in text):
             parts.append(text)

@@ -104,6 +104,13 @@ def decisions_for_trace_validation():
     return corpus, baseline, candidate
 
 
+def test_trial_plan_uses_the_supplied_profiles_and_judgments():
+    corpus, before, after = decisions_for_trace_validation()
+    plan = evaluate_source_budget_trial(corpus, before, after)['plan']
+    assert plan['profile_count'] == 1
+    assert plan['judgment_count'] == 0
+
+
 @pytest.mark.parametrize('field,value', [
     ('effective_settings', {'low_impact_relevance_floor': 0}),
     ('section_budgets', {'research': 12}),

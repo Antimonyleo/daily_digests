@@ -1,6 +1,6 @@
 const LOCAL_ORIGIN = 'http://127.0.0.1:8765';
 import { formatComputeProgress } from './compute.mjs';
-import { DeferredWorker, extractReadingView, readReadingView, readingViewDocument, readingViewRoute, hasSavedDesk, SHARED_READING_STYLES } from './reading-view.mjs';
+import { DeferredWorker, extractReadingView, readReadingView, readingViewDocument, readingViewRoute, captureReadingPosition, restoreReadingPosition, hasSavedDesk, SHARED_READING_STYLES } from './reading-view.mjs';
 import { createTabHandoff } from './tab-handoff.mjs';
 import { initializeQuickGuide } from './guide.mjs';
 import { createLinkedBackup, linkedBackupStore, createBackupScheduler } from './linked-backup.mjs';
@@ -627,10 +627,31 @@ async function boot() {
   const topicDraftForm = document.getElementById('startup-topics-form');
   const topicDraft = document.getElementById('startup-topics');
   const topicDraftKey = `dailydigest:startup-topics:${location.pathname}`;
+  const exampleLink = document.getElementById('open-example');
+  const exampleDialog = document.getElementById('example-dialog');
+  exampleLink.setAttribute('aria-haspopup', 'dialog');
+  function openExample() {
+    const sample = exampleDialog.querySelector('iframe');
+    if (!sample.hasAttribute('src')) sample.src = exampleLink.href + '#preview';
+    exampleDialog.showModal();
+  }
+  exampleLink.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openExample();
+  });
+  exampleDialog.addEventListener('close', () => {
+    if (!startup.hidden && !topicDraftForm.hidden) topicDraft.focus();
+    else if (!frame.hidden) frame.focus();
+  });
   let draftSubmitted = false;
   try {
     topicDraft.value = sessionStorage.getItem(topicDraftKey) || '';
     draftSubmitted = sessionStorage.getItem(topicDraftKey + ':submitted') === 'true';
+    if (sessionStorage.getItem(topicDraftKey + ':example')) {
+      sessionStorage.removeItem(topicDraftKey + ':example');
+      openExample();
+    }
   } catch { /* optional draft retention */ }
   topicDraft.addEventListener('input', () => {
     try { sessionStorage.setItem(topicDraftKey, topicDraft.value); } catch { /* keep the on-screen draft */ }
@@ -749,7 +770,10 @@ async function boot() {
   } catch { /* Storage-restricted browsers retain their existing CPU path. */ }
   isolationRequested = cpuStartup.isolate;
   if (cpuStartup.reload) {
-    try { if (pendingDataSection) sessionStorage.setItem(startupDataIntentKey, pendingDataSection); } catch { /* Tab storage is optional. */ }
+    try {
+      if (pendingDataSection) sessionStorage.setItem(startupDataIntentKey, pendingDataSection);
+      if (exampleDialog.open) sessionStorage.setItem(topicDraftKey + ':example', 'true');
+    } catch { /* Tab storage is optional. */ }
     location.reload(); return;
   }
   if ('serviceWorker' in navigator) registerWorker(isolationRequested)
@@ -768,6 +792,7 @@ async function boot() {
   let forceFullDesk = false;
   try { forceFullDesk = sessionStorage.getItem(fullDeskKey) === 'true'; sessionStorage.removeItem(fullDeskKey); } catch { /* optional intent */ }
   const previewNotice = document.getElementById('reading-view-notice');
+  let preview, previewFocus, readingHandoff;
   const interactiveSandbox = frame.getAttribute('sandbox');
   const startRuntime = (path) => {
     if (path) history.replaceState(null, '', '#' + localPath(path));
@@ -887,6 +912,24 @@ async function boot() {
   let activePath = '/';
   let computeTimer, latestCompute, computeReceivedAt, lastAnnouncement;
   const computeNotice = 'Brew runs locally on this device. Keep this tab open until it finishes. Change computation mode under More, then Data & compute.';
+  function readingPlace(path) {
+    if (!preview || previewNotice.hidden || path !== readingViewRoute(preview)) return null;
+    const position = captureReadingPosition(frame, previewFocus);
+    return position ? {date:preview.date, position} : null;
+  }
+  function rememberReadingPlace() {
+    const place = readingPlace(routeFromHash(location.hash));
+    if (place) history.replaceState({readingPlace:place}, '');
+  }
+  window.addEventListener('pagehide', rememberReadingPlace);
+  function finishReadingHandoff() {
+    if (!readingHandoff?.loaded || readingHandoff.version !== navigation || frame.inert) return;
+    const {date, position} = readingHandoff;
+    readingHandoff = null;
+    const doc = frame.contentDocument;
+    if (doc.querySelector('.digest-date')?.textContent.trim() === date && restoreReadingPosition(frame, position)) return;
+    doc.querySelector('h1, main, [role="main"]')?.focus({preventScroll:true});
+  }
   frame.addEventListener('load', () => {
     frame.contentWindow.postMessage({ type: 'compute-config', token, message: computeNotice }, location.origin);
     sendCompanionCapabilities();
@@ -899,10 +942,17 @@ async function boot() {
       themeObserver.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     }
     const heading = frame.contentDocument?.querySelector('h1, main, [role="main"]');
-    if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
+    if (heading) heading.setAttribute('tabindex', '-1');
+    if (!previewNotice.hidden) frame.contentDocument?.addEventListener('focusin', event => { previewFocus = event.target; });
     const about = frame.contentDocument?.querySelector('.about-brew');
     if (about && aboutDisclosureStates.has(activePath)) about.open = aboutDisclosureStates.get(activePath);
-    if (scrollPositions.has(activePath)) frame.contentWindow.scrollTo(0, scrollPositions.get(activePath));
+    if (readingHandoff && readingHandoff.version === frameNavigation) {
+      readingHandoff.loaded = true;
+      finishReadingHandoff();
+    } else {
+      heading?.focus({preventScroll:true});
+      if (scrollPositions.has(activePath)) frame.contentWindow.scrollTo(0, scrollPositions.get(activePath));
+    }
     if (frame.contentDocument?.title) document.title = frame.contentDocument.title + ' · DailyDigest';
     frame.contentDocument?.addEventListener('click', () => {
       for (const toggle of document.querySelectorAll('.browser-bar [aria-expanded="true"]')) toggle.click();
@@ -910,15 +960,18 @@ async function boot() {
     trackSetupDraft(frame.contentDocument?.querySelector('form[action="/setup"]'),
       value => { dirtySetup = value; }, {initiallyDirty:dirtySetup});
     const topics = frame.contentDocument?.getElementById('topics');
-    if (draftSubmitted && topics && !topics.value.trim() && topicDraft.value.trim()) {
-      topics.value = topicDraft.value;
-      topics.dispatchEvent(new frame.contentWindow.Event('input', {bubbles:true}));
-      dirtySetup = true;
+    if (draftSubmitted && topics) {
+      const transfer = !topics.value.trim() && Boolean(topicDraft.value.trim());
+      if (transfer) {
+        topics.value = topicDraft.value;
+        topics.dispatchEvent(new frame.contentWindow.Event('input', {bubbles:true}));
+        topicDraft.value = '';
+        dirtySetup = true;
+      }
       try {
-        sessionStorage.removeItem(topicDraftKey);
+        if (transfer) sessionStorage.removeItem(topicDraftKey);
         sessionStorage.removeItem(topicDraftKey + ':submitted');
       } catch { /* harmless retained draft */ }
-      topicDraft.value = '';
       draftSubmitted = false;
     }
     if (/^\/(?:run|done)(?:[/?]|$)/.test(activePath)) markSourcesInUse();
@@ -973,6 +1026,9 @@ async function boot() {
     document.getElementById('dismiss-error').focus();
   };
   const showTabWait = message => {
+    // The waiting screen hides the preview and an explicit tab switch reloads
+    // this history entry. Keep the place before either removes its geometry.
+    rememberReadingPlace();
     startup.hidden = false; frame.hidden = true; previewNotice.hidden = true;
     startup.dataset.state = tabMoved ? 'moved' : 'waiting';
     document.getElementById('startup-title').textContent = tabMoved ? 'Reading desk moved to another tab' : 'DailyDigest is open in another tab';
@@ -1236,7 +1292,7 @@ async function boot() {
       history.replaceState(null, '', '#' + activePath);
       return;
     }
-    if (!frame.hidden && frame.contentDocument) {
+    if (previewNotice.hidden && !frame.hidden && frame.contentDocument) {
       scrollPositions.set(activePath, frame.contentWindow.scrollY);
       const about = frame.contentDocument.querySelector('.about-brew');
       if (about) aboutDisclosureStates.set(activePath, about.open);
@@ -1247,7 +1303,7 @@ async function boot() {
     const version = ++navigation;
     let awaitingFrame = false;
     setStatus('Opening DailyDigest…');
-    frame.inert = true; frame.setAttribute('aria-busy', 'true');
+    if (previewNotice.hidden) { frame.inert = true; frame.setAttribute('aria-busy', 'true'); }
     try {
       await settleRenderedEdits(frame);
       if (version !== navigation) return;
@@ -1288,8 +1344,17 @@ async function boot() {
       const generation = headers.get('x-dailydigest-generation');
       frameGeneration = generation === null ? null : Number(generation);
       clearInterval(computeTimer); latestCompute = null;
+      const place = readingPlace(path) || history.state?.readingPlace;
+      if (place?.position && path === '/?digest_id=' + place.date) {
+        readingHandoff = {...place, version, loaded:false};
+      }
       history.replaceState(null, '', '#' + path);
       token = crypto.randomUUID();
+      if (!previewNotice.hidden) {
+        previewFocus = null;
+        frame.inert = true;
+        frame.setAttribute('aria-busy', 'true');
+      }
       cachedDisplay?.dispose(); cachedDisplay = null; // the desk has its own Display menu
       frame.setAttribute('sandbox', interactiveSandbox);
       const documentHTML = renderedDocument(response.body, token, path, location.href);
@@ -1327,7 +1392,7 @@ async function boot() {
         document.getElementById('retained-recovery-help').hidden = !key;
         if (key) button.dataset.key = key;
       }).catch(() => {});
-      if (!topicDraftForm.hidden && topicDraft.value.trim() && !draftSubmitted) {
+      if (!topicDraftForm.hidden && !draftSubmitted && (topicDraft.value.trim() || exampleDialog.open || document.activeElement === topicDraft)) {
         document.getElementById('startup-topics-message').textContent = 'Ready. Continue to review your topics before saving.';
         document.getElementById('startup-title').textContent = 'Your reading desk is ready';
       } else if (!restoringBackup) navigate(draftSubmitted ? '/setup' : routeFromHash(location.hash));
@@ -1393,7 +1458,7 @@ async function boot() {
     const reply = (payload) => source.postMessage({ ...payload, token: data.token, id: data.id }, location.origin);
     try {
       if (data.type === 'frame-ready') {
-        if (frameNavigation === navigation) { frame.inert = false; frame.removeAttribute('aria-busy'); }
+        if (frameNavigation === navigation) { frame.inert = false; frame.removeAttribute('aria-busy'); finishReadingHandoff(); }
       }
       else if (data.type === 'brew-complete') {
         if (typeof data.digestId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.digestId)) return;
@@ -1694,12 +1759,23 @@ async function boot() {
     finally { useThisTab.disabled = false; }
   };
   document.getElementById('reading-view-open').onclick = () => startRuntime(readingViewRoute(preview));
+  const latestDigestButton = document.getElementById('reading-view-latest');
+  latestDigestButton.onclick = () => {
+    const latest = readingViewRoute(preview, {latest:true});
+    if (!latest) return;
+    // Back should reopen the edition that was on screen, even when Home
+    // starts showing a newer reading copy during this visit.
+    const resume = readingViewRoute(preview);
+    const place = readingPlace(resume);
+    history.replaceState(place ? {readingPlace:place} : null, '', '#' + resume);
+    history.pushState(null, '', '#' + latest);
+    startRuntime();
+  };
   document.getElementById('reading-view-brew').onclick = () => startRuntime('/run');
   dataControlsReady = true;
   if (pendingDataSection) openDataSection(pendingDataSection);
   // Read one small derived record, never the full database or vector cache.
   // Unavailable browser storage falls back to the existing startup/recovery path.
-  let preview;
   if (routeFromHash(location.hash) === '/' && !forceFullDesk) {
     preview = await Promise.race([
       readReadingView(indexedDB, `dailydigest:${new URL('.', import.meta.url).pathname}`).catch(() => null),
@@ -1727,6 +1803,10 @@ async function boot() {
     });
     startup.dataset.state = 'reading';
     document.getElementById('reading-view-status').textContent = `Saved digest · ${preview.date}`;
+    if (readingViewRoute(preview, {latest:true})) {
+      document.getElementById('reading-view-open').textContent = 'Resume this digest';
+      latestDigestButton.hidden = false;
+    }
     setStatus('Ready to read');
     document.getElementById('compute-support').textContent = 'Open controls to choose acceleration.';
     document.getElementById('compute-status').textContent = 'Computation is paused while you read the saved digest.';

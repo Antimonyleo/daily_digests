@@ -7,3 +7,6 @@
   {% endfor %}
 </ul>
 {% endif %}
+{% if item.open_copy %}
+<p class="version-links"><a class="open-copy-link" href="{{ item.open_copy.url }}" target="_blank" rel="noopener noreferrer">{{ item.open_copy.label }}</a></p>
+{% endif %}

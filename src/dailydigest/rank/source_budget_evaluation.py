@@ -27,11 +27,15 @@ TRIAL_PLAN = {
               "within-day deduplication", "source diversity", "known-low-impact budget",
               "unknown and low-impact relevance floor", "preprint budget",
               "dynamic section sizes", "final-score floor", "reading mode"],
-    "analysis": "all eight fixture profiles; both full slate and first five; no tuning",
-    "labels": "reused provisional judgments; unjudged remains unknown",
+    "analysis": "Compare full slates and the first five for every supplied profile without tuning.",
+    "labels": "Use supplied fixture judgments where available. Other papers remain unjudged.",
     "release_approved": False,
     "promotion_requirement": "independent reader evidence and retrieval-recall evaluation",
 }
+
+
+def _trial_plan(corpus):
+    return {**TRIAL_PLAN, 'profile_count': len(corpus['profiles']), 'judgment_count': len(corpus['cases'])}
 
 
 def _label_counts(corpus, decisions):
@@ -79,7 +83,7 @@ def evaluate_source_budget_trial(corpus, baseline, candidate):
         if before_fixed != after_fixed:
             raise ValueError('Source budget trial changed fixed selection_trace')
     return {
-        'plan': TRIAL_PLAN,
+        'plan': _trial_plan(corpus),
         'baseline': _label_counts(corpus, baseline),
         'candidate': _label_counts(corpus, candidate),
         'baseline_first_session': evaluate_first_slate(corpus, baseline),
@@ -181,7 +185,7 @@ def main():
                   'source_configuration_sha256': hashlib.sha256(
                       _source_configuration().read_bytes()).hexdigest()}
     # Written before observing outcomes so the single candidate policy is fixed.
-    (output / 'plan.json').write_text(json.dumps({**TRIAL_PLAN, **provenance}, indent=2) + '\n')
+    (output / 'plan.json').write_text(json.dumps({**_trial_plan(corpus), **provenance}, indent=2) + '\n')
     baseline, candidate, report = replay_source_budget_trial(
         corpus, state=args.state, model_cache=args.model_cache)
     for name, decisions in [('baseline', baseline), ('candidate', candidate)]:

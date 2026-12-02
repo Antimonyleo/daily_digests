@@ -32,26 +32,71 @@ def usefulness_summary(entries: list[dict]) -> dict:
             'basis': 'Current explicit ratings only; unrated picks are unknown. Ratings can change after reading.'}
 
 
+def digest_label_number(label: str | None) -> int:
+    """Numeric edition order, so R2 precedes R10 when choosing a work's representative."""
+    digits = ''.join(ch for ch in (label or '') if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def displayed_grade(value: int, grade: int | None) -> int | None:
+    """A legacy neutral records feedback without an explicit usefulness judgment."""
+    from .votes import value_to_grade
+
+    # Older HTTP clients sent 0 for neutral and the handler stored a synthetic
+    # 40. A reader choosing the actual grade 40 always supplied a negative sign.
+    if value == 0 and grade == value_to_grade(0):
+        return None
+    if grade is not None:
+        return grade
+    return value_to_grade(value) if value in {-1, 1} else None
+
+
 def recent_usefulness(limit: int = 14) -> list[dict]:
-    """Describe recent research slates using current ratings, with no inference."""
+    """Count visible research works by their representative's current explicit grade."""
     from sqlalchemy import select
-    from .store import DigestItemRow, DigestRow, ItemRow, VoteRow, init_db, session_scope
+    from .dedupe import group_publication_versions
+    from .store import (
+        DigestItemRow, DigestRow, ItemRow, VoteRow, exclude_publication_companions, init_db, session_scope,
+    )
 
     init_db()
     with session_scope() as session:
-        digests = list(session.scalars(select(DigestRow.id).order_by(DigestRow.id.desc()).limit(max(1, min(limit, 30)))))
-        rows = session.execute(select(DigestItemRow.digest_id, DigestItemRow.item_id, VoteRow.value, VoteRow.grade)
+        days = select(DigestRow.id).order_by(DigestRow.id.desc()).limit(max(1, min(limit, 30)))
+        digests = list(session.scalars(days))
+        memberships = (
+            select(DigestItemRow.digest_id, DigestItemRow.item_label, ItemRow)
             .join(ItemRow, ItemRow.id == DigestItemRow.item_id)
-            .outerjoin(VoteRow, VoteRow.item_id == DigestItemRow.item_id)
             .where(DigestItemRow.digest_id.in_(digests), ItemRow.section == 'research')
-            .order_by(DigestItemRow.digest_id.desc(), DigestItemRow.item_id, VoteRow.created_at.desc(), VoteRow.id.desc())).all()
+            .order_by(ItemRow.id)
+        )
+        rows = session.execute(memberships).all()
+        # Older editions used the item's back-pointer. Any authoritative membership,
+        # even one from a nonresearch section, takes precedence for the entire day.
+        has_recorded_slate = select(DigestItemRow.item_id).where(
+            DigestItemRow.digest_id == ItemRow.digest_id
+        ).exists()
+        legacy = (select(ItemRow.digest_id, ItemRow.item_label, ItemRow)
+                  .where(ItemRow.digest_id.in_(digests), ItemRow.section == 'research', ~has_recorded_slate)
+                  .order_by(ItemRow.id))
+        rows.extend(session.execute(legacy))
+        unique_rows = {row.id: row for _, _, row in rows}
+        visible_ids = {row.id for row in exclude_publication_companions(list(unique_rows.values()))}
+        latest_first = (
+            select(VoteRow.item_id, VoteRow.value, VoteRow.grade)
+            .where(VoteRow.item_id.in_(visible_ids))
+            .order_by(VoteRow.created_at.desc(), VoteRow.id.desc())
+        )
+        ratings = {}
+        for item_id, value, grade in session.execute(latest_first):
+            ratings.setdefault(item_id, displayed_grade(value, grade))
+
     by_digest = {day: [] for day in digests}
-    seen = set()
-    for day, item_id, value, grade in rows:
-        if (day, item_id) in seen:
-            continue
-        seen.add((day, item_id))
-        if grade is None and value in {-1, 1}:
-            grade = 70 if value == 1 else 10
-        by_digest[day].append({'current_grade': grade})
-    return [{'digest_id': day, **usefulness_summary(entries)} for day, entries in by_digest.items()]
+    for day, _, row in sorted(rows, key=lambda record: digest_label_number(record[1])):
+        if row.id in visible_ids:
+            by_digest[day].append(row)
+    result = []
+    for day, candidates in by_digest.items():
+        groups = group_publication_versions(candidates, ratings=ratings)
+        entries = [{'current_grade': group.primary_rating} for group in groups]
+        result.append({'digest_id': day, **usefulness_summary(entries)})
+    return result

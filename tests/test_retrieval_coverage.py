@@ -1,5 +1,6 @@
 """Offline retrieval budgets and truthful query coverage diagnostics."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,117 @@ def _work(key):
 def _preprint(key):
     return {"doi": f"10.1101/{key}", "title": "Engineered molecular assembly",
             "date": "2026-10-01", "abstract": "We build a programmable device."}
+
+
+@pytest.mark.parametrize("name", [
+    "PNAS (via OpenAlex)", "ACS flagships (via OpenAlex)",
+    "ACS field flagships (via OpenAlex)", "ChemRxiv (via OpenAlex)",
+])
+def test_venue_numbered_pages_retain_first_120_unique_works(monkeypatch, name):
+    from dailydigest.config import load_sources
+
+    spec = next(s for s in load_sources(Path(__file__).resolve().parents[1] / "config/sources.yaml")
+                if s.name == name)
+    source = openalex.OpenAlexVenuesSource()
+    # One index duplicate overlaps two pages. The cap counts it once.
+    rows = [_work(f"W{i}") for i in range(145)]
+    rows.insert(25, rows[24])
+    requests = []
+
+    def get_json(url, params, headers):
+        assert "cursor" not in params
+        page, size = int(params["page"]), int(params["per-page"])
+        requests.append((page, size))
+        return {"meta": {"count": len(rows)}, "results": rows[(page-1)*size:page*size]}
+
+    monkeypatch.setattr(openalex, "_get_json", get_json)
+    items = source.fetch(spec)
+    assert [i.title for i in items] == [f"W{i}" for i in range(120)]
+    assert requests == [(p, 25) for p in range(1, 6)]
+    diag, = source.last_fetch_diagnostics["queries"]
+    assert diag["unique_yield"] == diag["returned_count"] == 120
+    assert diag["fetched_count"] == 125
+    assert diag["stop_reason"] == "item_cap" and diag["truncated"] and not diag["exhausted"]
+
+
+def test_venue_second_page_exhaustion_and_failure(monkeypatch):
+    source = openalex.OpenAlexVenuesSource()
+    spec = _spec("openalex_venues", venue_ids=["S123"])
+    pages = [[_work(f"W{i}") for i in range(25)], [_work("last")]]
+
+    def get_json(url, params, headers):
+        return {"meta": {"count": 26}, "results": pages[int(params["page"])-1]}
+
+    monkeypatch.setattr(openalex, "_get_json", get_json)
+    assert source.fetch(spec)[-1].title == "last"
+    diag, = source.last_fetch_diagnostics["queries"]
+    assert diag["request_count"] == 2 and diag["exhausted"] and not diag["truncated"]
+
+    pages.pop()
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        source.fetch(spec)
+    diag, = source.last_fetch_diagnostics["queries"]
+    assert diag["failure"] and diag["truncated"] and not diag["exhausted"]
+
+    pages.append(pages[0])
+    with pytest.raises(RuntimeError, match="repeated"):
+        source.fetch(spec)
+    diag, = source.last_fetch_diagnostics["queries"]
+    assert diag["failure"] == "repeated_page" and diag["truncated"] and not diag["exhausted"]
+
+
+def test_venue_shifted_page_boundary_is_not_exhaustive(monkeypatch):
+    source = openalex.OpenAlexVenuesSource()
+    spec = _spec("openalex_venues", venue_ids=["S123"])
+    first = [_work(f"W{i}") for i in range(25)]
+    pages = [first, [first[-1], _work("last")]]
+    monkeypatch.setattr(openalex, "_get_json", lambda url, params, headers: {
+        "results": pages[int(params["page"]) - 1], "meta": {"count": 27},
+    })
+    assert len(source.fetch(spec)) == 26
+    diag, = source.last_fetch_diagnostics["queries"]
+    assert diag["stop_reason"] == "page_overlap" and diag["truncated"] and not diag["exhausted"]
+
+
+def test_venue_provider_failure_preserves_previously_brewed_edition(monkeypatch):
+    from dailydigest import health, pipeline, store
+
+    edition = "2026-11-17"
+    store.init_db()
+    with store.session_scope() as session:
+        kept = store.ItemRow(source="Journal", section="research", external_id="old",
+                             title="Earlier edition", url="https://example.org/old")
+        session.add(kept)
+        session.flush()
+        item_id = kept.id
+    store.write_digest(edition, [("R1", item_id, .8)])
+    venue = _spec("openalex_venues", venue_ids=["S123"])
+    # An independent nonresearch source still responds; the research supply gate decides publication.
+    other = SourceSpec(name="News", section="world", kind="openalex", query="news")
+    monkeypatch.setattr(pipeline, "load_sources", lambda: [venue, other])
+    monkeypatch.setattr(pipeline, "_digest_id", lambda: edition)
+    recorded = []
+    monkeypatch.setattr(health, "record", lambda stats: recorded.extend(stats))
+
+    def get_json(url, params, headers):
+        if "search" in params:
+            return {"results": [_work("news")], "meta": {"count": 1}}
+        if params.get("page") == "1":
+            return {"results": [_work(f"W{i}") for i in range(25)], "meta": {"count": 26}}
+        if params.get("page") == "2":
+            raise ConnectionError("provider unavailable")
+        pytest.fail(f"unexpected request {params}")
+
+    monkeypatch.setattr(openalex, "_get_json", get_json)
+    with pytest.raises(RuntimeError, match="Research source coverage is degraded"):
+        pipeline.run_all(dry_run=True)
+    stat = next(stat for stat in recorded if stat.source == venue.name)
+    diag, = stat.diagnostics["queries"]
+    assert not stat.ok and stat.items == 0
+    assert diag["stop_reason"] == "failure" and diag["request_count"] == 2 and diag["returned_count"] == 25
+    with store.session_scope() as session:
+        row = session.query(store.DigestItemRow).filter_by(digest_id=edition).one()
+        assert row.item_id == item_id and row.item.title == "Earlier edition"
 
 
 def test_biorxiv_cap_preserves_query_coverage_diagnostics(monkeypatch):

@@ -33,7 +33,7 @@ def test_optional_example_papers_have_one_nearby_disclosure(monkeypatch, tmp_pat
     assert attrs["aria-describedby"] == "seed-works-hint"
     assert html.index('id="bio"') < html.index('id="paper-examples"')
     assert html.index('id="paper-examples"') < html.index('id="advanced-interests"')
-    assert "identifiers and linked papers are not fetched automatically" in html
+    assert "Saving looks up DOIs in this desk’s local archive" in html
     assert "under Advanced interests below" not in html
 
 

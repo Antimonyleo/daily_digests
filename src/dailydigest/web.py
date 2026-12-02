@@ -88,9 +88,14 @@ from .opportunities import (
     opportunity_display,
 )
 from .brew import BrewCancelled, _digest_id, normalize_reading_mode
-from .publications import publication_label
+from .publications import (
+    normalize_doi, open_copy_link, publication_label, recorded_version_links, version_dois, work_search_dois,
+)
+from .reader_insights import digest_label_number, displayed_grade
 from .rank.source_quality import display_breakdown, display_source, source_bucket
 from .store import (
+    BookmarkRow,
+    DigestItemFeatureRow,
     DigestItemRow,
     DigestRow,
     ItemRow,
@@ -98,6 +103,7 @@ from .store import (
     add_carryover_items,
     bookmarked_item_ids,
     carryover_item_ids,
+    change_bookmarks,
     exclude_publication_companions,
     init_db,
     interested_item_ids,
@@ -108,9 +114,9 @@ from .store import (
     load_digest_features,
     load_publication_companions,
     mark_impressions_viewed,
-    search_bookmarks,
+    resolve_paper_examples,
+    saved_library_rows,
     session_scope,
-    set_bookmark,
     set_item_interested,
     set_item_known,
 )
@@ -267,13 +273,6 @@ _RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 # ---------------------------------------------------------------------------
 # Existing digest viewer helpers (unchanged behavior).
 # ---------------------------------------------------------------------------
-
-
-def _label_number(label: str | None) -> int:
-    if not label:
-        return 0
-    digits = "".join(ch for ch in label if ch.isdigit())
-    return int(digits) if digits else 0
 
 
 def _format_date(row: ItemRow) -> str:
@@ -834,10 +833,12 @@ def _apply_work_group(entry: dict, group: Any) -> dict:
     search_terms = [str(getattr(row, "title", "") or "") for row in group.versions]
     search_terms += [f"{link['venue']} {link['doi']}".strip() for link in links]
     entry.update({
+        "open_copy": open_copy_link(group.primary, group.links),
         "version_links": links,
         "version_item_ids": [int(item_id) for item_id in group.item_ids[1:]],
         "version_rating_notes": notes,
         "version_search": " ".join(term for term in search_terms if term),
+        "search_dois": work_search_dois(group),
         "bookmarked": group.saved,
         "saved_item_ids": [int(item_id) for item_id in group.saved_item_ids],
         "known": group.known,
@@ -866,12 +867,8 @@ def _group_entries(
 
 def _recorded_version_links(features: dict[int, dict]) -> dict[int, list[dict]]:
     """Brew-time ``publication_versions`` links recorded in digest features."""
-    out: dict[int, list[dict]] = {}
-    for item_id, payload in features.items():
-        links = payload.get("publication_versions") if isinstance(payload, dict) else None
-        if isinstance(links, list) and links:
-            out[int(item_id)] = [link for link in links if isinstance(link, dict)]
-    return out
+    return {int(item_id): links for item_id, payload in features.items()
+            if (links := recorded_version_links(payload))}
 
 
 def _parse_version_ids(raw: str, primary: int) -> list[int]:
@@ -949,12 +946,12 @@ def _load_today(
             .order_by(VoteRow.item_id, VoteRow.created_at.desc(), VoteRow.id.desc())
         ).all()
         current_vote: dict[int, int] = {}
-        current_grade: dict[int, int] = {}
+        current_grade: dict[int, int | None] = {}
         for item_id, value, grade in vote_rows:
             iid = int(item_id)
             if iid not in current_vote:
                 current_vote[iid] = int(value)
-                current_grade[iid] = int(grade) if grade is not None else votes_mod.value_to_grade(int(value))
+                current_grade[iid] = displayed_grade(value, grade)
         # Load all vote reasons in one read instead of N+1 reads
         _all_reasons, _reason_warning = _feedback_reasons()
         current_reasons = {
@@ -994,7 +991,7 @@ def _load_today(
         rows.sort(
             key=lambda r: (
                 _SECTION_RANK.get(r.section or "", 99),
-                _label_number(_slate_label(r)),
+                digest_label_number(_slate_label(r)),
             )
         )
 
@@ -1093,6 +1090,7 @@ def _load_today(
                     "opportunity": opportunity,
                     "current_vote": current_vote.get(int(row.id)),
                     "current_grade": current_grade.get(int(row.id)),
+                    "legacy_neutral": current_vote.get(int(row.id)) == 0 and current_grade[int(row.id)] is None,
                     "current_reasons": current_reasons.get(int(row.id), []),
                     "bookmarked": int(row.id) in saved_item_ids,
                     "known": int(row.id) in known_ids,
@@ -1981,6 +1979,14 @@ def _bool_form(form: dict[str, str], key: str, default: bool) -> str:
 # ---------------------------------------------------------------------------
 
 
+@app.get("/digest/latest")
+def latest_digest() -> RedirectResponse:
+    if not _profile_exists():
+        return RedirectResponse(url="/setup", status_code=302)
+    latest = _recent_digest_ids(_digest_id(), limit=1)
+    return RedirectResponse(url=f"/?digest_id={latest[0]}" if latest else "/", status_code=302)
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, digest_id: str = "") -> Response:
     if not _profile_exists():
@@ -2179,78 +2185,66 @@ def saved_items(request: Request, q: str = "", page: int = 1) -> Response:
         return RedirectResponse(url="/setup", status_code=302)
     query = str(q or "").strip()[:200]
     page_size = 50
-    # Group the whole matching library first so the count and the pages are
-    # unique works: a saved preprint and its saved journal version are one card.
-    saved_rows: list[Any] = []
-    while True:
-        batch = search_bookmarks(query, limit=500, offset=len(saved_rows))
-        saved_rows.extend(batch)
-        if len(batch) < 500:
-            break
-    saved_by_id = {int(row.item_id): row for row in saved_rows}
+    from .dedupe import group_publication_versions
+    from .ingest.rss import strip_feed_metadata
+
     reasons, warning = _feedback_reasons()
+    init_db()
     with session_scope() as session:
-        item_rows = {int(row.id): row for row in session.execute(
-            select(ItemRow).where(ItemRow.id.in_(list(saved_by_id)))).scalars()} if saved_by_id else {}
-        ratings: dict[int, int] = {}
+        library = saved_library_rows(session, query)
+        saved_at = {row.id: stamp for row, stamp, _, _ in library}
+        revisions = {row.id: revision for row, _, _, revision in library}
+        matched = {row.id for row, _, matches, _ in library if matches}
+        ratings: dict[int, int | None] = {}
         for iid, value, grade in session.execute(
             select(VoteRow.item_id, VoteRow.value, VoteRow.grade)
-            .where(VoteRow.item_id.in_(list(saved_by_id)))
+            .join(BookmarkRow, BookmarkRow.item_id == VoteRow.item_id)
             .order_by(VoteRow.created_at.desc(), VoteRow.id.desc())
         ):
-            ratings.setdefault(int(iid), grade if grade is not None else votes_mod.value_to_grade(value))
-        for row in item_rows.values():
+            ratings.setdefault(int(iid), displayed_grade(value, grade))
+        recorded: dict[int, list[dict]] = {}
+        features = select(DigestItemFeatureRow.item_id, DigestItemFeatureRow.features_json).join(
+            BookmarkRow, BookmarkRow.item_id == DigestItemFeatureRow.item_id
+        ).where(DigestItemFeatureRow.features_json.contains('"publication_versions"')).order_by(
+            DigestItemFeatureRow.digest_id.desc())
+        for iid, raw in session.execute(features):
+            if iid not in recorded and (links := recorded_version_links(raw)):
+                recorded[int(iid)] = links
+        ordered = [row for row, _, _, _ in library]
+        for row in ordered:
             session.expunge(row)
-    from .dedupe import group_publication_versions
 
-    ordered = [item_rows[iid] for iid in saved_by_id if iid in item_rows]
-    groups = group_publication_versions(ordered, ratings=ratings, saved=saved_by_id, known=())
+    if query:
+        doi = normalize_doi(query)
+        if doi:
+            matched.update(iid for iid, links in recorded.items() if any(
+                doi in version_dois(link) for link in links))
+        # Keep the matching version on the card, then attach all its siblings.
+        ordered.sort(key=lambda row: row.id not in matched)
+    groups = group_publication_versions(ordered, ratings=ratings, saved=saved_at, recorded_links=recorded)
+    if query:
+        groups = [group for group in groups if group.primary.id in matched]
     total = len(groups)
     pages = max(1, (total + page_size - 1) // page_size)
     page = max(1, min(int(page), pages))
     page_groups = groups[(page - 1) * page_size:page * page_size]
-    rows = [saved_by_id[int(group.primary.id)] for group in page_groups]
+    rows = [group.primary for group in page_groups]
     companions = load_publication_companions(rows)
-    page_ids = {int(item_id) for group in page_groups for item_id in group.item_ids}
-    recorded: dict[int, list[dict]] = {}
-    if page_ids:
-        from .store import DigestItemFeatureRow
-
-        with session_scope() as session:
-            for item_id, raw in session.execute(
-                select(DigestItemFeatureRow.item_id, DigestItemFeatureRow.features_json)
-                .where(DigestItemFeatureRow.item_id.in_(list(page_ids)))
-                .order_by(DigestItemFeatureRow.digest_id.desc())
-            ):
-                try:
-                    payload = json.loads(raw or "{}")
-                except json.JSONDecodeError:
-                    continue
-                for link_item_id, links in _recorded_version_links({int(item_id): payload}).items():
-                    recorded.setdefault(link_item_id, links)
-    if recorded:
-        # Brew-time links name versions that were not saved; attach them to the
-        # card without counting them as saved items.
-        regrouped = group_publication_versions(
-            [item_rows[iid] for group in page_groups for iid in group.item_ids],
-            ratings=ratings, saved=saved_by_id, known=(), recorded_links=recorded)
-        # Same rows and relations, so the same works; keep the page if not.
-        if [group.item_ids for group in regrouped] == [group.item_ids for group in page_groups]:
-            page_groups = regrouped
     try:
         today: date | None = date.fromisoformat(_digest_id())
     except ValueError:
         today = None
     items = [_apply_work_group({
-        "id": row.item_id, "label": row.title, "title": row.title, "url": safe_url(row.url),
-        "source": _display_source_name(display_source(row)), "figure": display_figure(row.metadata),
+        "id": row.id, "label": row.title, "title": row.title, "url": safe_url(row.url),
+        "source": _display_source_name(display_source(row)), "figure": display_figure(item_metadata(row)),
         "publication_label": (
             _display_publication_label(publication_label(row)) if row.section == "research" else ""
         ),
         "related_commentaries": [
             {**child, "url": safe_url(child.get("url", ""))}
-            for child in companions.get(int(row.item_id), [])
+            for child in companions.get(int(row.id), [])
         ],
+        "byline": _author_display(row.authors), "abstract": strip_feed_metadata(row.abstract or ""),
         "section": SECTION_META.get(row.section, {"title": row.section.title() or "Other"})["title"],
         "summary": (display_summary := _display_summary(row.summary, row.section, row)),
         "summary_fields": _summary_fields(display_summary),
@@ -2258,8 +2252,10 @@ def saved_items(request: Request, q: str = "", page: int = 1) -> Response:
         "published": _saved_date(row.published_at),
         "published_label": _friendly_date(row.published_at, today)["label"],
         "published_iso": _friendly_date(row.published_at, today)["iso"],
-        "saved": _saved_date(row.saved_at), "current_grade": ratings.get(row.item_id),
-        "current_reasons": reasons.get(str(row.item_id), []),
+        "saved": _saved_date(saved_at[row.id]), "current_grade": ratings.get(row.id),
+        "legacy_neutral": row.id in ratings and ratings[row.id] is None,
+        "bookmark_revisions": [revisions[iid] for iid in group.saved_item_ids],
+        "current_reasons": reasons.get(str(row.id), []),
     }, group) for row, group in zip(rows, page_groups, strict=True)]
     from urllib.parse import urlencode
     def page_url(number):
@@ -2292,7 +2288,7 @@ def vote(request: Request, item_id: int, grade: int) -> JSONResponse:
         eff_grade: int | None = grade
     elif grade in (-1, 0, 1):
         value = grade
-        eff_grade = votes_mod.value_to_grade(grade)
+        eff_grade = displayed_grade(value, None)
     else:
         raise HTTPException(status_code=400, detail="grade must be one of 100, 70, 40, 10")
     ok = votes_mod.record_vote_by_id(item_id, value, eff_grade)
@@ -2336,18 +2332,36 @@ def _versions_payload(changed: list[int]) -> dict[str, list[int]]:
     return {"item_ids": changed} if len(changed) > 1 else {}
 
 
+def _change_bookmark(request: Request, item_id: int, versions: str, saved: bool) -> JSONResponse:
+    _require_csrf(request)
+    action = request.headers.get("x-bookmark-action", "")
+    if action and not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", action):
+        raise HTTPException(status_code=400, detail="invalid bookmark action")
+    revisions = tuple(filter(None, request.headers.get("x-bookmark-revisions", "").split(",")))
+    if action and not saved and not revisions:
+        raise HTTPException(status_code=400, detail="this bookmark removal needs the displayed save versions")
+    result = change_bookmarks([item_id, *_parse_version_ids(versions, item_id)], saved, action, revisions)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"item {item_id} not found")
+    payload = {"ok": True, "item_id": item_id, "saved": result.saved, **_versions_payload(result.item_ids)}
+    if action:
+        payload["can_undo"] = result.can_undo
+        payload["saved_item_ids"] = list(result.revisions)
+        if result.refresh_required:
+            payload["refresh_required"] = True
+        if saved or result.saved:
+            payload["bookmark_revisions"] = list(result.revisions.values())
+    return JSONResponse(payload)
+
+
 @app.post("/bookmark/{item_id}")
 def bookmark_add(request: Request, item_id: int, versions: str = "") -> JSONResponse:
-    _require_csrf(request)
-    changed = _set_flag_on_versions(set_bookmark, item_id, versions, True)
-    return JSONResponse({"ok": True, "item_id": item_id, "saved": True, **_versions_payload(changed)})
+    return _change_bookmark(request, item_id, versions, True)
 
 
 @app.delete("/bookmark/{item_id}")
 def bookmark_remove(request: Request, item_id: int, versions: str = "") -> JSONResponse:
-    _require_csrf(request)
-    changed = _set_flag_on_versions(set_bookmark, item_id, versions, False)
-    return JSONResponse({"ok": True, "item_id": item_id, "saved": False, **_versions_payload(changed)})
+    return _change_bookmark(request, item_id, versions, False)
 
 
 @app.post("/known/{item_id}")
@@ -2459,6 +2473,7 @@ def vote_reason(request: Request, item_id: int, reason: str) -> JSONResponse:
             "item_id": item_id,
             "reason": reason,
             "reasons": votes_mod.get_vote_reasons(item_id),
+            "ranking_status": _feedback_status(),
         }
     )
 
@@ -2476,6 +2491,7 @@ def vote_reason_delete(request: Request, item_id: int, reason: str) -> JSONRespo
             "item_id": item_id,
             "reason": reason,
             "reasons": votes_mod.get_vote_reasons(item_id),
+            "ranking_status": _feedback_status(),
         }
     )
 
@@ -2506,10 +2522,7 @@ def ranking_train(request: Request) -> JSONResponse:
                 "ok": False,
                 "started": False,
                 "running": False,
-                "message": (
-                    f"Need {status['remaining_votes_for_lr']} more signed votes "
-                    "before LR training."
-                ),
+                "message": status["calibration_requirement"],
                 "status": status,
             }
         )
@@ -2521,7 +2534,7 @@ def ranking_train(request: Request) -> JSONResponse:
                     "ok": True,
                     "started": False,
                     "running": True,
-                    "message": "Ranking training is already running.",
+                    "message": "A calibration check is already running.",
                     "status": status,
                     "training_job": dict(_TRAIN_JOB),
                 }
@@ -2562,7 +2575,7 @@ def ranking_train(request: Request) -> JSONResponse:
                 "ok": False,
                 "trained": False,
                 "reason": "training_error",
-                "message": f"Ranking training failed: {type(e).__name__}: {e}",
+                "message": f"Calibration check failed: {type(e).__name__}: {e}",
                 "status": status_after_error,
             }
         try:
@@ -2581,7 +2594,7 @@ def ranking_train(request: Request) -> JSONResponse:
             "ok": True,
             "started": True,
             "running": True,
-            "message": "Ranking training started.",
+            "message": "Calibration check started.",
             "status": status,
             "training_job": dict(_TRAIN_JOB),
         }
@@ -2936,6 +2949,14 @@ async def setup_post(request: Request) -> Response:
         if form[key] == existing_form[key]:
             validation_form[key] = ""
     errors = _validate_setup(validation_form)
+    seed_error = ""
+    if not errors and validation_form["seed_works"]:
+        examples, unknown = resolve_paper_examples(_parse_advanced_interest_list(form["seed_works"]))
+        if unknown:
+            seed_error = "Replace each unmatched DOI with its paper title or a short description. " + ", ".join(unknown)
+            errors.append("Check the example papers below.")
+        else:
+            form["seed_works"] = "\n".join(examples)
     if errors:
         # Never reflect a newly submitted secret into the response body. A
         # previously saved key can remain masked/reusable; a new key must be
@@ -2958,6 +2979,7 @@ async def setup_post(request: Request) -> Response:
                 "form": render_form,
                 "first_run": not _profile_exists(),
                 "errors": display_errors,
+                "seed_error": seed_error,
                 "csrf_token": _CSRF_TOKEN,
                 "browser_mode": BROWSER_MODE,
             },

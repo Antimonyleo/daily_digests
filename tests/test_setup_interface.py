@@ -335,6 +335,36 @@ def test_advanced_interests_and_coverage_limits_are_discoverable(monkeypatch, tm
     assert 'id="settings-save-status"' in html
 
 
+def test_setup_resolves_local_dois_and_returns_unmatched_example_at_its_field(monkeypatch, tmp_path):
+    from dailydigest import store, web
+    from dailydigest.models import Profile
+    from dailydigest.rank.profile import _profile_parts
+
+    profile = tmp_path / "profile.yaml"
+    profile.write_text("keywords: [optics]\n")
+    monkeypatch.setattr(web, "_get_profile_path", lambda: profile)
+    monkeypatch.setattr(web, "_ENV_PATH", tmp_path / ".env")
+    store.init_db()
+    with store.session_scope() as session:
+        session.add(store.ItemRow(source="Fixture", section="research", external_id="local-id",
+            url="https://example.invalid/article", title="An optical\n  material", metadata_json='{"doi":"10.1234/LIGHT"}'))
+    doi = "https://doi.org/10.1234/light"
+    unknown = "10.1234/unknown"
+    form = {"_csrf_token": web._CSRF_TOKEN, "topics": "optics", "llm_backend": "extractive",
+            "seed_works": f"{doi}\n{unknown}\nOptical cavities"}
+    failed = asyncio.run(web.setup_post(_request("POST", "/setup", form=form)))
+    assert failed.status_code == 400 and 'id="seed-works-error"' in failed.body.decode()
+    assert form["seed_works"] == failed.context["form"]["seed_works"]
+    assert "seed_works" not in yaml.safe_load(profile.read_text())
+    form["seed_works"] = f"{doi}\nOptical cavities"
+    assert asyncio.run(web.setup_post(_request("POST", "/setup", form=form))).status_code == 303
+    assert yaml.safe_load(profile.read_text())["seed_works"] == ["An optical material", "Optical cavities"]
+    legacy = Profile(bio="", keywords=["optics"], seed_works=[doi, unknown, "Optical cavities"])
+    parts = _profile_parts(legacy)
+    assert "An optical material" in parts and "Optical cavities" in parts
+    assert doi not in parts and unknown not in parts
+
+
 def test_api_connection_check_requires_explicit_csrf_post_and_does_not_save(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from dailydigest import provider_check, web

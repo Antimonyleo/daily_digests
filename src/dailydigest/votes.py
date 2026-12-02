@@ -145,8 +145,7 @@ def is_semantic_vote(value: int, reasons: Iterable[str]) -> bool:
 def feedback_reasons_signature(reason_data: dict | None = None) -> str:
     """Fingerprint supplied training reasons or the current persisted state."""
     if reason_data is None:
-        with _VOTE_REASONS_LOCK:
-            reason_data = _load_vote_reasons()
+        reason_data = _load_vote_reasons()  # The reason file is replaced atomically.
     canonical = json.dumps(reason_data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -1331,9 +1330,12 @@ def vote_counts() -> dict[str, int]:
     contain multiple vote rows for one item. Treat the newest row as canonical
     so the UI and LR training agree with "latest vote wins" semantics.
     """
-    init_db()
+    return _count_vote_values(_latest_vote_values())
+
+
+def _count_vote_values(latest: dict[int, int]) -> dict[str, int]:
     counts = {"good": 0, "bad": 0, "neutral": 0, "signed": 0, "total": 0}
-    for value in _latest_vote_values().values():
+    for value in latest.values():
         if int(value) == 1:
             counts["good"] += 1
         elif int(value) == -1:
@@ -1384,52 +1386,65 @@ def latest_vote_timestamp() -> float | None:
 def lr_training_status() -> dict[str, object]:
     """Return lightweight preference-ranking status for web/API display.
 
-    The default graded-kNN preference memory needs no training step: it reads
-    the current votes at every brew, so it becomes active once the vote count
-    clears the threshold. Explicit cosine/legacy modes are reported honestly.
-    ``model_trained`` is kept for API compatibility and means that the selected
-    preference mode can actually serve, not merely that enough votes exist.
+    Each brew reads the current votes. The default graded-kNN ranker needs
+    enough signed ratings and at least one example of topic preference.
+    ``model_trained`` retains the API's indicator of an active preference mode.
     """
     from .config import get_settings, resolve_scoring_mode
+    from .rank.calibrate import MIN_VOTES_FOR_CALIBRATION
 
-    counts = vote_counts()
+    # Wait for local feedback changes. Reading the atomically replaced reason
+    # file keeps a status request from creating or rewriting the writer's lock.
+    with _FEEDBACK_MUTATION_LOCK:
+        latest = _latest_vote_values()
+        reasons = _load_vote_reasons()
+    counts = _count_vote_values(latest)
+    examples = sum(
+        is_semantic_vote(value, reasons.get(str(item_id), ()))
+        for item_id, value in latest.items()
+    )
     signed = counts["signed"]
     remaining = max(MIN_VOTES_FOR_LR - signed, 0)
-    can_train = remaining == 0
+    enough_preference_votes = remaining == 0
     mode = resolve_scoring_mode(get_settings())
-    preference_active = can_train and mode == "hybrid_knn"
-    if can_train and mode == "hybrid_lr":
+    preference_active = enough_preference_votes and examples > 0 and mode == "hybrid_knn"
+    if enough_preference_votes and examples and mode == "hybrid_lr":
         from .rank.ranker import get_lr_ranker
 
         preference_active = get_lr_ranker() is not None
 
+    total = counts["total"]
+    summary = (f"{total} rating{'' if total == 1 else 's'} recorded · "
+               f"{examples} {'expresses' if examples == 1 else 'express'} a topic preference.")
     if preference_active:
-        message = (
-            "Personal ranking is active — new ratings are used by the next brew "
-            "automatically."
-        )
+        message = "Preference ranking is active. New ratings apply to your next brew."
         training_status = "ready"
     elif mode == "cosine":
-        message = "Personal preference fusion is disabled; ranking uses topic similarity."
+        message = "Topic similarity mode is selected. Preference ranking is off."
         training_status = "disabled"
-    elif mode == "hybrid_lr" and can_train:
-        message = "Legacy LR weights are unavailable; ranking is using topic similarity."
+    elif signed and not examples:
+        message = "Ranking uses your selected topics. Rate a paper for its topic fit to teach a preference."
+        training_status = "needs_votes" if remaining else "no_topic_preferences"
+    elif mode == "hybrid_lr" and enough_preference_votes:
+        message = "Legacy preference weights are unavailable. Ranking uses topic similarity."
         training_status = "model_missing"
     else:
-        message = (f"{signed} rating{'' if signed == 1 else 's'} recorded. Early feedback refines your topic profile as evidence "
-                   f"accumulates; {remaining} more rating{' unlocks' if remaining == 1 else 's unlock'} the additional preference-ranking layer.")
+        message = (f"{remaining} more rating{' is' if remaining == 1 else 's are'} "
+                   "needed for preference ranking.")
         training_status = "needs_votes"
     return {
-        "learning_message": (
-            "Preference ranking active · ratings apply to your next brew." if preference_active
-            else "Topic similarity mode · preference fusion is off." if mode == 'cosine'
-            else "Preference weights unavailable · topic-similarity fallback." if training_status == 'model_missing'
-            else f"{signed} helpful rating{'' if signed == 1 else 's'} · {remaining} more to unlock preference ranking."
-        ),
+        "learning_message": f"{summary} {message}",
         "vote_counts": counts,
+        "preference_examples": examples,
         "min_votes_for_lr": MIN_VOTES_FOR_LR,
         "remaining_votes_for_lr": remaining,
-        "can_train": can_train,
+        # The manual action checks the score calibrator. Same-policy scores are
+        # checked when it runs, so status reads need not scan all historical scores.
+        "can_train": signed >= MIN_VOTES_FOR_CALIBRATION and counts["good"] > 0 and counts["bad"] > 0,
+        "calibration_requirement": (
+            f"Calibration needs at least {MIN_VOTES_FOR_CALIBRATION} papers scored by the current "
+            "ranking version, with both positive and negative ratings."
+        ),
         "model_trained": preference_active,
         "training_status": training_status,
         "ranking_status": (
@@ -1456,10 +1471,7 @@ def train_lr_ranker() -> dict[str, object]:
             "ok": False,
             "trained": False,
             "reason": "needs_votes",
-            "message": (
-                f"Need {status['remaining_votes_for_lr']} more ratings "
-                f"before personal ranking activates."
-            ),
+            "message": status["calibration_requirement"],
             "status": status,
         }
 
@@ -1487,10 +1499,9 @@ def train_lr_ranker() -> dict[str, object]:
         "trained": bool(calibration),
         "calibrated_votes": int(calibration["n"]) if calibration else 0,
         "message": (
-            "Ratings are part of ranking automatically; calibration refreshed."
+            "Calibration refreshed."
             if calibration
-            else "Ratings already shape ranking. Calibration needs a few more "
-            "rated items brewed under the current ranking version."
+            else status["calibration_requirement"]
         ),
         "status": status,
     }

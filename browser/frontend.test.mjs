@@ -453,7 +453,8 @@ function navigationControls(response) {
   const context={frame,errors,tabMoved:false,scrollPositions:new Map(),aboutDisclosureStates:new Map(),activePath:'/setup',navigation:0,
     setStatus:message=>statuses.push(message),settleRenderedEdits:async()=>{},streams:new Map(),localPath,
     client:{call:async request=>{requests.push(request);return Array.isArray(response)?response.shift():response;}},Headers,
-    history:{replaceState(){}},crypto:{randomUUID:()=> 'fixture-token'},renderedDocument,
+    history:{state:null,replaceState(value){this.state=value;}},crypto:{randomUUID:()=> 'fixture-token'},renderedDocument,
+    readingPlace:()=>null,readingHandoff:null,
     location:{href:'https://reader.test/daily_digests/#/setup'},dirtySetup:true,frameGeneration:null,
     computeTimer:null,clearInterval,latestCompute:null,interactiveSandbox:'allow-scripts allow-same-origin',
     startup:{hidden:true,dataset:{}},previewNotice:{hidden:true},cachedDisplay:null,
@@ -507,4 +508,17 @@ test('opening the full desk removes the saved page Display menu so only the nati
   let disposed=0;ui.context.dirtySetup=false;ui.context.cachedDisplay={dispose:()=>{disposed++;}};
   await ui.navigate('/',{});
   assert.deepEqual(ui.errors,[]);assert.equal(disposed,1);assert.equal(ui.context.cachedDisplay,null);
+});
+
+test('a resume after a tab switch uses the position on that edition’s history entry once',async()=>{
+  const page={status:200,headers:{'content-type':'text/html'},body:'<html><body><main>Desk</main></body></html>'};
+  for(const date of ['2026-11-29','2026-11-30']){
+    const ui=navigationControls(page);ui.context.dirtySetup=false;
+    const position={title:'Silver measurement',url:'https://example.org/silver',detailsOpen:true,top:120};
+    ui.context.history.state={readingPlace:{date:'2026-11-29',position}};
+    await ui.navigate('/?digest_id='+date);
+    assert.deepEqual(ui.errors,[]);
+    assert.equal(ui.context.history.state,null);
+    assert.equal(ui.context.readingHandoff?.position,date==='2026-11-29'?position:undefined);
+  }
 });

@@ -30,7 +30,7 @@ def test_browser_run_requires_an_explicit_start_and_consistent_compute_notice(mo
 def test_learning_line_does_not_claim_ready_when_legacy_weights_are_missing(monkeypatch):
     from dailydigest import config, votes
     from dailydigest.rank import ranker
-    monkeypatch.setattr(votes, 'vote_counts', lambda: {'signed': 30, 'good': 15, 'bad': 15, 'neutral': 0, 'total': 30})
+    monkeypatch.setattr(votes, '_latest_vote_values', lambda: {i: 1 if i % 2 else -1 for i in range(30)})
     monkeypatch.setattr(config, 'resolve_scoring_mode', lambda _settings: 'hybrid_lr')
     monkeypatch.setattr(ranker, 'get_lr_ranker', lambda: None)
     status = votes.lr_training_status()

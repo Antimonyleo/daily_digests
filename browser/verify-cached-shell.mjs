@@ -47,7 +47,10 @@ try{
   await page.keyboard.press('Escape');
   assert.equal(await frame().locator('html').getAttribute('data-theme'),'dark');
   assert.equal(await frame().locator('link[rel=stylesheet]').count(),0,'Shared CSS must be embedded to survive opaque-frame COEP');
-  await page.frames().find(frame=>frame.parentFrame()).waitForFunction(()=>getComputedStyle(document.body).backgroundImage.includes('linear-gradient'));
+  await page.waitForFunction(()=>{
+    const desk=document.querySelector('#app').contentDocument;
+    return desk?.body && desk.defaultView.getComputedStyle(desk.body).backgroundImage.includes('linear-gradient');
+  });
   assert.match(await frame().locator('body').evaluate(node=>getComputedStyle(node).backgroundImage),/linear-gradient/);
   assert.equal(await frame().locator('body').evaluate(node=>getComputedStyle(node).color),'rgb(237, 244, 239)');
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
@@ -59,7 +62,13 @@ try{
   await page.setViewportSize({width:390,height:844});
   await page.locator('#cached-pip').waitFor({state:'hidden'});
   assert.equal(await page.locator('#cached-pip').isVisible(),false);
-  const actionRows=await page.locator('#reading-view-notice > div button').evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect().top));
+  const latest=page.getByRole('button',{name:'Latest digest',exact:true});
+  assert.equal(await latest.isVisible(),true,'An earlier cache can look up the newest retained edition');
+  const dateBox=await page.locator('#reading-view-status').boundingBox(), latestBox=await latest.boundingBox();
+  assert.ok(latestBox.x>=dateBox.x+dateBox.width && latestBox.x+latestBox.width<=390);
+  assert.ok(Math.abs(latestBox.y+latestBox.height/2-dateBox.y-dateBox.height/2)<1);
+  assert.ok(latestBox.height>=44,'The separate date-row action keeps a mobile tap target');
+  const actionRows=await page.locator('#reading-view-notice > div button:visible').evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect().top));
   assert.ok(Math.max(...actionRows)-Math.min(...actionRows)<1,'All cached mobile actions must fit one row at390px');
   report.mobileToolbarHeight=await page.locator('#reading-view-notice').evaluate(node=>node.getBoundingClientRect().height);
   await page.screenshot({path:output+'/mobile-dark.png',fullPage:true});

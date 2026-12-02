@@ -20,6 +20,7 @@ from tenacity import (
 
 from ..dedupe import _canonical_doi
 from ..models import Item, SourceSpec
+from ..publications import open_access_location
 from ._terms import profile_search_term_groups, watched_author_names
 from ._retry import transient_http_error
 
@@ -326,6 +327,7 @@ class OpenAlexSource:
         use_venue_source: bool = False,
         upgrade_venue: bool = False,
         max_pages: int = 15,
+        numbered_pages: bool = False,
     ) -> list[Item]:
         diagnostic: dict[str, Any] = {
             "query": query, "attempted": True, "request_count": 0,
@@ -354,31 +356,39 @@ class OpenAlexSource:
         if extra_filter:
             filter_str = f"{filter_str},{extra_filter}"
         diagnostic.update(filter=filter_str, item_cap=cap, page_budget=max_pages)
-        base_params: dict[str, str] = {
+        page_size = min(self.PER_PAGE, cap)
+        params: dict[str, str] = {
             "filter": filter_str,
-            "per-page": str(min(self.PER_PAGE, cap)),
-            "cursor": "*",
+            "per-page": str(page_size),
             "sort": "publication_date:desc",
         }
+        if not numbered_pages:
+            params["cursor"] = "*"
         if query:
             # Fulltext includes incidental citations and background mentions.
             # Scoped search retains stemming/keyword synonyms while reserving
             # a reader's small result budget for article-level topic evidence.
             search_scope = "title_abstract_keywords" if spec.profile_driven else "fulltext"
             parameter = "search.title_abstract_keywords" if spec.profile_driven else "search"
-            base_params[parameter] = query
+            params[parameter] = query
             diagnostic["search_scope"] = search_scope
             if spec.profile_driven:
                 # Within the date window, reserve topic slots for the most
                 # relevant papers rather than the newest incidental matches.
-                base_params['sort'] = 'relevance_score:desc'
+                params['sort'] = 'relevance_score:desc'
 
         out: list[Item] = []
-        params = dict(base_params)
         pages = 0
         seen_cursors = {"*"}
+        seen_record_ids: set[str] = set()
+        overlapping_pages = False
+        seen_works: set[str] = set()
         while len(out) < cap and pages < max_pages:
-            params["per-page"] = str(min(self.PER_PAGE, cap - len(out)))
+            if numbered_pages:
+                # The offset is (page - 1) * per-page, including the last page.
+                params = {**params, "page": str(pages + 1)}
+            else:
+                params["per-page"] = str(min(self.PER_PAGE, cap - len(out)))
             diagnostic["request_count"] += 1
             try:
                 payload = _get_json(self.BASE, params, headers)
@@ -406,21 +416,25 @@ class OpenAlexSource:
                 diagnostic.update(exhausted=True, stop_reason="exhausted")
                 break
 
+            if numbered_pages:
+                page_ids = {str(key) for work in results if (key := work.get("id") or work.get("doi"))}
+                if len(results) == page_size and page_ids and page_ids <= seen_record_ids:
+                    diagnostic.update(truncated=True, stop_reason="failure", failure="repeated_page")
+                    raise RuntimeError(f"{spec.name} returned a repeated OpenAlex page")
+                if seen_record_ids.intersection(page_ids):
+                    overlapping_pages = True
+                seen_record_ids.update(page_ids)
+
+            consumed_page = True
             for work in results:
                 if len(out) >= cap:
+                    consumed_page = False
                     break
                 title = (work.get("title") or work.get("display_name") or "").strip()
                 if not title:
                     continue
                 raw_doi = work.get("doi") or ""
                 bare_doi = _canonical_doi(raw_doi)
-                title = _repair_acs_title(
-                    title,
-                    bare_doi,
-                    window_start=window_start,
-                    window_end=today.isoformat(),
-                    polite_email=spec.polite_email or "",
-                )
                 raw_url = (
                     work.get("doi")
                     or (work.get("primary_location") or {}).get("landing_page_url")
@@ -434,6 +448,17 @@ class OpenAlexSource:
                 url = raw_url
                 if not url:
                     continue
+                ext = bare_doi or openalex_id or hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+                if numbered_pages and ext in seen_works:
+                    continue
+                seen_works.add(ext)
+                title = _repair_acs_title(
+                    title,
+                    bare_doi,
+                    window_start=window_start,
+                    window_end=today.isoformat(),
+                    polite_email=spec.polite_email or "",
+                )
                 abstract = _reconstruct_abstract(work.get("abstract_inverted_index"))
                 authorships = work.get("authorships") or []
                 authors = ", ".join(
@@ -442,7 +467,6 @@ class OpenAlexSource:
                     if (a.get("author") or {}).get("display_name")
                 )
                 pub = _parse_date(work.get("publication_date"))
-                ext = bare_doi or work.get("id") or hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
                 # Real publication venue, used to attribute the item to its actual
                 # journal (so it earns venue prestige) rather than to the generic
                 # aggregator feed name.
@@ -459,6 +483,8 @@ class OpenAlexSource:
                     publication_metadata["work_type"] = work["type"].strip()
                 if isinstance(work.get("is_retracted"), bool):
                     publication_metadata["is_retracted"] = work["is_retracted"]
+                if location := open_access_location(work.get("best_oa_location")):
+                    publication_metadata["best_oa_location"] = location
                 out.append(
                     Item(
                         source=item_source,
@@ -479,12 +505,23 @@ class OpenAlexSource:
             pages += 1
             next_cursor = meta.get("next_cursor")
             diagnostic["returned_count"] = len(out)
-            diagnostic["unique_yield"] = len({item.external_id for item in out})
+            diagnostic["unique_yield"] = len(seen_works)
+            if numbered_pages:
+                total = diagnostic["total_available"]
+                known_end = total is not None and diagnostic["fetched_count"] >= total
+                if len(results) < page_size and total is not None and not known_end:
+                    diagnostic.update(truncated=True, stop_reason="failure", failure="inconsistent_short_page")
+                    raise RuntimeError(f"{spec.name} returned an unexpectedly short OpenAlex page")
+                if consumed_page and (known_end or len(results) < page_size):
+                    diagnostic.update(exhausted=True, stop_reason="exhausted")
+                    break
             if len(out) >= cap:
                 # Hitting a cap is incomplete evidence of recall even when the
                 # upstream omits its next cursor or reports an estimated total.
                 diagnostic.update(truncated=True, stop_reason="item_cap")
                 break
+            if numbered_pages:
+                continue
             if not next_cursor:
                 if diagnostic["total_available"] is not None and diagnostic["total_available"] > diagnostic["fetched_count"]:
                     diagnostic.update(truncated=True, stop_reason="missing_cursor")
@@ -495,9 +532,12 @@ class OpenAlexSource:
                 diagnostic.update(truncated=True, stop_reason="repeated_cursor")
                 break
             seen_cursors.add(next_cursor)
-            params = dict(base_params)
-            params["cursor"] = next_cursor
+            params = {**params, "cursor": next_cursor}
 
+        if overlapping_pages and diagnostic["exhausted"]:
+            # Offsets can shift between requests. Seeing a work twice prevents
+            # the provider's page count from proving that every work was seen.
+            diagnostic.update(exhausted=False, truncated=True, stop_reason="page_overlap")
         if diagnostic["stop_reason"] is None:
             diagnostic.update(truncated=True, stop_reason="request_budget")
         dates = [item.published_at.date().isoformat() for item in out if item.published_at]
@@ -539,6 +579,7 @@ class OpenAlexVenuesSource:
             cap=self.MAX_ITEMS,
             extra_filter=extra_filter,
             use_venue_source=True,
+            numbered_pages=True,
         )
         self.last_fetch_diagnostics["returned_count"] = len(out)
         return out

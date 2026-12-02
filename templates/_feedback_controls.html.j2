@@ -23,7 +23,7 @@
             </button>
           </div>
           <p class="rating-help">Less relevant and Not relevant lower future recommendations. Reasons help distinguish topic fit from difficulty or access.</p>
-          <div class="reason-block"{% if not (item.current_grade in [40, 10]) %} hidden{% endif %}>
+          <div class="reason-block"{% if item.current_grade not in [40, 10] and not item.legacy_neutral %} hidden{% endif %}>
           <div class="reason-prompt">Why? (optional)</div>
           <div class="reason-chip-row" role="group" aria-label="Feedback reason for {{ item.label }}">
             <button class="reason-chip{% if 'off_topic' in item.current_reasons %} active{% endif %}" data-reason="off_topic" type="button" aria-pressed="{{ 'true' if 'off_topic' in item.current_reasons else 'false' }}">Off topic</button>
@@ -46,7 +46,7 @@
           </div>
 
           <div class="feedback-actions">
-            <button class="btn clear-rating" type="button"{% if item.current_grade is none %} hidden{% endif %}>Clear rating</button>
+            <button class="btn clear-rating" type="button"{% if item.current_grade is none and not item.legacy_neutral %} hidden{% endif %}>Clear rating</button>
             <button class="btn feedback-done" type="button" hidden title="Finish this rating; the Unrated view then hides the item">Done rating</button>
           </div>
 {% endmacro %}

@@ -14,21 +14,18 @@ unit-testable offline, and any fetch failure degrades to a no-op.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
 
+from ..publications import article_doi
 from ..store import ItemRow
 from .source_quality import (
-    is_high_quality_journal_source, publication_date_is_known, source_bucket,
+    _row_metadata, is_high_quality_journal_source, publication_date_is_known, source_bucket,
 )
 
 logger = logging.getLogger(__name__)
-
-# DOIs look like 10.1234/suffix. Suffix charset per Crossref guidance.
-_DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", re.IGNORECASE)
 
 # Citations/month that should map to a ~1.0 score. A paper accruing ~15
 # cites/month is exceptional; most legitimate work sits well below.
@@ -88,26 +85,11 @@ def _results(data):
 
 
 def derive_doi(row: object) -> str | None:
-    """Best-effort DOI extraction from an item's url / external_id."""
+    """Identify the paper whose citation and venue evidence can be attached."""
     for attr in ("url", "external_id"):
-        value = getattr(row, attr, None)
-        if isinstance(value, str) and value:
-            m = _DOI_RE.search(value)
-            if m:
-                return m.group(0).rstrip(").").lower()
-    metadata = getattr(row, "metadata", None)
-    if not isinstance(metadata, dict):
-        raw = getattr(row, "metadata_json", "")
-        try:
-            metadata = json.loads(raw) if isinstance(raw, str) and raw else {}
-        except (TypeError, json.JSONDecodeError):
-            metadata = {}
-    value = metadata.get("doi") if isinstance(metadata, dict) else None
-    if isinstance(value, str):
-        match = _DOI_RE.search(value)
-        if match:
-            return match.group(0).rstrip(").").lower()
-    return None
+        if doi := article_doi(getattr(row, attr, None)):
+            return doi
+    return article_doi(_row_metadata(row).get("doi"))
 
 
 def citation_score(

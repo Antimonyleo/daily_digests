@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from dailydigest import config as config_mod
 from dailydigest import store as store_mod
 from dailydigest.rank.enrich import (
@@ -54,6 +56,15 @@ def _settings(**overrides):
 def test_derive_doi_from_url():
     row = _item("A", "https://doi.org/10.1038/s41586-024-12345-6")
     assert derive_doi(row) == "10.1038/s41586-024-12345-6"
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://journals.aps.org/prl/abstract/10.1103/example?ref=10.5555/cited", "10.1103/example"),
+    ("https://journals.plos.org/plosone/article?id=10.1371/example&ref=10.5555/cited", "10.1371/example"),
+    ("https://publisher.example/citation/10.5555/cited", None),
+])
+def test_article_urls_enrich_only_the_identified_paper(url, expected):
+    assert derive_doi(_item("A", url)) == expected
 
 
 def test_derive_doi_from_persisted_metadata():

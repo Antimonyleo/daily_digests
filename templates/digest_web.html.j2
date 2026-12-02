@@ -526,8 +526,8 @@
   {% if requested_digest_missing %}<p class="feedback-note" role="status">That digest is no longer saved. Showing today’s reading desk.</p>{% endif %}
 
 
-  {% set has_helpful_ratings = (ranking_status.vote_counts | default({})).signed | default(0) %}
   {% set rating_counts = ranking_status.vote_counts | default({}) %}
+  {% set has_recorded_ratings = rating_counts.total | default(rating_counts.signed | default(0)) %}
 
   {% if not profile_name %}
 	  <form class="name-prompt" method="post" action="/profile/name">
@@ -548,7 +548,7 @@
       <div class="edition-nav">
         {% if previous_brew %}<a class="edition-previous" href="{{ previous_brew.href }}" rel="prev" aria-label="Previous digest">Previous</a>{% endif %}
         <label class="sr-only" for="digest-date">Choose digest date</label>
-        <select id="digest-date" aria-label="Choose digest date">
+        <select id="digest-date" aria-label="Choose digest date" data-latest-saved-date="{{ recent_brews[0].id if recent_brews else '' }}">
           {% if not recent_brews | selectattr('label', 'equalto', 'Today') | list %}<option value="/"{% if viewing_today %} selected{% endif %}>{{ today_label | default('') }} · Today</option>{% endif %}
           {% for brew in recent_brews %}<option value="{{ brew.href }}"{% if brew.active %} selected{% endif %}>{{ brew.date_label }}{% if brew.label == 'Today' %} · Today{% endif %}</option>{% endfor %}
         </select>
@@ -608,7 +608,7 @@
       {% for item in section.entries %}
       {% set priority_score = item.score_raw if item.ranking.contribution_rerank is defined else item.confidence_score | default(item.score_raw) %}
       {% set priority = 'spotlight' if priority_score >= 0.85 else ('read' if priority_score >= 0.65 else 'skim') %}
-      <div class="item" data-item-id="{{ item.id }}" id="item-{{ item.id }}" data-section="{{ section.key }}" data-priority="{{ priority }}" data-top-pick="{{ 'true' if item.top_pick else 'false' }}" data-topic="{{ item.ranking.primary_facet | default('', true) if (section.key == 'research' or item.match_evidence) else '' }}" data-source-bucket="{{ item.ranking.source_bucket }}" data-reviewed="{{ 'true' if item.current_grade is not none else 'false' }}" data-current-grade="{{ item.current_grade if item.current_grade is not none else '' }}" data-bookmarked="{{ 'true' if item.bookmarked else 'false' }}" data-known="{{ 'true' if item.known else 'false' }}" data-interested="{{ 'true' if item.interested else 'false' }}" data-interested-item-ids="{{ item.interested_item_ids | default([]) | join(',') }}" data-saved-item-ids="{{ item.saved_item_ids | default([]) | join(',') }}" data-known-item-ids="{{ item.known_item_ids | default([]) | join(',') }}"{% if item.version_item_ids %} data-version-item-ids="{{ item.version_item_ids | join(',') }}"{% endif %}{% if item.version_search %} data-version-search="{{ item.version_search }}"{% endif %}>
+      <div class="item" data-item-id="{{ item.id }}" id="item-{{ item.id }}"{% if item.search_dois %} data-dois="{{ item.search_dois | join(' ') }}"{% endif %} data-section="{{ section.key }}" data-priority="{{ priority }}" data-top-pick="{{ 'true' if item.top_pick else 'false' }}" data-topic="{{ item.ranking.primary_facet | default('', true) if (section.key == 'research' or item.match_evidence) else '' }}" data-source-bucket="{{ item.ranking.source_bucket }}" data-reviewed="{{ 'true' if item.current_grade is not none else 'false' }}"{% if item.legacy_neutral %} data-legacy-neutral="true"{% endif %} data-current-grade="{{ item.current_grade if item.current_grade is not none else '' }}" data-bookmarked="{{ 'true' if item.bookmarked else 'false' }}" data-known="{{ 'true' if item.known else 'false' }}" data-interested="{{ 'true' if item.interested else 'false' }}" data-interested-item-ids="{{ item.interested_item_ids | default([]) | join(',') }}" data-saved-item-ids="{{ item.saved_item_ids | default([]) | join(',') }}" data-known-item-ids="{{ item.known_item_ids | default([]) | join(',') }}"{% if item.version_item_ids %} data-version-item-ids="{{ item.version_item_ids | join(',') }}"{% endif %}{% if item.version_search %} data-version-search="{{ item.version_search }}"{% endif %}>
         <div class="item-main">
           <div class="item-head">
             {% set uncertain_fit = (not item.abstract) or (item.ranking.topic_alignment and (item.ranking.topic_alignment.uncertain or not item.ranking.topic_alignment.complete)) %}
@@ -843,10 +843,10 @@
   <aside class="learning-summary source-coverage" aria-label="Your reading feedback">
     <h3 class="about-heading">Your feedback</h3>
     {% if learned_profile_note %}<p class="learned-profile-note">{{ learned_profile_note }}</p>{% endif %}
-    <p id="learning-summary-message">{% if ranking_status.blocked | default(false) or has_helpful_ratings %}{{ ranking_status.learning_message | default(ranking_status.message) }}{% else %}Rate a paper to help shape future digests.{% endif %}</p>
+    <p id="learning-summary-message">{% if ranking_status.blocked | default(false) or has_recorded_ratings %}{{ ranking_status.learning_message | default(ranking_status.message) }}{% else %}Rate a paper to help shape future digests.{% endif %}</p>
     <p id="usefulness-summary"{% if not feedback_summary.rated %} hidden{% endif %}>{% if feedback_summary.rated %}{{ feedback_summary.useful }} useful of {{ feedback_summary.rated }} rated picks in this digest · {{ feedback_summary.unrated }} unrated.{% endif %}</p>
-    <a href="/reading/study">Review useful picks per digest</a>
-    <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Very relevant to Not relevant, and <kbd>s</kbd> saves it.</p><p>Interested, on funding, calls and events, tracks that item’s deadline: it appears under Coming deadlines on every digest and on the Saved page until you untick it.</p><p>Ratings shape future digests. Less relevant and Not relevant push similar papers down; the reason you pick tells DailyDigest whether it was the topic, the level or access.</p><p>Useful counts Relevant and Very relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
+    <a href="/reading/study">Review useful research picks per digest</a>
+    <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Very relevant to Not relevant, and <kbd>s</kbd> saves it.</p><p>Interested, on funding, calls and events, tracks that item’s deadline: it appears under Coming deadlines on every digest and on the Saved page until you untick it.</p><p>A low rating on its own teaches DailyDigest to show fewer papers on similar topics. If the topic still fits and you’ve seen the paper before, choose “Not new to me” to record that reason.</p><p>Useful counts Relevant and Very relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
   </aside>
   {% if interest_coverage %}
   <section class="source-coverage" aria-label="Your configured interests">
@@ -891,15 +891,15 @@
 
     <section class="ranking-panel" aria-live="polite">
       <h3 class="ranking-kicker about-heading">Personalization</h3>
-      <div class="ranking-counts" id="ranking-counts"{% if not has_helpful_ratings %} hidden{% endif %}>
+      <div class="ranking-counts" id="ranking-counts"{% if not has_recorded_ratings %} hidden{% endif %}>
         <span class="count-pill good">Relevant <span id="vote-good">{{ rating_counts.good | default(0) }}</span></span>
         <span class="count-pill bad">Not relevant <span id="vote-bad">{{ rating_counts.bad | default(0) }}</span></span>
-        <span class="count-pill">Helpful ratings <span id="vote-signed">{{ rating_counts.signed | default(0) }}</span><span id="vote-threshold-part"{% if (rating_counts.signed | default(0)) >= (ranking_status.min_votes_for_lr | default(0)) %} hidden{% endif %}> of <span id="vote-threshold">{{ ranking_status.min_votes_for_lr }}</span> needed</span></span>
+        <span class="count-pill">Ratings toward preference ranking <span id="vote-signed">{{ rating_counts.signed | default(0) }}</span><span id="vote-threshold-part"{% if (rating_counts.signed | default(0)) >= (ranking_status.min_votes_for_lr | default(0)) %} hidden{% endif %}> of <span id="vote-threshold">{{ ranking_status.min_votes_for_lr }}</span> needed</span></span>
       </div>
       <div class="ranking-message" id="ranking-message">
         {{ ranking_status.message }}
       </div>
-      <button class="btn primary" id="train-ranker-btn" type="button"{% if not ranking_status.can_train %} disabled{% endif %}>Refresh calibration</button>
+      <button class="btn primary" id="train-ranker-btn" type="button" title="{{ ranking_status.calibration_requirement }}"{% if not ranking_status.can_train %} disabled{% endif %}>Check calibration</button>
     </section>
     {% if overview.source_mix %}
     <div class="source-mix">
@@ -1012,8 +1012,8 @@
   scheduleReadingProgress();
 
   function setActive(itemEl, grade) {
-    const rated = grade !== null && grade !== "";
-    itemEl.dataset.currentGrade = rated ? String(grade) : "";
+    setCardRating(itemEl, grade);
+    const rated = itemEl.dataset.currentGrade !== "";
     itemEl.querySelectorAll(".vote-btn").forEach((b) => {
       const g = b.dataset.grade;
       b.classList.toggle("active", g === String(grade));
@@ -1022,15 +1022,15 @@
       b.classList.add(GRADE_CLASS[g]);
     });
     const reasonBlock = itemEl.querySelector(".reason-block");
-    if (reasonBlock) reasonBlock.hidden = !NEGATIVE_GRADES.has(String(grade));
+    if (reasonBlock) reasonBlock.hidden = !canEditRatingReasons(itemEl);
     syncReasonChips(itemEl);
     itemEl.dataset.reviewed = rated ? "true" : "false";
     const clearButton = itemEl.querySelector(".clear-rating");
-    if (clearButton) clearButton.hidden = !rated;
+    if (clearButton) clearButton.hidden = cardRating(itemEl) === null;
   }
 
   function reasonFeedbackEnabled(itemEl) {
-    return NEGATIVE_GRADES.has(itemEl.dataset.currentGrade);
+    return canEditRatingReasons(itemEl);
   }
 
   function syncReasonChips(itemEl) {
@@ -1120,13 +1120,16 @@
     if (status && status.blocked) {
       const message = document.getElementById("ranking-message");
       if (message) message.textContent = status.message;
+      const learning = document.getElementById("learning-summary-message");
+      if (learning) learning.textContent = status.message;
       if (trainBtn) trainBtn.disabled = true;
       return;
     }
     if (!status || !status.vote_counts) return;
     const counts = status.vote_counts;
+    const recorded = counts.total ?? counts.signed;
     const rankingCounts = document.getElementById('ranking-counts');
-    if (rankingCounts) rankingCounts.hidden = !counts.signed;
+    if (rankingCounts) rankingCounts.hidden = !recorded;
     const goodEl = document.getElementById("vote-good");
     const badEl = document.getElementById("vote-bad");
     const signedEl = document.getElementById("vote-signed");
@@ -1141,7 +1144,7 @@
     if (trainBtn) trainBtn.disabled = !status.can_train;
     if (!msgEl) return;
     const learning = document.getElementById('learning-summary-message');
-    if (learning) learning.textContent = counts.signed ? status.learning_message || status.message : 'Rate a paper to help shape future digests.';
+    if (learning) learning.textContent = recorded ? status.learning_message || status.message : 'Rate a paper to help shape future digests.';
     const cards = [...document.querySelectorAll('.item')];
     const rated = cards.filter(card => card.dataset.currentGrade !== '');
     const useful = rated.filter(card => Number(card.dataset.currentGrade) >= 70);
@@ -1150,36 +1153,45 @@
       summary.hidden = !rated.length;
       summary.textContent = rated.length ? `${useful.length} useful of ${rated.length} rated picks in this digest · ${cards.length - rated.length} unrated.` : '';
     }
-    msgEl.textContent = status.message || `${status.remaining_votes_for_lr} more ratings unlock personal ranking.`;
+    msgEl.textContent = status.message || status.learning_message || "";
   }
 
   async function pollTrainingStatus() {
+    let canCheck = true;
     for (let i = 0; i < 40; i += 1) {
       try {
         const r = await fetch("/ranking/status");
         if (!r.ok) throw new Error("HTTP " + r.status);
         const payload = await r.json();
         updateRankingStatus(payload.status);
+        canCheck = Boolean(payload.status.can_train);
         if (!payload.training_job || !payload.training_job.running) {
           if (trainBtn) {
-            trainBtn.textContent = "Refresh calibration";
-            trainBtn.disabled = !payload.status.can_train;
+            trainBtn.textContent = "Check calibration";
+            trainBtn.disabled = !canCheck;
           }
           const result = payload.training_job ? payload.training_job.last_result : null;
-          if (result && result.ok) showToast("Personal ranking updated");
-          else if (result && result.ok === false) {
-            const message = "Calibration could not be updated. Try again.";
+          if (result && (result.ok || result.reason === "needs_votes")) {
+            showToast(result.message || "Calibration check complete.");
+          } else if (result && result.ok === false) {
+            const message = "Calibration check failed. Try again.";
             const status = document.getElementById("ranking-message");
             if (status) status.textContent = message;
             showToast(message);
           }
           return;
         }
+        if (trainBtn) trainBtn.disabled = true;
       } catch (e) {
-        return;
+        break;
       }
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
+    if (trainBtn) {
+      trainBtn.textContent = "Check calibration";
+      trainBtn.disabled = !canCheck;
+    }
+    showToast("Could not confirm the calibration result. Check again.");
   }
 
   const searchInput = document.getElementById('digest-search');
@@ -1187,6 +1199,19 @@
   const readerItems = Array.from(document.querySelectorAll('.item'));
   const normalizeQuery = text => text.normalize('NFKC').toLocaleLowerCase();
   const searchText = new Map(readerItems.map(item => [item, normalizeQuery([...Array.from(item.querySelectorAll('.title-link,.meta,.version-links,.summary-text,.summary,.match-topic,.reason-line'), node => node.textContent), item.dataset.versionSearch || ''].join(' '))]));
+  function searchDOI(query) {
+    // Accept the same bare, prefixed and resolver forms as Saved.
+    let value = query;
+    try { value = decodeURIComponent(value); } catch { /* Keep literal percent signs. */ }
+    const resolver = /^https?:\/\/(?:dx\.)?doi\.org(?::\d+)?\/+/i;
+    if (resolver.test(value)) value = value.replace(resolver, '').split(/[?#]/, 1)[0];
+    value = value.replace(/^doi:\s*/i, '').replace(/[.,;]+$/, '');
+    if (value.endsWith(')')) {
+      const excess = value.split(')').length - value.split('(').length;
+      if (excess > 0) value = value.slice(0, -Math.min(excess, value.match(/\)+$/)[0].length));
+    }
+    return /^10\.\d{4,9}\/[^\s<>"?#]+$/i.test(value) ? value.toLowerCase() : '';
+  }
   if (topicSelect) {
     const topics = [...new Set(readerItems.map(item => item.dataset.topic).filter(Boolean))].sort((a,b) => a.localeCompare(b));
     for (const topic of topics) topicSelect.add(new Option(topic,topic));
@@ -1370,12 +1395,15 @@
   function applyReaderFilters() {
     const state = activeFilterState();
     const items = Array.from(document.querySelectorAll(".item"));
+    const doi = searchDOI(state.query);
+    const textQuery = normalizeQuery(state.query);
     let shown = 0;
     items.forEach((itemEl) => {
       const bucket = itemEl.dataset.sourceBucket || "";
       const priorityMatch = !state.priorityOnly || itemEl.dataset.topPick === "true";
       const unreadMatch = !state.unreadOnly || itemEl.dataset.reviewed !== "true" || itemEl.dataset.feedbackPending === "true";
-      const queryMatch = !state.query || searchText.get(itemEl).includes(normalizeQuery(state.query));
+      const queryMatch = doi ? (itemEl.dataset.dois || '').split(' ').includes(doi)
+                             : !textQuery || searchText.get(itemEl).includes(textQuery);
       const topicMatch = !state.topic || itemEl.dataset.topic === state.topic;
       const visible = priorityMatch && unreadMatch && queryMatch && topicMatch && matchesSourceType(bucket, state.activeSourceTypes);
       itemEl.hidden = !visible;
@@ -1611,7 +1639,7 @@
       });
     }
     const rate = createRatingQueue({
-      initial:itemEl.dataset.currentGrade || null,
+      initial:cardRating(itemEl),
       select:grade => setActive(itemEl, grade),
       send:async grade => responsePayload(await fetch(`/vote/${itemEl.dataset.itemId}${grade === null ? '' : '/' + grade}`, {
         method:grade === null ? 'DELETE' : 'POST', headers:{'X-CSRF-Token':CSRF_TOKEN},
@@ -1672,6 +1700,7 @@
           const payload = await responsePayload(r);
           chip.classList.toggle("active", !removing);
           chip.setAttribute("aria-pressed", removing ? "false" : "true");
+          updateRankingStatus(payload.ranking_status);
           const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
           const message = payload.storagePending
             ? `${removing ? "Reason removed" : "Reason recorded"} · saving browser copy…`
@@ -1691,9 +1720,7 @@
   if (trainBtn) {
     trainBtn.addEventListener("click", async () => {
       trainBtn.disabled = true;
-      const oldText = trainBtn.textContent;
-      trainBtn.textContent = "Updating...";
-      let keepDisabled = false;
+      trainBtn.textContent = "Checking calibration…";
       try {
         const r = await fetch("/ranking/train", {
           method: "POST",
@@ -1702,17 +1729,17 @@
         if (!r.ok) throw new Error("HTTP " + r.status);
         const payload = await r.json();
         updateRankingStatus(payload.status);
-        keepDisabled = Boolean(payload.running);
-        if (payload.running && trainBtn) {
+        trainBtn.disabled = !payload.status.can_train;
+        showToast(payload.message || "Calibration check requested.");
+        if (payload.ok && payload.running) {
           trainBtn.disabled = true;
-          pollTrainingStatus();
+          await pollTrainingStatus();
         }
-        showToast(payload.message || (payload.ok ? "Ranking update started" : "Ranking was not updated"));
       } catch (e) {
-        showToast("Ranking update failed");
+        trainBtn.disabled = false;
+        showToast("Calibration check failed. Try again.");
       } finally {
-        trainBtn.textContent = oldText;
-        if (!keepDisabled) trainBtn.disabled = false;
+        trainBtn.textContent = "Check calibration";
       }
     });
   }

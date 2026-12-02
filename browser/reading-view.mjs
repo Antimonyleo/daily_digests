@@ -30,14 +30,22 @@ export function validateReadingView(value) {
       typeof value.profileName !== 'string' || value.profileName.length > 200 ||
       !Array.isArray(value.notes) || value.notes.length > 32 ||
       value.notes.some(note => typeof note !== 'string' || note.length > 2000) ||
-      Object.keys(value).some(key => !['version','date','savedAt','items','related','profileName','notes'].includes(key))) return null;
+      ('latestSavedDate' in value && (typeof value.latestSavedDate !== 'string' || (value.latestSavedDate && !/^\d{4}-\d{2}-\d{2}$/.test(value.latestSavedDate)))) ||
+      Object.keys(value).some(key => !['version','date','savedAt','items','related','profileName','notes','latestSavedDate'].includes(key))) return null;
   const limits = {section:128, title:2000, url:8000, meta:2000, summary:30000, reason:20000, opportunity:20000, uncertainty:20000, details:60000, why:30000, caveat:30000};
   const figureFields = {figureURL:8000, figureLabel:40};
   for (const item of value.items) {
-    if (!item || Object.keys(item).some(key=>!Object.hasOwn(limits,key) && !Object.hasOwn(figureFields,key) && !['companions','versions'].includes(key)) ||
+    if (!item || Object.keys(item).some(key=>!Object.hasOwn(limits,key) && !Object.hasOwn(figureFields,key) && !['companions','versions','openCopy','itemId'].includes(key)) ||
+        ('itemId' in item && (typeof item.itemId !== 'string' || !/^[1-9]\d{0,18}$/.test(item.itemId))) ||
         Object.entries(figureFields).some(([key, limit])=>key in item && (typeof item[key] !== 'string' || item[key].length > limit)) ||
         Object.entries(limits).some(([key, limit]) => typeof item[key] !== 'string' || item[key].length > limit) ||
         !item.title.trim()) return null;
+    if (item.openCopy !== undefined) {
+      const link = item.openCopy;
+      if (!link || Object.keys(link).some(key => !['url','label'].includes(key)) ||
+          typeof link.label !== 'string' || !link.label.trim() || link.label.length > 100 ||
+          typeof link.url !== 'string' || link.url.length > 8000 || !safeArticleURL(link.url)) return null;
+    }
     if (item.companions !== undefined && (!Array.isArray(item.companions) || item.companions.length > 50 ||
         item.companions.some(link => !link || Object.keys(link).some(key => !['title','url','publicationLabel'].includes(key)) ||
           typeof link.title !== 'string' || !link.title.trim() || link.title.length > 2000 ||
@@ -76,9 +84,68 @@ export function validateReadingView(value) {
 }
 
 /** Open controls for the edition the reader is already viewing. */
-export function readingViewRoute(value) {
+export function readingViewRoute(value, {latest = false} = {}) {
   const view = validateReadingView(value);
+  if (latest) {
+    if (!view) return null;
+    // Keep the requested action in the URL while the live desk starts or
+    // switches tabs. Older copies do not know which editions are retained.
+    return view.latestSavedDate === undefined || view.latestSavedDate > view.date ? '/digest/latest' : null;
+  }
   return view ? '/?digest_id=' + encodeURIComponent(view.date) : '/';
+}
+
+// Capture at replacement so readers can scroll, open Details or move focus
+// while the worker starts. The saved-view toolbar also changes the frame top.
+export function captureReadingPosition(frame, lastFocus) {
+  const doc = frame.contentDocument;
+  const height = doc.documentElement.clientHeight;
+  const visible = node => {
+    const rect = node?.getBoundingClientRect();
+    return rect && rect.bottom > 0 && rect.top < height;
+  };
+  const focus = doc.activeElement?.closest('article') ? doc.activeElement : lastFocus;
+  const focusedCard = focus?.closest('article');
+  const card = visible(focusedCard) ? focusedCard
+    : frame.contentWindow.scrollY > 0 && Array.from(doc.querySelectorAll('article')).find(visible);
+  if (!card) return null;
+  const title = card.querySelector('h3 a');
+  const details = card.querySelector('details');
+  const summary = details?.querySelector('summary');
+  const anchor = !visible(title) && visible(summary) ? summary : title;
+  return {itemId:card.dataset.itemId, title:title.textContent, url:title.getAttribute('href'),
+    detailsOpen:!!details?.open, anchorDetails:anchor===summary,
+    focusDetails:!!summary && focus===summary, focusURL:focus && card.contains(focus) ? focus.closest('a')?.getAttribute('href') : null,
+    top:anchor.getBoundingClientRect().top + frame.getBoundingClientRect().top};
+}
+
+export function restoreReadingPosition(frame, position) {
+  const doc = frame.contentDocument;
+  let card = position.itemId ? doc.getElementById('item-' + position.itemId) : null;
+  // A restored library can reuse a numeric ID. A matching title or URL lets
+  // an ordinary article update retain its identity across the handoff.
+  const primary = card?.querySelector('.title-link');
+  if (!primary || (primary.getAttribute('href') !== position.url && primary.textContent.trim() !== position.title)) card = null;
+  if (!card) {
+    // Earlier version-5 caches only carry the title and primary URL.
+    const matches = Array.from(doc.querySelectorAll('.item .title-link')).filter(link =>
+      link.getAttribute('href') === position.url && link.textContent.trim() === position.title);
+    if (matches.length !== 1) return false;
+    card = matches[0].closest('.item');
+  }
+  const section = card.closest('details.section-block');
+  if (section) section.open = true;
+  const details = card.querySelector('.item-details');
+  if (details) details.open = position.detailsOpen;
+  const title = card.querySelector('.title-link');
+  const summary = details?.querySelector('summary');
+  const anchor = position.anchorDetails && summary || title;
+  const link = position.focusURL && Array.from(card.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === position.focusURL);
+  const target = position.focusDetails && summary || link || title;
+  target.focus({preventScroll:true});
+  const view = frame.contentWindow;
+  view.scrollTo({top:view.scrollY + anchor.getBoundingClientRect().top + frame.getBoundingClientRect().top - position.top, behavior:'instant'});
+  return true;
 }
 
 export function extractReadingView(document, now = new Date()) {
@@ -120,9 +187,12 @@ export function extractReadingView(document, now = new Date()) {
   let personalization;
   try { personalization = JSON.parse(text(document, '#reading-personalization')); }
   catch { return null; }
+  const latestSavedDate = document.querySelector('#digest-date')?.dataset?.latestSavedDate;
   const value = {version:5, date:text(document, '.digest-date'), savedAt:now.toISOString(),
+    ...(latestSavedDate !== undefined ? {latestSavedDate} : {}),
     profileName:personalization?.name, notes:personalization?.notes,
     items:Array.from(document.querySelectorAll('.item[data-section]'), node => ({
+      ...(node.dataset.itemId ? {itemId:node.dataset.itemId} : {}),
       section:text(node.closest('.section-block') || node, '.section-heading') || node.dataset.section,
       title:text(node, '.title-link'), url:node.querySelector('.title-link')?.getAttribute('href') || '',
       meta:[text(node, '.meta'), text(node, '.item-kicker .publication-label')].filter(Boolean).join(' · '), summary:text(node, '.summary-primary .summary-text, .summary'),
@@ -130,6 +200,9 @@ export function extractReadingView(document, now = new Date()) {
       reason:text(node, '.match-topic, .reason-line'), opportunity:lines(node, '.opportunity-facts'),
       uncertainty:text(node, '.topic-support, [data-reading-uncertainty]'),
       details:detailsText(node),
+      ...(node.querySelector('.open-copy-link') ? {openCopy:{
+        url:node.querySelector('.open-copy-link').getAttribute('href'), label:text(node, '.open-copy-link'),
+      }} : {}),
       companions:Array.from(node.querySelectorAll?.('.related-commentaries li') || [], child => ({
         title:text(child, 'a[href]'), url:child.querySelector('a[href]')?.getAttribute('href') || '',
         publicationLabel:text(child, '.publication-label'),
@@ -213,7 +286,7 @@ export function readingViewDocument(value, theme = 'light', controlsBaseURL = im
   const contents = '<div class="contents-links">' + sections.map((name, index) => `<a href="about:srcdoc#cached-section-${index}">${escape(name)} <span>${value.items.filter(item => item.section === name).length}</span></a>`).join('') + '</div>';
   const items = sections.map((section, index) => `<section class="section-block" id="cached-section-${index}" tabindex="-1"><h2 class="section-heading">${escape(section)}</h2>`
     + value.items.filter(item => item.section === section).map(item =>
-      `<article><h3><a href="${escape(item.url)}" target="_blank" rel="noopener noreferrer">${escape(item.title)}</a></h3><div class="paper-meta"><p class="meta">${escape(item.meta)}</p>`
+      `<article${item.itemId ? ` data-item-id="${item.itemId}"` : ''}><h3><a href="${escape(item.url)}" target="_blank" rel="noopener noreferrer">${escape(item.title)}</a></h3><div class="paper-meta"><p class="meta">${escape(item.meta)}</p>`
       + (item.opportunity ? opportunityFacts(item.opportunity, escape)
         + '<p class="meta">Saved opportunity details. Verify current deadlines and eligibility at the official source.</p>' : '')
       + (item.reason && item.reason !== item.opportunity && item.reason !== item.uncertainty ? `<p class="reading-context">${escape(item.reason)}</p>` : '')
@@ -223,6 +296,7 @@ export function readingViewDocument(value, theme = 'light', controlsBaseURL = im
       + (item.versions?.length ? '<ul class="version-links">' + item.versions.map(link => `<li>${escape(link.lead)}`
         + (link.status ? ` · <strong class="version-status">${escape(link.status)}</strong>` : '')
         + (link.url ? ` · <a href="${escape(link.url)}" target="_blank" rel="noopener noreferrer">${escape(link.linkText || 'Open this version')}</a>` : '') + '</li>').join('') + '</ul>' : '')
+      + (item.openCopy ? `<p class="version-links"><a class="open-copy-link" href="${escape(item.openCopy.url)}" target="_blank" rel="noopener noreferrer">${escape(item.openCopy.label)}</a></p>` : '')
       // An opportunity's purpose is secondary to its facts, as natively.
       + (item.summary ? `<p class="paper-finding${item.opportunity ? ' opportunity-purpose' : ''}">${escape(item.summary)}</p>` : '')
       // Card order matches the native page: Why read beside the finding; a

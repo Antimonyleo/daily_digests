@@ -102,6 +102,32 @@ def test_hidden_version_title_and_doi_stay_searchable(monkeypatch):
     assert "item.dataset.versionSearch" in html and ".version-links" in html
 
 
+@pytest.mark.parametrize("field", ["metadata", "external_id", "url"])
+def test_digest_indexes_primary_doi_and_linked_version_on_the_same_card(monkeypatch, field):
+    from dailydigest import store, web
+
+    _seed(store, journal_first=True)
+    journal_doi = "10.1002/prot.70189"
+    preprint_doi = "10.64898/2025.12.05.691730"
+    with store.session_scope() as session:
+        journal = session.get(store.ItemRow, JOURNAL)
+        metadata = store.item_metadata(journal)
+        metadata.pop("doi")
+        journal.external_id = "PMID42861594"
+        if field == "metadata":
+            metadata["doi"] = f"DOI: {journal_doi.upper()}"
+        elif field == "external_id":
+            journal.external_id = journal_doi.upper()
+        else:
+            journal.url = f"https://dx.doi.org/{journal_doi.upper()}"
+        journal.metadata_json = json.dumps(metadata)
+    entries = _research(web)
+    grouped = next(entry for entry in entries if entry["id"] == JOURNAL)
+    assert grouped["search_dois"] == sorted([journal_doi, preprint_doi])
+    assert journal_doi not in next(entry["search_dois"] for entry in entries if entry["id"] == OTHER)
+    assert f'data-dois="{journal_doi} {preprint_doi}"' in _index(web, monkeypatch)
+
+
 def test_journal_primary_names_the_preprint_version(monkeypatch):
     from dailydigest import store, web
 
@@ -199,6 +225,7 @@ def test_recorded_link_shows_its_own_withdrawn_status_only_on_the_link(monkeypat
     store.write_digest_features("2026-10-13", [("R1", OTHER, .9, {"publication_versions": [link]})])
     entry = _research(web)[0]
     assert entry["id"] == OTHER and entry["publication_label"] != "Withdrawn"
+    assert link["doi"] in entry["search_dois"]
     view = entry["version_links"][0]
     assert view["lead"] == "Preprint version on" and view["status"] == "Withdrawn"
     html = _index(web, monkeypatch)
@@ -220,16 +247,20 @@ def test_saved_page_shows_one_card_per_work_and_removes_every_saved_version():
     assert set(grouped["saved_item_ids"]) == {PREPRINT, JOURNAL}
     assert grouped["version_links"][0]["item_id"] in {PREPRINT, JOURNAL}
     assert f'data-saved-item-ids="{",".join(str(i) for i in grouped["saved_item_ids"])}"' in html
-    assert "?versions=" in html
-    others = [i for i in grouped["saved_item_ids"] if i != grouped["id"]]
-    web.bookmark_remove(_csrf(web, "DELETE", "/bookmark"), grouped["id"], versions=",".join(map(str, others)))
+    headers = {"X-CSRF-Token": web._CSRF_TOKEN, "X-Bookmark-Action": "00253ebd-58f8-4102-8030-0b28eacdfbbf",
+               "X-Bookmark-Revisions": ",".join(grouped["bookmark_revisions"])}
+    assert f'data-bookmark-revisions="{headers["X-Bookmark-Revisions"]}"' in html
+    removed = _json_payload(web.bookmark_remove(_request("DELETE", "/bookmark", headers=headers), grouped["id"]))
+    assert not removed["saved"] and removed["can_undo"]
     assert store.bookmarked_item_ids([PREPRINT, JOURNAL, OTHER]) == {OTHER}
     # Undo restores exactly the versions that were saved.
-    web.bookmark_add(_csrf(web, "POST", "/bookmark"), grouped["id"], versions=",".join(map(str, others)))
+    restored = _json_payload(web.bookmark_add(_request("POST", "/bookmark", headers=headers), grouped["id"]))
+    assert set(restored["saved_item_ids"]) == {PREPRINT, JOURNAL}
     assert store.bookmarked_item_ids([PREPRINT, JOURNAL, OTHER]) == {PREPRINT, JOURNAL, OTHER}
 
 
-def test_saved_card_attaches_brew_recorded_link_for_an_unsaved_version():
+@pytest.mark.parametrize("query", ["", "https://doi.org/10.1002/PROT.70189"])
+def test_saved_card_attaches_brew_recorded_link_for_an_unsaved_version(query):
     from dailydigest import store, web
 
     _seed(store)
@@ -239,8 +270,54 @@ def test_saved_card_attaches_brew_recorded_link_for_an_unsaved_version():
             "is_preprint": False, "publication_label": "", "retraction": None,
             "relation": "same_title_authors", "evidence": {}}
     store.write_digest_features("2026-10-13", [("R2", PREPRINT, .8, {"publication_versions": [link]})])
-    response = web.saved_items(_request("GET", "/saved"))
+    response = web.saved_items(_request("GET", "/saved"), q=query)
     (item,) = response.context["items"]
     assert item["id"] == PREPRINT and item["saved_item_ids"] == [PREPRINT]
     assert item["version_links"][0]["venue"] == "Proteins" and not item["version_links"][0]["in_digest"]
     assert "1 saved item" in _text_payload(response)
+
+
+def test_publisher_url_and_archived_version_resolve_to_one_work_in_all_three_views():
+    from dailydigest import store, web
+
+    store.init_db()
+    primary = "10.1126/science.aax1234"
+    version = "10.1234/optics.v1"
+    reference = "10.1234/cited"
+    title = "Long-range order in optical materials"
+    with store.session_scope() as session:
+        row = store.ItemRow(source="Science", section="research", external_id="rss-entry-1",
+                            title=title, url=f"https://www.science.org/doi/full/{primary}?ref={reference}")
+        session.add(row)
+        session.flush()
+        item_id = row.id
+    day = "2026-11-22"
+    store.write_digest(day, [("R1", item_id, .8)])
+    store.write_digest_features(day, [("R1", item_id, .8, {"publication_versions": [
+        {"doi": version, "url": f"https://doi.org/{version}", "venue": "Preprint"},
+    ]})])
+    store.set_bookmark(item_id, True)
+    assert _research(web, day)[0]["search_dois"] == sorted([primary, version])
+    for doi in (primary, version):
+        saved = web.saved_items(_request("GET", "/saved"), q=doi)
+        assert [paper["id"] for paper in saved.context["items"]] == [item_id]
+        assert store.resolve_paper_examples([doi]) == ([title], [])
+    assert store.resolve_paper_examples([reference]) == ([], [reference])
+
+
+def test_grouped_version_does_not_adopt_a_cited_papers_doi():
+    from dailydigest import store, web
+    from dailydigest.dedupe import candidate_identity_keys, version_link
+    from dailydigest.rank.enrich import derive_doi
+
+    _seed(store)
+    citation = "10.1234/cited"
+    with store.session_scope() as session:
+        journal = session.get(store.ItemRow, JOURNAL)
+        journal.external_id = "rss-article-124"
+        journal.metadata_json = "{}"
+        journal.url = f"https://publisher.example/article?id=124&cites={citation}"
+        assert derive_doi(journal) is None
+        assert version_link(journal)["doi"] is None
+        assert f"doi:{citation}" not in candidate_identity_keys(journal)
+    assert all(citation not in item["search_dois"] for item in _research(web))

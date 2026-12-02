@@ -1,4 +1,17 @@
 const pendingRatingOperations = new Set();
+
+// A retained neutral vote has editable feedback but no usefulness grade.
+function cardRating(card) {
+  return card.dataset.legacyNeutral === 'true' ? 'neutral' : card.dataset.currentGrade || null;
+}
+function setCardRating(card, grade) {
+  card.dataset.legacyNeutral = String(grade === 'neutral');
+  card.dataset.currentGrade = grade === 'neutral' || grade == null ? '' : String(grade);
+}
+function canEditRatingReasons(card) {
+  return ['neutral', '10', '40'].includes(cardRating(card));
+}
+
 if (typeof window !== 'undefined') {
   window.ddFlushRatings = () => Promise.all([...pendingRatingOperations]);
   window.ddHasPendingRatings = () => pendingRatingOperations.size > 0;

@@ -13,13 +13,13 @@ function control(dataset={}) {
 
 // Execute the templates' real selection, queue and clear handlers with a small
 // DOM double; only the HTTP outcome is controlled here.
-function feedbackControls(page,{initial='10',reason=true,pending=false,respond=async()=>({})}={}) {
+function feedbackControls(page,{initial='10',legacyNeutral=false,reason=true,pending=false,respond=async()=>({})}={}) {
   const source=readFileSync(new URL(`../templates/${page}.html.j2`,import.meta.url),'utf8');
   const votes=['10','40','70','100'].map(grade=>control({grade}));
   const chip=control({reason:'off_topic'}),clear=control(),status=control(),reasonBlock=control(),done=control();
   chip.classList.toggle('active',reason);chip.setAttribute('aria-pressed',reason);
   const groups={'.vote-btn':votes,'.reason-chip':[chip],'.clear-rating':[clear],'.feedback-done':[done]};
-  const card={dataset:{itemId:'7',currentGrade:initial},
+  const card={dataset:{itemId:'7',currentGrade:initial,legacyNeutral:String(legacyNeutral)},
     querySelectorAll(selector){return selector.split(',').flatMap(value=>{
       const part=value.trim();return part==='.reason-chip.active'?(chip.classList.contains('active')?[chip]:[]):groups[part]||[];
     });},
@@ -48,7 +48,7 @@ function feedbackControls(page,{initial='10',reason=true,pending=false,respond=a
     if(committedEvent>=0)code=source.slice(committedEvent,source.indexOf('  document.querySelectorAll(".saved-card")',committedEvent))+code;
   }
   runInNewContext(queue+code,context);
-  return {card,chip,status,
+  return {card,chip,status,clearButton:clear,reasonBlock,
     commit:()=>events['dd-storage-committed']?.(),
     async rate(grade){await votes.find(button=>button.dataset.grade===grade).listeners.click();await window.ddFlushRatings();},
     async clear(){await clear.listeners.click();await window.ddFlushRatings();},
@@ -71,6 +71,23 @@ test('saved: an old checkpoint cannot replace a newer action or failure message'
 });
 
 for(const page of ['digest_web','saved']) {
+  test(`${page}: a rejected re-rating restores a legacy neutral vote and its editable reasons`,async()=>{
+    const ui=feedbackControls(page,{initial:'',legacyNeutral:true,respond:async(_url,method)=>{
+      if(method==='POST')throw Error('offline');
+      return {};
+    }});
+    await ui.rate('70');
+    assert.equal(ui.card.dataset.currentGrade,'');
+    assert.equal(ui.card.dataset.legacyNeutral,'true');
+    assert.equal(ui.reasonBlock.hidden,false);
+    assert.equal(ui.clearButton.hidden,false);
+    assert.equal(ui.chip.classList.contains('active'),true);
+    await ui.clear();
+    assert.equal(ui.card.dataset.legacyNeutral,'false');
+    assert.equal(ui.clearButton.hidden,true);
+    assert.equal(ui.reasonBlock.hidden,true);
+  });
+
   test(`${page}: a failed rating after clearing stays unrated`,async()=>{
     const ui=feedbackControls(page,{initial:'70',reason:false,respond:async(_url,method)=>{
       if(method==='POST')throw Error('offline');return {};

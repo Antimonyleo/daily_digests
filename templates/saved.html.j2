@@ -36,7 +36,7 @@
   {% endif %}
 
   <form class="search-card" action="/saved" method="get" role="search">
-    <input name="q" type="search" value="{{ query }}" placeholder="Search title, source, abstract, or summary" aria-label="Search saved reading">
+    <input name="q" type="search" value="{{ query }}" placeholder="Search by title, author, DOI, source, or text" aria-label="Search saved reading">
     <button class="btn primary" type="submit">Search</button>
   </form>
 
@@ -44,9 +44,11 @@
   {% if items %}
   <div class="saved-list" id="saved-list">
     {% for item in items %}
-    <article class="saved-card" data-item-id="{{ item.id }}" data-current-grade="{{ item.current_grade if item.current_grade is not none else '' }}" data-saved-state="saved" data-saved-item-ids="{{ item.saved_item_ids | default([item.id]) | join(',') }}">
+    <article class="saved-card" data-item-id="{{ item.id }}"{% if item.legacy_neutral %} data-legacy-neutral="true"{% endif %} data-current-grade="{{ item.current_grade if item.current_grade is not none else '' }}" data-saved-state="saved" data-saved-item-ids="{{ item.saved_item_ids | default([item.id]) | join(',') }}" data-bookmark-revisions="{{ item.bookmark_revisions | default([]) | join(',') }}">
       <div class="saved-content">
         <a class="saved-title" href="{{ item.url }}" target="_blank" rel="noopener">{{ item.title }}</a>
+        {% set byline = item.byline | default({}) %}
+        {% if byline.short %}<div class="saved-meta authors">{{ byline.short }}</div>{% endif %}
         <div class="saved-meta">
           {{- item.section }} · <span class="venue">{{ item.source }}</span>{% if item.publication_label %} · {{ item.publication_label }}{% endif %}{% if item.published_label %} · Published {% if item.published_iso %}<time datetime="{{ item.published_iso }}">{{ item.published_label }}</time>{% else %}{{ item.published_label }}{% endif %}{% endif %}{% if item.saved %} · Saved {{ item.saved }}{% endif -%}
         </div>
@@ -64,17 +66,22 @@
           {% endfor %}
         </ul>
         {% endif %}
-        {% if has_finding and item.summary_fields.get('Caveat') %}
+        {% set caveat = has_finding and item.summary_fields.get('Caveat') %}
+        {% if item.abstract or byline.full != byline.short or caveat %}
         <details class="item-details">
-          <summary>Details</summary>
-          <div class="item-details-body"><div class="summary-field" data-summary-label="Caveat"><div class="summary-label">Caveat</div><div class="summary-text">{{ item.summary_fields.get('Caveat') }}</div></div></div>
+          <summary>{{ 'Abstract and details' if item.abstract else 'Details' }}</summary>
+          <div class="item-details-body">
+            {% if byline.full and byline.full != byline.short %}<div class="summary-field article-authors"><div class="summary-label">Authors</div><div class="summary-text">{{ byline.full }}</div></div>{% endif %}
+            {% if item.abstract %}<div class="summary-field article-abstract"><div class="summary-label">Abstract</div><div class="summary-text">{{ item.abstract }}</div></div>{% endif %}
+            {% if caveat %}<div class="summary-field" data-summary-label="Caveat"><div class="summary-label">Caveat</div><div class="summary-text">{{ caveat }}</div></div>{% endif %}
+          </div>
         </details>
         {% endif %}
         <div class="saved-feedback">{{ feedback_controls(item) }}<button class="copy-summary btn" type="button">Copy summary</button><span class="copy-status" role="status"></span></div>
         <div class="save-state" aria-live="polite"></div>
       </div>
       <button class="btn remove-saved" type="button" aria-label="Remove {{ item.title }} from saved reading">Remove</button>
-      <div class="saved-removal" hidden><span>Removed from saved reading: <strong>{{ item.title }}</strong></span><button class="btn undo-saved" type="button">Undo</button><span class="removal-state" role="status"></span></div>
+      <div class="saved-removal" hidden><strong>{{ item.title }}</strong><button class="btn undo-saved" type="button">Undo</button><button class="btn refresh-saved" type="button" hidden>Refresh results</button><span class="removal-state" role="status" tabindex="-1"></span></div>
     </article>
     {% endfor %}
   </div>
@@ -122,7 +129,12 @@
   function updateSavedCount() {
     const count = document.getElementById('archive-count');
     if (!count) return;
-    const removed = Array.from(bookmarkCards.values()).filter(state => !state.saved).length;
+    const states = Array.from(bookmarkCards.values());
+    if (states.some(state => state.needsRefresh)) {
+      count.textContent = 'Saved versions changed. Refresh results for the current count.';
+      return;
+    }
+    const removed = states.filter(state => !state.saved).length;
     const total = Math.max(0, Number(count.dataset.total) - removed);
     const query = count.dataset.query;
     count.textContent = `${total} saved item${total === 1 ? '' : 's'}${query ? ` matching “${query}”` : ''}`;
@@ -131,17 +143,25 @@
     // A checkpoint may finish a pending action while its retry is in flight.
     // Invalidating that response prevents a stale failure from changing the UI.
     state.serial += 1;
-    state.saved = saved; state.pending = null;
-    state.card.dataset.savedState = saved ? 'saved' : 'removed';
+    state.saved = saved || state.partial; state.pending = null;
+    state.needsRefresh = Boolean(state.refreshMessage || state.otherVersionOnly);
+    const showCard = saved && !state.needsRefresh;
+    if (saved) state.action = null;
+    state.card.dataset.savedState = state.refreshMessage ? 'expired' : state.otherVersionOnly || state.partial ? 'partially-saved' : saved ? 'saved' : 'removed';
     delete state.remove.dataset.pendingRemoval; delete state.undo.dataset.pendingRestore;
-    state.content.hidden = !saved; state.remove.hidden = !saved; state.removal.hidden = saved;
+    state.content.hidden = !showCard; state.remove.hidden = !showCard; state.removal.hidden = showCard;
     state.remove.disabled = state.undo.disabled = false;
+    state.undo.hidden = saved || !state.canUndo;
+    state.refresh.hidden = !state.needsRefresh;
     state.remove.textContent = 'Remove'; state.undo.textContent = 'Undo';
     state.status.classList.remove('pending'); state.removalStatus.classList.remove('pending');
-    state.status.textContent = saved ? 'Restored to saved reading' : '';
-    state.removalStatus.textContent = '';
+    state.status.textContent = state.changed ? 'Saved versions changed. Choose Remove again to remove them.'
+      : saved ? 'Restored to saved reading' : '';
+    state.removalStatus.textContent = state.refreshMessage || (state.partial ? 'Another version is still saved. Undo restores the removed versions.'
+      : state.needsRefresh ? 'Another version is saved. Refresh results to see the current list.' : saved ? ''
+      : state.canUndo ? 'Removed from saved reading.' : 'This work was already removed.');
     updateSavedCount();
-    (saved ? state.remove : state.undo).focus();
+    (showCard ? state.remove : !state.undo.hidden ? state.undo : state.needsRefresh ? state.refresh : state.removalStatus).focus();
   }
   window.addEventListener('dd-storage-committed', () => {
     document.querySelectorAll('.save-state.pending').forEach(status => {
@@ -162,15 +182,14 @@
       status.textContent=message; status.classList.toggle('pending',pending);
     }
     function active(grade) {
-      card.dataset.currentGrade = grade === null ? "" : String(grade);
+      setCardRating(card, grade);
       card.querySelectorAll(".vote-btn").forEach(b => {
         const selected = b.dataset.grade === card.dataset.currentGrade;
         b.classList.toggle("active", selected);
         b.setAttribute("aria-pressed", String(selected));
       });
-      const negative = ["10", "40"].includes(card.dataset.currentGrade);
-      reasonBlock.hidden = !negative;
-      clear.hidden = grade === null;
+      reasonBlock.hidden = !canEditRatingReasons(card);
+      clear.hidden = cardRating(card) === null;
     }
     async function write(url, method) {
       const response = await fetch(url, {method, headers:{"X-CSRF-Token":CSRF_TOKEN}});
@@ -180,7 +199,7 @@
       return payload;
     }
     const rate = createRatingQueue({
-      initial:card.dataset.currentGrade || null, select:active,
+      initial:cardRating(card), select:active,
       send:grade => write(`/vote/${card.dataset.itemId}${grade === null ? '' : '/' + grade}`, grade === null ? 'DELETE' : 'POST'),
       committed:(_payload, grade) => {
         if (!['10','40'].includes(String(grade))) card.querySelectorAll('.reason-chip').forEach(button => {
@@ -199,7 +218,7 @@
     card.querySelectorAll('.vote-btn').forEach(button => button.addEventListener('click', () => {void rate(button.dataset.grade);}));
     clear.addEventListener('click', () => {void rate(null);});
     card.querySelectorAll(".reason-chip").forEach(button => button.addEventListener("click", async () => {
-      if (!["10", "40"].includes(card.dataset.currentGrade)) return;
+      if (!canEditRatingReasons(card)) return;
       const removing = button.classList.contains("active");
       busy(true);
       try {
@@ -216,9 +235,10 @@
   document.querySelectorAll(".remove-saved").forEach((button) => {
     const card = button.closest('.saved-card');
     const state = {card, remove:button, undo:card.querySelector('.undo-saved'),
+      refresh:card.querySelector('.refresh-saved'),
       content:card.querySelector('.saved-content'), removal:card.querySelector('.saved-removal'),
       status:card.querySelector('.save-state'), removalStatus:card.querySelector('.removal-state'),
-      saved:true, pending:null, serial:0};
+      saved:true, pending:null, serial:0, action:null, canUndo:true};
     bookmarkCards.set(card.dataset.itemId,state);
     async function changeBookmark(saved) {
       const serial = ++state.serial;
@@ -227,22 +247,37 @@
       action.disabled = true;
       status.textContent = saved ? 'Restoring…' : 'Removing…';
       try {
-        // One card is one work: Remove clears, and Undo restores, every saved version.
-        const versions = (card.dataset.savedItemIds || '').split(',')
-          .filter(value => /^\d+$/.test(value) && value !== card.dataset.itemId);
-        const response = await fetch(`/bookmark/${card.dataset.itemId}${versions.length ? '?versions=' + versions.join(',') : ''}`, {
-          method:saved ? 'POST' : 'DELETE', headers:{'X-CSRF-Token':CSRF_TOKEN},
+        // Retrying either request must use the same removal, including after a lost response.
+        if (!state.action) {
+          state.action = crypto.randomUUID();
+          state.revisions = card.dataset.bookmarkRevisions;
+        }
+        const response = await fetch(`/bookmark/${card.dataset.itemId}`, {
+          method:saved ? 'POST' : 'DELETE', headers:{'X-CSRF-Token':CSRF_TOKEN,'X-Bookmark-Action':state.action,
+            'X-Bookmark-Revisions':state.revisions},
         });
         if (serial !== state.serial) return;
         if (!response.ok) throw new Error('HTTP '+response.status);
+        const payload = await response.json();
+        if (serial !== state.serial) return;
+        state.partial = !saved && payload.saved === true && payload.can_undo === true;
+        state.refreshMessage = payload.refresh_required ? (saved
+          ? 'This removal is no longer available to undo. Refresh results to see the current list.'
+          : 'This paper has changed. Refresh results before removing a saved paper.') : '';
+        state.otherVersionOnly = payload.saved === true && Array.isArray(payload.saved_item_ids)
+          && !payload.saved_item_ids.some(id => String(id) === card.dataset.itemId);
+        state.changed = !saved && payload.saved === true && !state.partial;
+        const confirmed = state.partial ? false : (payload.saved ?? saved);
+        state.canUndo = payload.can_undo ?? true;
+        if (confirmed && payload.bookmark_revisions) card.dataset.bookmarkRevisions = payload.bookmark_revisions.join(',');
         if (response.headers.get('x-dailydigest-storage') === 'pending') {
-          state.pending = saved;
+          state.pending = confirmed;
           if (saved) state.undo.dataset.pendingRestore = 'true';
           else state.remove.dataset.pendingRemoval = 'true';
           status.classList.add('pending');
           status.textContent = (saved ? 'Restore recorded' : 'Removal recorded')+' · saving browser copy…';
           action.textContent = saved ? 'Retry restore' : 'Retry removal';
-        } else finishBookmark(state,saved);
+        } else finishBookmark(state,confirmed);
       } catch (_error) {
         if (serial !== state.serial) return;
         if (state.pending !== null) {
@@ -259,6 +294,7 @@
     }
     state.remove.addEventListener('click', () => changeBookmark(false));
     state.undo.addEventListener('click', () => changeBookmark(true));
+    state.refresh.addEventListener('click', () => window.location.reload());
   });
 })();
 </script>

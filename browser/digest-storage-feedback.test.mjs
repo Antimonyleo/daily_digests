@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 
 const digest=readFileSync(new URL('../templates/digest_web.html.j2',import.meta.url),'utf8');
+const ratingQueue=readFileSync(new URL('../templates/_rating_queue.js.j2',import.meta.url),'utf8');
 const saved=readFileSync(new URL('../templates/saved.html.j2',import.meta.url),'utf8')
   .replace('{% include "_countdown.js.j2" %}',readFileSync(new URL('../templates/_countdown.js.j2',import.meta.url),'utf8'));
 function between(source,start,end) {
@@ -42,12 +44,12 @@ function digestControls({respond=async()=>response(),bookmarked=false,known=fals
     querySelector:selector=>({'.save-state':status,'.bookmark-btn:not(.known-btn)':bookmark,'.known-btn':knownButton}[selector]),
     querySelectorAll:selector=>selector.includes('.reason-chip')?[chip]:[]};
   const overflowRow={dataset:{itemId:'43'},querySelector:()=>overflowState,querySelectorAll:()=>votes};
-  const events={},toasts=[],requests=[];
+  const events={},toasts=[],requests=[],rankingUpdates=[];
   const allStatuses=[status,overflowState],allLabels=[bookmarkLabel,knownLabel,overflowSave];
   const context={itemEl,CSRF_TOKEN:'fixture',OVERFLOW_QUERY:'digest_id=fixture',Date,
     NEGATIVE_GRADES:new Set(['10','40']),
     fetch:async(url,options)=>{requests.push({url,method:options.method});return respond(url,options);},
-    showToast:message=>toasts.push(message),updateRankingStatus(){},flash(){},
+    showToast:message=>toasts.push(message),updateRankingStatus:state=>rankingUpdates.push(state),flash(){},
     window:{addEventListener:(name,callback)=>{events[name]=callback;}},
     document:{getElementById:id=>id==='overflow-save-btn'?overflowSave:null,
       querySelectorAll:selector=>{
@@ -62,16 +64,19 @@ function digestControls({respond=async()=>response(),bookmarked=false,known=fals
   const item=between(digest,'    const bookmarkBtn = itemEl.querySelector','    const rate = createRatingQueue(');
   const reasons=between(digest.slice(digest.indexOf('    const rate = createRatingQueue(')),
     '    itemEl.querySelectorAll(".reason-chip").forEach((chip) => {','\n  });\n\n  if (trainBtn)');
-  runInNewContext(helpers+commit+overflow+item+reasons,context);
-  return {status,itemEl,chip,bookmark,bookmarkLabel,knownButton,knownLabel,overflowState,overflowSave,votes,toasts,requests,
+  runInNewContext(ratingQueue+helpers+commit+overflow+item+reasons,context);
+  return {status,itemEl,chip,bookmark,bookmarkLabel,knownButton,knownLabel,overflowState,overflowSave,votes,toasts,requests,rankingUpdates,
     commit:()=>events['dd-storage-committed'](),
     click:async node=>node.listeners.click()};
 }
 
 for(const removing of [false,true]) {
   test(`digest reason ${removing?'removal':'addition'} waits for the durable checkpoint`,async()=>{
-    const ui=digestControls({reason:removing,respond:async()=>response({pending:true})});
+    const ranking={preference_examples:removing?1:0};
+    const ui=digestControls({reason:removing,respond:async()=>response({pending:true,ranking_status:ranking})});
+    ui.chip.dataset.reason='already_known';
     await ui.click(ui.chip);
+    assert.equal(ui.rankingUpdates.at(-1)?.preference_examples,ranking.preference_examples);
     assert.equal(ui.chip.classList.contains('active'),!removing);
     assert.equal(ui.status.classList.contains('pending'),true);
     assert.match(ui.status.textContent,/saving browser copy/i);
@@ -161,12 +166,14 @@ test('an older checkpoint does not overwrite an in-flight or failed overflow rat
 });
 
 function savedRemoval({respond=async()=>response({pending:true})}={}) {
-  const button=control(),undo=control(),status=control(),removalStatus=control(),content=control(),removal=control();
+  const button=control(),undo=control(),refresh=control(),status=control(),removalStatus=control(),content=control(),removal=control();
   const count=control({total:'2',query:''});
-  const nodes={'.save-state':status,'.undo-saved':undo,'.saved-content':content,'.saved-removal':removal,'.removal-state':removalStatus};
-  const card={dataset:{itemId:'7',savedState:'saved'},querySelector:selector=>nodes[selector]};
+  const nodes={'.save-state':status,'.undo-saved':undo,'.refresh-saved':refresh,'.saved-content':content,'.saved-removal':removal,'.removal-state':removalStatus};
+  const card={dataset:{itemId:'7',savedState:'saved',bookmarkRevisions:'original'},querySelector:selector=>nodes[selector]};
   const events={},reloads=[],requests=[];button.textContent='Remove';button.closest=()=>card;removal.hidden=true;undo.textContent='Undo';
-  const context={CSRF_TOKEN:'fixture',fetch:async(url,options)=>{requests.push({url,method:options.method});return respond(url,options);},
+  const context={CSRF_TOKEN:'fixture',crypto:{randomUUID},fetch:async(url,options)=>{
+    requests.push({url,method:options.method,action:options.headers['X-Bookmark-Action'],
+      revisions:options.headers['X-Bookmark-Revisions']});return respond(url,options);},
     window:{addEventListener:(name,callback)=>{events[name]=callback;},location:{reload:()=>reloads.push(true)}},
     document:{getElementById:id=>id==='archive-count'?count:null,querySelectorAll:selector=>{
       if(selector==='.remove-saved')return [button];
@@ -176,7 +183,7 @@ function savedRemoval({respond=async()=>response({pending:true})}={}) {
   const prefix=saved.slice(saved.indexOf('\n',saved.indexOf('  const CSRF_TOKEN ='))+1,saved.indexOf('  document.querySelectorAll(".saved-card")'));
   const remove=between(saved,'  document.querySelectorAll(".remove-saved")','\n})();');
   runInNewContext(prefix+remove,context);
-  return {button,undo,status,removalStatus,content,removal,card,count,reloads,requests,
+  return {button,undo,refresh,status,removalStatus,content,removal,card,count,reloads,requests,
     click:()=>button.listeners.click(),restore:()=>undo.listeners.click(),commit:()=>events['dd-storage-committed']()};
 }
 
@@ -209,6 +216,86 @@ test('Saved Undo restores through POST and preserves the existing card and ratin
   assert.equal(ui.count.textContent,'2 saved items');assert.match(ui.status.textContent,/Restored/);assert.equal(ui.reloads.length,0);
 });
 
+test('Saved keeps the same removal identity through retries and Undo, then starts a new removal',async()=>{
+  let attempt=0;const ui=savedRemoval({respond:async(_url,options)=>options.method==='POST'
+    ? response({saved:true,bookmark_revisions:['restored']}) : response({pending:attempt++===0})});
+  await ui.click();await ui.click();await ui.restore();await ui.click();
+  const actions=ui.requests.map(row=>row.action);
+  assert.match(actions[0],/^[0-9a-f-]{36}$/);
+  assert.deepEqual(actions.slice(0,3),[actions[0],actions[0],actions[0]]);
+  assert.notEqual(actions[3],actions[0]);
+  assert.deepEqual(ui.requests.map(row=>row.revisions),['original','original','original','restored']);
+});
+
+test('a partial independent re-save leaves Undo available for the remaining versions',async()=>{
+  let attempt=0;const ui=savedRemoval({respond:async()=>attempt++===0
+    ? response({saved:false,can_undo:true,pending:true}) : response({saved:true,can_undo:true})});
+  await ui.click();await ui.click();
+  assert.equal(ui.removal.hidden,false);assert.equal(ui.undo.hidden,false);
+  assert.equal(ui.count.textContent,'2 saved items');
+  assert.match(ui.removalStatus.textContent,/still saved/i);
+});
+
+test('an initially stale Saved card explains how to remove its refreshed versions',async()=>{
+  const ui=savedRemoval({respond:async()=>response({saved:true,can_undo:false,bookmark_revisions:['newer']})});
+  await ui.click();assert.equal(ui.content.hidden,false);assert.equal(ui.count.textContent,'2 saved items');
+  assert.match(ui.status.textContent,/changed.*remove again/i);
+  await ui.click();assert.equal(ui.requests[1].revisions,'newer');
+  assert.notEqual(ui.requests[0].action,ui.requests[1].action);
+});
+
+test('retrying a stale removal while its checkpoint is pending retains the original versions',async()=>{
+  let first=true;
+  const ui=savedRemoval({respond:async()=>{
+    const pending=first;first=false;return response({saved:true,can_undo:false,pending,bookmark_revisions:['newer']});
+  }});
+  await ui.click();await ui.click();await ui.click();
+  assert.deepEqual(ui.requests.map(row=>row.revisions),['original','original','newer']);
+  assert.equal(ui.requests[0].action,ui.requests[1].action);assert.notEqual(ui.requests[1].action,ui.requests[2].action);
+});
+
+test('a stale card with no versions left to remove cannot offer Undo',async()=>{
+  const ui=savedRemoval({respond:async()=>response({saved:false,can_undo:false})});
+  await ui.click();assert.equal(ui.removal.hidden,false);assert.equal(ui.undo.hidden,true);
+  assert.match(ui.removalStatus.textContent,/already removed/i);
+});
+
+test('Undo of a surviving sibling keeps the missing primary and its rating controls hidden',async()=>{
+  const ui=savedRemoval({respond:async(_url,options)=>options.method==='POST'
+    ? response({saved:true,saved_item_ids:[8],bookmark_revisions:['sibling'],pending:true})
+    : response({saved:false,can_undo:true,saved_item_ids:[]})});
+  await ui.click();
+  await ui.restore();
+  assert.equal(ui.refresh.hidden,true);
+  ui.commit();
+  assert.equal(ui.content.hidden,true);
+  assert.equal(ui.undo.hidden,true);
+  assert.equal(ui.refresh.hidden,false);
+  assert.doesNotMatch(ui.count.textContent,/\d saved item/);
+  assert.match(ui.removalStatus.textContent,/another version.*saved/i);
+  assert.equal(ui.reloads.length,0);
+  await ui.refresh.listeners.click();
+  assert.equal(ui.reloads.length,1);
+});
+
+test('an expired Undo offers Refresh without putting a recycled item ID back in the card',async()=>{
+  const ui=savedRemoval({respond:async(_url,options)=>options.method==='POST'
+    ? response({saved:false,can_undo:false,refresh_required:true,saved_item_ids:[]})
+    : response({saved:false,can_undo:true})});
+  await ui.click();await ui.restore();
+  assert.equal(ui.content.hidden,true);assert.equal(ui.undo.hidden,true);assert.equal(ui.refresh.hidden,false);
+  assert.match(ui.removalStatus.textContent,/no longer available to undo/i);
+  assert.doesNotMatch(ui.count.textContent,/\d saved item/);
+});
+
+test('a stale first Remove cannot offer confirmation or feedback for a recycled item ID',async()=>{
+  const ui=savedRemoval({respond:async()=>response({saved:false,can_undo:false,refresh_required:true})});
+  await ui.click();
+  assert.equal(ui.content.hidden,true);assert.equal(ui.button.hidden,true);assert.equal(ui.undo.hidden,true);
+  assert.equal(ui.refresh.hidden,false);assert.match(ui.removalStatus.textContent,/refresh.*before removing/i);
+  assert.doesNotMatch(ui.removalStatus.textContent,/undo/i);
+});
+
 test('Saved Undo reports pending restoration without claiming durable success',async()=>{
   const ui=savedRemoval({respond:async(_url,options)=>response({pending:options.method==='POST'})});
   await ui.click();await ui.restore();assert.equal(ui.content.hidden,true);assert.equal(ui.count.textContent,'1 saved item');
@@ -234,16 +321,50 @@ test('a checkpoint that completes a pending removal invalidates a stale in-fligh
   reject(Error('late failure'));await retry;assert.equal(ui.content.hidden,true);assert.equal(ui.undo.disabled,false);assert.equal(ui.undo.textContent,'Undo');assert.equal(ui.count.textContent,'1 saved item');
 });
 
-test('completed calibration failure is visible and leaves the action retryable',async()=>{
+for(const [label,result,expected] of [
+  ['failure',{ok:false,trained:false,reason:'training_error',message:'Calibration check failed: PermissionError: fixture'},
+    /calibration.*(failed|could not)|could not.*calibration/i],
+  ['without enough rated items',{ok:true,trained:false,message:'Calibration needs more rated items.'},/needs more rated items/],
+  ['after a rating was cleared',{ok:false,trained:false,reason:'needs_votes',message:'Calibration needs both signs.'},/both signs/],
+]) test(`completed calibration ${label} is visible and leaves the action retryable`,async()=>{
   const button=control(),message=control(),toasts=[];button.disabled=true;
   const context={trainBtn:button,updateRankingStatus(){},showToast:text=>toasts.push(text),
     document:{getElementById:id=>id==='ranking-message'?message:null},
-    fetch:async()=>new Response(JSON.stringify({status:{can_train:true},training_job:{running:false,last_result:{
-      ok:false,trained:false,reason:'training_error',message:'Ranking training failed: PermissionError: fixture',
-    }}}),{headers:{'content-type':'application/json'}})};
+    fetch:async()=>new Response(JSON.stringify({status:{can_train:true},training_job:{running:false,last_result:result}}),
+      {headers:{'content-type':'application/json'}})};
   const poll=between(digest,'  async function pollTrainingStatus()','  const searchInput =');
   const run=runInNewContext(poll+';pollTrainingStatus',context);
-  await run();assert.equal(button.disabled,false);assert.equal(button.textContent,'Refresh calibration');
-  assert.match(toasts.at(-1)||'',/calibration.*(failed|could not)|could not.*calibration/i);
-  assert.match(message.textContent,/Try again/);
+  await run();assert.equal(button.disabled,false);assert.equal(button.textContent,'Check calibration');
+  assert.match(toasts.at(-1)||'',expected);
+  if(result.reason==='training_error') assert.match(message.textContent,/Try again/);
+});
+
+test('calibration clicks respect changed eligibility and only poll an active calibration',async()=>{
+  const clickHandler=digest.slice(digest.lastIndexOf('  if (trainBtn) {'),digest.lastIndexOf('\n})();'));
+  for(const {reply,disabled,polls} of [
+    {reply:{ok:false,running:false,status:{can_train:false}},disabled:true,polls:0},
+    {reply:{ok:false,running:true,status:{can_train:true}},disabled:false,polls:0},
+    {reply:{ok:true,running:true,status:{can_train:true}},disabled:true,polls:1},
+  ]) {
+    const button=control();
+    let polled=0;
+    runInNewContext(clickHandler,{trainBtn:button,CSRF_TOKEN:'fixture',
+      fetch:async()=>new Response(JSON.stringify(reply)),
+      updateRankingStatus(){},showToast(){},pollTrainingStatus(){polled++;}});
+    await button.listeners.click();
+    assert.equal(button.disabled,disabled);
+    assert.equal(polled,polls);
+  }
+});
+
+test('a lost calibration status response restores the check action',async()=>{
+  const button=control(),toasts=[];
+  button.disabled=true;
+  const poll=between(digest,'  async function pollTrainingStatus()','  const searchInput =');
+  const run=runInNewContext(poll+';pollTrainingStatus',{trainBtn:button,
+    fetch:async()=>{throw Error('offline');},showToast:text=>toasts.push(text)});
+  await run();
+  assert.equal(button.disabled,false);
+  assert.equal(button.textContent,'Check calibration');
+  assert.match(toasts.at(-1),/confirm the calibration result/);
 });

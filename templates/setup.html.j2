@@ -260,6 +260,7 @@
     <div class="step">
       <h2>Your research interests</h2>
       <div id="interests-label">What would you like to read about?</div>
+      <p class="hint" id="topic-spelling-note">As you edit a topic in Setup, PubMed may receive its wording for a spelling check.</p>
       <div id="interest-editor" hidden>
         <div id="interest-rows"></div>
         <details id="priority-options" class="settings-disclosure"{% if errors %} open{% endif %}><summary>Set topic priorities (optional)</summary><p class="hint">Topics start with equal shares. Adjust individual percentages above when useful; the total must be 100%.</p></details>
@@ -268,7 +269,7 @@
       </div>
       <textarea id="topic-details" name="topic_details" hidden disabled>{{ form.topic_details | default('') }}</textarea>
       <input id="topic-weight-mode" name="topic_weight_mode" type="hidden" value="percentage" disabled>
-      <textarea id="topics" name="topics" required aria-labelledby="interests-label" aria-describedby="topics-hint example-profile-note" placeholder="DNA nanotechnology&#10;RNA nanotechnology&#10;nucleic acid delivery&#10;mRNA therapeutics&#10;gene therapy&#10;protein engineering&#10;protein structure prediction&#10;colloidal self-assembly&#10;superlattice materials&#10;machine learning for biomolecular design">{{ form.topics }}</textarea>
+      <textarea id="topics" name="topics" required aria-labelledby="interests-label" aria-describedby="topics-hint example-profile-note topic-spelling-note" placeholder="DNA nanotechnology&#10;RNA nanotechnology&#10;nucleic acid delivery&#10;mRNA therapeutics&#10;gene therapy&#10;protein engineering&#10;protein structure prediction&#10;colloidal self-assembly&#10;superlattice materials&#10;machine learning for biomolecular design">{{ form.topics }}</textarea>
       <div class="hint" id="topics-hint">Add 1–10 specific research topics. The examples above are suggestions, not your saved profile.<noscript> Use one topic per line with an optional relative weight, such as <code>RNA delivery | 3</code>. Any positive relative weights work.</noscript></div>
       {% if not form.topics %}
       <div class="example-start">
@@ -289,9 +290,10 @@
       <div class="hint" id="bio-hint">What would make a paper useful for your current work?</div>
       <details class="settings-disclosure" id="paper-examples"{% if errors %} open{% endif %}>
         <summary>Example papers (optional)</summary>
-        <label for="seed_works">Paper titles or short descriptions</label>
-        <textarea id="seed_works" name="seed_works" rows="3" aria-describedby="seed-works-hint" placeholder="A paper title you found useful&#10;Another title, or a short description of the work">{{ form.seed_works }}</textarea>
-        <p class="hint" id="seed-works-hint">One per line. Include the title with a DOI; identifiers and linked papers are not fetched automatically.</p>
+        <label for="seed_works">Paper titles, descriptions, or DOIs</label>
+        <textarea id="seed_works" name="seed_works" rows="3" aria-describedby="seed-works-hint{% if seed_error %} seed-works-error{% endif %}"{% if seed_error %} aria-invalid="true"{% endif %} placeholder="A paper title you found useful&#10;Another title, or a short description of the work">{{ form.seed_works }}</textarea>
+        <p class="hint" id="seed-works-hint">One per line. Paste a title, a short description, or a DOI. Saving looks up DOIs in this desk’s local archive.</p>
+        {% if seed_error %}<p id="seed-works-error" class="hint">{{ seed_error }}</p>{% endif %}
       </details>
       <aside id="browser-storage-note" class="browser-storage-note" aria-label="Your data in this browser" hidden>
         <p>Saved in this browser. Other browsers and profiles have separate data.
@@ -754,7 +756,7 @@
     const originalFacetName = detail.previous_name || name;
     if (detail.previous_name) row.dataset.correctedFrom = detail.previous_name;
     // This markup is constant; reader text is assigned through .value only.
-    row.innerHTML = '<div class="interest-heading"><div><span class="interest-title" data-interest-title></span><label class="interest-name-field" hidden>Topic<input data-interest-name type="text" required maxlength="160" placeholder="e.g. battery materials or galaxy formation"></label></div><label class="interest-weight-label"><span class="sr-only">Priority percentage</span><span class="interest-weight-wrap"><input data-interest-weight type="number" min="1" max="100" step="1" required><span aria-hidden="true">%</span></span></label><button class="interest-edit-button" data-interest-edit type="button" aria-expanded="false">Edit</button><button class="interest-remove-button" data-interest-remove type="button" hidden>Remove</button></div><div class="interest-edit-panel" hidden><details class="topic-aliases"><summary>Other names (optional)</summary><label><span class="sr-only">Other names, one per line</span><textarea data-interest-aliases rows="2" maxlength="500" placeholder="e.g. quantum error correction&#10;QEC"></textarea></label><label class="saved-topic-focus" hidden>Saved focus<textarea data-interest-description maxlength="600"></textarea></label></details></div>';
+    row.innerHTML = '<div class="interest-heading"><div><span class="interest-title" data-interest-title></span><label class="interest-name-field" hidden>Topic<input data-interest-name aria-describedby="topic-spelling-note" type="text" required maxlength="160" placeholder="e.g. battery materials or galaxy formation"></label></div><label class="interest-weight-label"><span class="sr-only">Priority percentage</span><span class="interest-weight-wrap"><input data-interest-weight type="number" min="1" max="100" step="1" required><span aria-hidden="true">%</span></span></label><button class="interest-edit-button" data-interest-edit type="button" aria-expanded="false">Edit</button><button class="interest-remove-button" data-interest-remove type="button" hidden>Remove</button></div><div class="interest-edit-panel" hidden><details class="topic-aliases"><summary>Other names (optional)</summary><label><span class="sr-only">Other names, one per line</span><textarea data-interest-aliases rows="2" maxlength="500" placeholder="e.g. quantum error correction&#10;QEC"></textarea></label><label class="saved-topic-focus" hidden>Saved focus<textarea data-interest-description maxlength="600"></textarea></label></details></div>';
     const number = ++rowSequence;
     for (const [selector, label] of [['[data-interest-name]', 'Research topic'], ['[data-interest-weight]', 'Priority percentage'], ['[data-interest-aliases]', 'Other names']]) {
       row.querySelector(selector).setAttribute('aria-label', `${label} ${number}`);
@@ -1269,9 +1271,15 @@
     sectionGroup.querySelector('.settings-value').textContent = enabled.length ? ['Research', ...enabled].join(' · ') : 'Research only · add funding, events and more';
     const authors = author.value.split('\n').filter(value => value.trim());
     authorGroup.querySelector('.settings-value').textContent = authors.length ? `${authors.length} researcher${authors.length === 1 ? '' : 's'}` : 'None yet';
-    const seeds = document.getElementById('seed_works').value.split('\n').filter(value => value.trim()).length;
+    const entries = document.getElementById('seed_works').value.split('\n').map(line => line.trim()).filter(Boolean);
+    const pending = entries.filter(line => /^(?:(?:https?:\/\/(?:dx\.)?doi\.org\/)|doi:\s*)?10\.\d{4,9}(?:\/|%2f)\S+$/i.test(line)).length;
+    const seeds = entries.length - pending;
     const background = context.value.split('\n').filter(value => value.trim()).length;
-    advanced.querySelector(':scope > summary .settings-value').textContent = [seeds ? `${seeds} example${seeds === 1 ? '' : 's'}` : '', background ? `${background} background topic${background === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Papers you liked, nearby fields';
+    const counts = [];
+    if (seeds) counts.push(seeds + (seeds === 1 ? ' example' : ' examples'));
+    if (pending) counts.push(pending + (pending === 1 ? ' DOI to look up' : ' DOIs to look up'));
+    if (background) counts.push(background + (background === 1 ? ' background topic' : ' background topics'));
+    advanced.querySelector(':scope > summary .settings-value').textContent = counts.join(' · ') || 'Papers you liked, nearby fields';
     const bio = document.getElementById('bio').value.trim();
     profileGroup.querySelector('.settings-value').textContent = bio ? (bio.length > 72 ? bio.slice(0, 71) + '…' : bio) : 'Your goal, name, topics to see less';
   }

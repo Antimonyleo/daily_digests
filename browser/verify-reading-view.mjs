@@ -63,9 +63,11 @@ const report={scope:'Fictional desk with incompressible SQLite padding, actual r
 try{
   const context=await browser.newContext({viewport:{width:1360,height:900}});
   let workerDate=fixtureClock;
+  let workerScriptGate;
   await context.route('**/*',async route=>{
     if(route.request().url().startsWith(base)){
       if(new URL(route.request().url()).pathname.endsWith('/worker.mjs')){
+        await workerScriptGate;
         const response=await route.fetch();let source=await response.text();
         // Worker clocks are separate from Playwright's window clock.
         source=`const FixtureDate=Date;globalThis.Date=class extends FixtureDate {constructor(...args){super(...(args.length?args:[${JSON.stringify(workerDate)}]));}static now(){return FixtureDate.parse(${JSON.stringify(workerDate)});}};\n`+source;
@@ -97,7 +99,7 @@ try{
   await page.clock.setFixedTime(new Date(fixtureClock));
   page.on('dialog',async dialog=>{(report.dialogs ||= []).push({type:dialog.type(),message:dialog.message()});await dialog.accept();});
   page.on('pageerror',error=>report.errors.push(error.stack));
-  // Test RPCs below include full 40 MiB checkpoints and byte-for-byte export
+  // Test RPCs below include full SQLite checkpoints and byte-for-byte export
   // comparisons; on a shared runner these can legitimately exceed 30 s.
   await page.addInitScript(()=>{
     window.__workerStarts=0;window.__ready=false;window.__inflight=new Set();window.__completedPaths=[];
@@ -178,7 +180,7 @@ try{
     const result=JSON.parse((await page.evaluate(()=>window.__readingRPC({type:'reader-save-config',sql:true,checkpoint:true}))).body);
     assert.equal(result.equal,true);assert.equal(result.status.durable,true);report.sqlCheckpointMs.push(Math.round(result.checkpointMs));
   }
-  report.checks.push('route returns before a held checkpoint on a 40 MiB SQLite desk; each SQL checkpoint equals full export');
+  report.checks.push(`route returns before a held checkpoint with ${cacheMiB} MiB of SQLite padding; each SQL checkpoint equals full export`);
   console.log('reading benchmark: SQL checkpoints complete');
   // Exercise real feedback before refresh and let the UI's derived copy settle.
   console.log('reading benchmark: rating and saving');
@@ -213,7 +215,8 @@ try{
   assert.match(savedArticle.details,/Abstract\s+We introduce/);
   assert.equal(savedArticle.why,rationale);
   assert.equal(savedArticle.details.includes(rationale),false,'Promoted rationale must not be duplicated in Details');
-  assert.ok(Object.keys(projection).every(key=>['date','items','savedAt','version','related','profileName','notes'].includes(key)));
+  assert.equal(projection.latestSavedDate,fixtureDate);
+  assert.ok(Object.keys(projection).every(key=>['date','items','savedAt','version','related','profileName','notes','latestSavedDate'].includes(key)));
   report.checks.push('real digest and feedback produce a bounded reading copy without credentials');
   console.log('reading benchmark: reading copy available');
   const canonical=await canonicalHash();
@@ -226,7 +229,10 @@ try{
     assert.equal(await page.locator('#cached-pip .tea-break').count(),1);
     const expectedGreeting=await page.evaluate(name=>{const hour=new Date().getHours();return (hour<5?'You’re up early':hour<12?'Good morning':hour<18?'Good afternoon':'Good evening')+', '+name;},projection.profileName);
     assert.equal(await frame().locator('#page-salutation').textContent(),expectedGreeting);
-    await page.frames().find(frame=>frame.parentFrame()).waitForFunction(()=>getComputedStyle(document.body).backgroundImage.includes('linear-gradient'));
+    await page.waitForFunction(()=>{
+      const doc=document.querySelector('#app')?.contentDocument;
+      return doc?.body && doc.defaultView.getComputedStyle(doc.body).backgroundImage.includes('linear-gradient');
+    });
     assert.match(await frame().locator('body').evaluate(node=>getComputedStyle(node).backgroundImage),/linear-gradient/);
     assert.match(await frame().locator('body').evaluate(node=>getComputedStyle(node,'::before').backgroundImage),/radial-gradient/);
     const cachedArticle=frame().locator('article').filter({hasText:title});
@@ -300,7 +306,22 @@ try{
   console.log('reading benchmark: cached reloads complete');
   workerDate=nextDayClock;
   await page.clock.setFixedTime(new Date(workerDate));
-  await page.locator('#reading-view-open').click();
+  let startWorker;
+  workerScriptGate=new Promise(resolve=>{startWorker=resolve;});
+  // The saved page stays readable while Python starts. Pick a paper after the
+  // click so capturing at button press would return the wrong reading position.
+  let continued;
+  try {
+    await page.locator('#reading-view-open').click();
+    const continuingCard=frame().locator('article:has(details)').last();
+    const disclosure=continuingCard.locator('details');
+    if (await disclosure.getAttribute('open')===null) await disclosure.locator('summary').click();
+    await disclosure.locator('summary').focus();
+    continued=await continuingCard.locator('h3 a').evaluate(link=>{
+      link.scrollIntoView({block:'center',behavior:'instant'});
+      return {id:link.closest('article').dataset.itemId,top:link.getBoundingClientRect().top+window.frameElement.getBoundingClientRect().top};
+    });
+  } finally { startWorker(); }
   await page.waitForFunction(()=>window.__ready,undefined,{timeout:180000});
   await page.locator('#reading-view-notice').waitFor({state:'hidden'});
   await frame().locator('.vote-btn[data-grade="70"][aria-pressed="true"]').first().waitFor();
@@ -311,7 +332,12 @@ try{
   assert.equal(await frame().locator('#tea-leaf-count').textContent(),'1');
   assert.match(await page.locator('#app').getAttribute('sandbox'),/allow-scripts/);
   assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('digest_id'),fixtureDate);
-  report.checks.push('opening controls the next day preserves the displayed edition and restores its vote/save controls with one runtime');
+  const returned=frame().locator(`.item[data-item-id="${continued.id}"]`);
+  await page.waitForFunction(()=>document.querySelector('#app').contentDocument.activeElement?.matches('.item-details > summary'));
+  assert.ok(await returned.locator('.item-details').evaluate(details=>details.open && details.contains(details.ownerDocument.activeElement)));
+  const top=await returned.locator('.title-link').evaluate(link=>link.getBoundingClientRect().top+window.frameElement.getBoundingClientRect().top);
+  assert.ok(Math.abs(top-continued.top)<8,`Paper title moved from ${continued.top}px to ${top}px`);
+  report.checks.push('opening controls the next day preserves the edition, reading position, open Details and keyboard focus with one runtime');
   // Fence the old worker before corrupting the disposable cache: an in-flight
   // checkpoint must not regenerate a valid copy between this write and reload.
   assert.equal((await page.evaluate(()=>window.__readingRPC({type:'prepare-reload'}))).status,200);
@@ -323,6 +349,51 @@ try{
   await page.reload();await page.waitForFunction(()=>window.__ready,undefined,{timeout:180000});
   await frame().locator('.item[data-section="research"]').first().waitFor();
   report.checks.push('malformed reading copy falls back to the authoritative runtime');
+  const archivedRoute=await frame().locator('#digest-date option').evaluateAll((options,latest)=>
+    options.map(option=>option.value).find(path=>path.startsWith('/?digest_id=') && path.split('=')[1]<latest),fixtureDate);
+  if (archivedRoute) {
+    const archivedDate=archivedRoute.split('=')[1];
+    await frame().locator('#digest-date').selectOption(archivedRoute);
+    await frame().locator('.digest-date').filter({hasText:archivedDate}).waitFor({state:'attached'});
+    const legacy=await page.evaluate(async()=>{
+      const {extractReadingView}=await import('./reading-view.mjs');
+      const view=extractReadingView(document.querySelector('#app').contentDocument);
+      delete view.latestSavedDate;
+      for (const paper of view.items) delete paper.itemId;
+      return view;
+    });
+    await page.evaluate(()=>document.querySelector('#app').contentWindow.ddNavigate('/saved'));
+    await frame().getByRole('heading',{name:'Saved reading',exact:true}).waitFor();
+    assert.equal((await page.evaluate(()=>window.__readingRPC({type:'flush-state'}))).status,200);
+    const waiting=await context.newPage();
+    await waiting.goto(base+'__seed__');
+    await waiting.evaluate(async legacy=>{
+      const open=indexedDB.open('dailydigest:/daily_digests/',1);
+      const db=await new Promise(resolve=>{open.onsuccess=()=>resolve(open.result);});
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction('state','readwrite');tx.objectStore('state').put(legacy,'reading-view');
+        tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+      });
+      db.close();
+    },legacy);
+    await waiting.goto(base);
+    const waitingFrame=waiting.frameLocator('#app');
+    const reading=waitingFrame.locator('article:has(details)').last();
+    await reading.locator('summary').click();
+    const readingTitle=await reading.locator('h3 a').textContent();
+    await waiting.getByRole('button',{name:'Latest digest',exact:true}).click();
+    await waiting.locator('#use-this-tab').click();
+    const waitDate=date=>waitingFrame.locator('#digest-date + .digest-date')
+      .filter({hasText:date}).waitFor({state:'attached',timeout:180000});
+    await waitDate(fixtureDate);
+    await waiting.evaluate(()=>history.back());
+    await waitDate(archivedDate);
+    const returnedCard=waitingFrame.locator('.item').filter({has:waitingFrame.getByRole('link',{name:readingTitle,exact:true})});
+    await returnedCard.locator('.item-details[open] > summary:focus').waitFor();
+    await waiting.evaluate(()=>history.forward());
+    await waitDate(fixtureDate);
+    report.checks.push('legacy Latest survives a real ownership switch on a day without a brew; Back restores the archived paper and its disclosure, Forward reopens Latest');
+  }
   assert.deepEqual(report.dialogs || [],[], 'A confirmed clean refresh must not require discarding pending changes');
   assert.deepEqual(report.errors,[]);assert.deepEqual(report.blocked,[]);report.success=true;
 }catch(error){

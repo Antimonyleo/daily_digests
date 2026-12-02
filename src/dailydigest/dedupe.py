@@ -69,13 +69,11 @@ def _canonical_doi(raw: str) -> str:
     return value.lower()
 
 
-_DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGNORECASE)
 _ARXIV_RE = re.compile(
     r"(?:arxiv:)?((?:\d{4}\.\d{4,5})|(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}))(?:v\d+)?",
     re.IGNORECASE,
 )
 _PMID_URL_RE = re.compile(r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", re.IGNORECASE)
-_TRAILING_DOI_PUNCT = ".),;:"
 _TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 _RSS_TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"}
 _JOURNAL_ISSUE_SUFFIX_RE = re.compile(
@@ -531,10 +529,10 @@ def _attach_version_links(row: Any, links: list[dict[str, Any]]) -> None:
 
 def publication_version_links(row: Any) -> list[dict[str, Any]]:
     """Version links recorded on a brew survivor (empty when none)."""
+    from .publications import recorded_version_links
     from .rank.source_quality import _row_metadata
 
-    links = _row_metadata(row).get("publication_versions")
-    return [dict(link) for link in links if isinstance(link, dict)] if isinstance(links, list) else []
+    return recorded_version_links(_row_metadata(row))
 
 
 @dataclass(frozen=True)
@@ -656,7 +654,7 @@ def group_publication_versions(
         groups.append(WorkGroup(
             primary=primary, versions=versions, links=tuple(links), item_ids=item_ids,
             primary_rating=ratings.get(primary_id) if primary_id is not None else None,
-            other_version_ratings=tuple((i, ratings[i]) for i in item_ids[1:] if i in ratings),
+            other_version_ratings=tuple((i, ratings[i]) for i in item_ids[1:] if ratings.get(i) is not None),
             saved_item_ids=tuple(i for i in item_ids if i in saved_ids),
             known_item_ids=tuple(i for i in item_ids if i in known_ids),
         ))
@@ -772,18 +770,21 @@ def _preserve_preprint_publication_links(items: list[Any]) -> None:
 
 
 def _preserve_research_exclusions(items: list[Any]) -> None:
-    """Attach explicit genres/exclusions to copies sharing a durable identity.
+    """Share explicit publication evidence and open copies across durable identities.
 
     A rich RSS row must not erase a database record's explicit retraction or
-    publication genre when chosen as representative. Only DOI, PMID, arXiv and URL
-    links connect evidence; title-based dedupe never transfers it. Existing
-    metadata is retained, and this does not write to the database.
+    publication genre or its indexed open copy when chosen as representative.
+    DOI, PMID, arXiv ID and URL establish identity for this merge. It retains
+    existing metadata and runs in memory.
     """
     from .rank.source_quality import _row_metadata, research_publication_metadata
 
-    from .publications import _retracted, companion_metadata, is_companion, publication_label
+    from .publications import (
+        _retracted, companion_metadata, is_companion, open_access_location, publication_label,
+    )
 
-    if not any(research_publication_metadata(item) or companion_metadata(item) for item in items):
+    if not any(research_publication_metadata(item) or companion_metadata(item)
+               or _row_metadata(item).get("best_oa_location") for item in items):
         return
     parent = list(range(len(items)))
 
@@ -808,6 +809,8 @@ def _preserve_research_exclusions(items: list[Any]) -> None:
     evidence_by_root: dict[int, dict[str, Any]] = {}
     for index, item in enumerate(items):
         evidence = {**research_publication_metadata(item), **companion_metadata(item)}
+        if location := open_access_location(_row_metadata(item).get("best_oa_location")):
+            evidence["best_oa_location"] = location
         if companion_metadata(item) and _retracted(item):
             evidence["is_retracted"] = True
         if is_companion(item):
@@ -816,6 +819,8 @@ def _preserve_research_exclusions(items: list[Any]) -> None:
         if not evidence:
             continue
         shared = evidence_by_root.setdefault(find(index), {})
+        if "best_oa_location" in evidence:
+            shared.setdefault("best_oa_location", evidence["best_oa_location"])
         shared.setdefault("companion_of_dois", set()).update(evidence.get("companion_of_dois", []))
         relations = shared.setdefault("companion_relation_evidence", [])
         for record in evidence.get("companion_relation_evidence", []):
@@ -834,6 +839,8 @@ def _preserve_research_exclusions(items: list[Any]) -> None:
         if not evidence:
             continue
         metadata = dict(_row_metadata(item))
+        if "best_oa_location" in evidence and not open_access_location(metadata.get("best_oa_location")):
+            metadata["best_oa_location"] = evidence["best_oa_location"]
         if evidence.get("companion_of_dois"):
             metadata["companion_of_dois"] = sorted(evidence["companion_of_dois"])
             prior = metadata.get("companion_relation_evidence", [])
@@ -967,27 +974,10 @@ def candidate_identity_keys(it: Any, *, include_publication_links: bool = True) 
 
 
 def _extract_doi(*values: str) -> str | None:
+    from .publications import article_doi
+
     for value in values:
-        text = unquote(value or "").strip()
-        text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"^doi:\s*", "", text, flags=re.IGNORECASE)
-        # Try to reconstruct DOI from publisher article URL patterns
-        # nature.com/articles/s41586-2026-01234-5 -> 10.1038/s41586-2026-01234-5
-        _nature_m = re.search(r"nature\.com/articles/([a-z0-9]+-[0-9]+-[0-9]+-[\da-z]+)", text, re.IGNORECASE)
-        if _nature_m:
-            doi = f"10.1038/{_nature_m.group(1)}".lower()
-            if doi.startswith("10.") and "/" in doi:
-                return doi
-        # science.org DOI in URL
-        _science_m = re.search(r"science\.org/doi/(10\.[0-9]{4,}/\S+)", text, re.IGNORECASE)
-        if _science_m:
-            doi = _science_m.group(1).strip().rstrip(_TRAILING_DOI_PUNCT).lower()
-            if doi.startswith("10.") and "/" in doi:
-                return doi
-        match = _DOI_RE.search(text)
-        doi = (match.group(0) if match else text if text.lower().startswith("10.") else "")
-        doi = doi.strip().rstrip(_TRAILING_DOI_PUNCT).lower()
-        if doi.startswith("10.") and "/" in doi:
+        if doi := article_doi(value):
             return doi
     return None
 

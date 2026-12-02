@@ -6,7 +6,7 @@
 
 Open the website in a current desktop Chrome browser. No installation or paid AI account is required. Add a few topics, keep equal priorities, save, and brew. Keep the tab open until brewing finishes. First use downloads the runtime and models; later visits reuse them.
 
-Your website reading desk belongs to that browser profile and website address. Use **More → Backup & transfer** before changing browsers or clearing storage. Restore replaces the destination desk; it does not merge. Saved reading opens without starting the full runtime; open full controls when you want to rate or save.
+Your website reading desk belongs to that browser profile and website address. Use **More → Backup & transfer** before changing browsers or clearing storage. Restoring a backup replaces the destination desk. On a return visit you can start reading immediately. Open controls to rate or save the paper you’re reading. If you last read an older edition, **Latest digest** opens the newest saved edition.
 
 Safari, Firefox, and physical phones are not yet verified for full brewing. A home-screen shortcut does not add missing browser capabilities. The local app is an alternative that performs computation outside the browser.
 
@@ -69,6 +69,9 @@ The app opens <http://127.0.0.1:8765>. On the setup page:
    Topics start with equal priority. Open **Set topic priorities (optional)**
    only if you want to change their shares; custom percentages must total 100%.
    Priorities guide recommendations rather than guarantee digest slots.
+   Editing a topic in Setup can send its wording to PubMed for spelling suggestions.
+   In **Examples & background**, enter a paper title, a short description, or a DOI.
+   DailyDigest looks up DOIs in your local archive and asks for a title if it cannot find one.
 2. Keep **Extractive** selected for the easiest free setup. Expand the summary
    settings only when you want to change how summaries are made.
 3. Choose whether to include Funding & Opportunities, Events & Calls, Industry,
@@ -118,16 +121,22 @@ The digest starts with an estimated reading time and its main topics. Each
 section opens to a compact list of picks; expand an item’s **Details** only when
 you want its recommendation explanation and caveat. Use **Save for later** on
 any item, then open **Saved reading** to search your personal archive. Saved
-items are kept when old unsaved feed items are cleaned up. Use **Time Machine**
-at the top of the digest to revisit the three most recent saved brews, including
-across days when no digest was made.
+items are kept when old unsaved feed items are cleaned up. Use the date picker
+at the top of the digest to reopen any retained edition. It’s labeled **Choose
+digest date** for screen readers.
 
-**Saved reading** has pages covering your whole archive and lets you rate or
-add reasons later. **Clear rating** removes the current preference and its
-reasons while keeping the item saved. Under **Unrated**, a newly rated card
+You can paste a paper’s DOI or its doi.org link into the digest search or
+**Saved reading**. Saved also searches titles, authors, abstracts, and summaries.
+Open a paper’s details to reread its stored abstract. When the source lists
+a separate open copy, the card links to it. Removing a paper from a filtered
+search removes its saved versions together. **Undo** restores each version with
+its original saved date and place in the library.
+
+You can rate a saved paper or add reasons later. **Clear rating** removes the current preference and its
+reasons while keeping the item saved. In the digest’s **Unrated** filter, a newly rated card
 stays visible until you press **Done**, so you can finish optional reasons;
-unfinished feedback also survives a reload in the same browser tab. **Hmmm**
-is a mild negative preference; **Not for me** is a stronger one.
+unfinished feedback also survives a reload in the same browser tab. **Less relevant**
+is a mild negative preference. **Not relevant** is a stronger one.
 
 Research versions share a fourteen-day cooldown from their last digest
 appearance. An explicit publication link or a distinctive unchanged title
@@ -604,8 +613,8 @@ uv run python scripts/evaluate_digest_variants.py \
 ```
 
 The command does not brew, migrate, call providers, or read today's mutable votes.
-Use the digest ratings as usual: **Must read** supplies an explicit importance
-grade, **Relevant** supplies positive usefulness, and **Hmmm** or **Not for me**
+Use the digest ratings as usual. **Very relevant** supplies an explicit importance
+grade, **Relevant** supplies positive usefulness, and **Less relevant** or **Not relevant**
 supplies a negative preference. Unrated/cleared items stay unknown. For the packet,
 review both selected papers and sampled omissions; write completed rows to a
 separate JSONL file and use `--judgments` plus `--judgment-manifest` to reevaluate

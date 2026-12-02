@@ -1,11 +1,93 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DeferredWorker, validateReadingView, readingViewDocument, readingViewRoute, extractReadingView } from './reading-view.mjs';
+import { DeferredWorker, validateReadingView, readingViewDocument, readingViewRoute, extractReadingView, captureReadingPosition, restoreReadingPosition } from './reading-view.mjs';
 
 const fixture = () => ({ version: 5, date: '2026-10-15', savedAt: '2026-10-15T12:00:00.000Z', profileName:'Ada', notes:['A fictional note.'],
   items: [{ section: 'Research', title: 'A <new> result', url: 'https://example.org/paper',
     meta: 'Nature · 2026-10-15', summary: 'A finding & its limits.', reason: 'Matches your interests',
     opportunity: '', uncertainty: '', details: '', why:'', caveat:'' }] });
+
+test('an archived preview carries the last retained edition and its paper ID; older copies still open', () => {
+  const paper = {dataset:{section:'Research',itemId:'52'},closest:()=>null,querySelectorAll:()=>[],
+    querySelector:sel=>sel==='.title-link'?{textContent:'Optical layers',getAttribute:()=>'https://example.org/layers'}:null};
+  const document = {querySelector:sel=>({
+    '.digest-date':{textContent:'2026-10-15'}, '#digest-date':{dataset:{latestSavedDate:'2026-10-17'}},
+    '#reading-personalization':{textContent:'{"name":"","notes":[]}'},
+  })[sel],querySelectorAll:sel=>sel==='.item[data-section]'?[paper]:[]};
+  const view=extractReadingView(document,new Date('2026-10-22T12:00:00Z'));
+  assert.equal(view.latestSavedDate,'2026-10-17');
+  assert.equal(view.items[0].itemId,'52');
+  assert.match(readingViewDocument(view),/<article data-item-id="52">/);
+  assert.equal(readingViewRoute(view, {latest:true}), '/digest/latest');
+  assert.equal(readingViewRoute(fixture(), {latest:true}), '/digest/latest','An earlier cache keeps its Latest intent while ownership changes');
+  assert.equal(readingViewRoute({...view,latestSavedDate:view.date}, {latest:true}), null);
+  assert.equal(readingViewRoute({...view,latestSavedDate:''}, {latest:true}), null);
+  assert.equal(readingViewRoute(null, {latest:true}), null);
+  assert.equal(readingViewRoute(fixture()), '/?digest_id=2026-10-15');
+  assert.equal(validateReadingView({...view,latestSavedDate:'latest'}),null);
+  assert.equal(validateReadingView({...view,items:[{...view.items[0],itemId:'<img>'}]}),null);
+});
+
+test('handoff follows the currently visible paper and maps its disclosure and screen position into the live desk', () => {
+  const rect=(top,height)=>({top,bottom:top+height});
+  function previewCard(id,top) {
+    const href='https://example.org/'+id;
+    const title={textContent:'Paper '+id,getAttribute:()=>href,getBoundingClientRect:()=>rect(top+10,20)};
+    const summary={getBoundingClientRect:()=>rect(top+70,30),closest:sel=>sel==='article'?card:null};
+    const details={open:true,querySelector:()=>summary};
+    const card={dataset:{itemId:id},getBoundingClientRect:()=>rect(top,180),contains:node=>node===summary||node===title,
+      querySelector:sel=>sel==='h3 a'?title:details};
+    return {card,summary,title};
+  }
+  const previous=previewCard('1',-400),reading=previewCard('2',10);
+  const frame={getBoundingClientRect:()=>rect(110,680),contentWindow:{scrollY:400},
+    contentDocument:{documentElement:{clientHeight:680},activeElement:null,querySelectorAll:()=>[previous.card,reading.card]}};
+  const point=captureReadingPosition(frame,reading.summary);
+  assert.equal(point.itemId,'2');assert.equal(point.top,130);
+  assert.equal(point.focusDetails,true);assert.equal(point.detailsOpen,true);
+  const afterScrolling=captureReadingPosition(frame,previous.summary);
+  assert.equal(afterScrolling.itemId,'2');assert.equal(afterScrolling.focusDetails,false);
+  let focused,scroll;
+  const title={textContent:'Paper 2',getAttribute:()=>'https://example.org/2',
+    closest:()=>card,getBoundingClientRect:()=>rect(300,20),focus(){focused=this;}};
+  const summary={focus(){focused=this;}},details={open:false,querySelector:()=>summary},section={open:false};
+  const card={querySelector:sel=>sel==='.item-details'?details:title,closest:()=>section};
+  const live={contentDocument:{getElementById:id=>id==='item-2'?card:null,querySelectorAll:()=>[title]},
+    getBoundingClientRect:()=>rect(50,740),contentWindow:{scrollY:100,scrollTo:opts=>{scroll=opts.top;}}};
+  assert.equal(restoreReadingPosition(live,point),true);
+  assert.ok(section.open && details.open);assert.equal(focused,summary);assert.equal(scroll,320);
+  assert.equal(restoreReadingPosition(live,{...afterScrolling,itemId:undefined}),true);
+  assert.equal(focused,title);
+  live.contentDocument.querySelectorAll=()=>[title,title];
+  assert.equal(restoreReadingPosition(live,{...point,itemId:undefined}),false);
+  // A replacement desk may reuse IDs from the original SQLite database.
+  const otherTitle={textContent:'Unrelated paper',getAttribute:()=>'https://example.org/other'};
+  live.contentDocument.getElementById=()=>({...card,querySelector:()=>otherTitle});
+  live.contentDocument.querySelectorAll=()=>[];
+  assert.equal(restoreReadingPosition(live,point),false);
+  live.contentDocument.querySelectorAll=()=>[title];
+  assert.equal(restoreReadingPosition(live,point),true);
+  live.contentDocument.getElementById=()=>card;
+  live.contentDocument.querySelectorAll=()=>[];
+  assert.equal(restoreReadingPosition(live,{...point,title:'Former paper title'}),true);
+  assert.equal(restoreReadingPosition(live,{...point,url:'https://example.org/old-landing'}),true);
+});
+
+test('a journal card carries its distinct open-copy link through the reading cache', () => {
+  const url = 'https://arxiv.org/abs/2509.07284', label = 'Read preprint on arXiv';
+  const record = {dataset:{section:'Research'}, closest:()=>null, querySelectorAll:()=>[],
+    querySelector:selector => selector === '.title-link' ? {textContent:'Exciton magnetic moment',getAttribute:()=>'https://doi.org/10.1103/fr2n-j76d'}
+      : selector === '.open-copy-link' ? {textContent:label,getAttribute:()=>url} : null};
+  const document = {querySelector:selector => selector === '.digest-date' ? {textContent:'2026-11-17'}
+    : selector === '#reading-personalization' ? {textContent:'{"name":"","notes":[]}'} : null,
+    querySelectorAll:selector => selector === '.item[data-section]' ? [record] : []};
+  const view = extractReadingView(document);
+  assert.deepEqual(view.items[0].openCopy, {url,label});
+  assert.match(readingViewDocument(view), /href="https:\/\/arxiv.org\/abs\/2509\.07284"[^>]*>Read preprint on arXiv<\/a>/);
+  view.items[0].openCopy = {url:'javascript:void(0)',label};
+  assert.equal(validateReadingView(view), null);
+  assert.ok(validateReadingView(fixture()));
+});
 
 test('reading a cached desk does not create a Python worker; first action creates just one', () => {
   let created = 0;

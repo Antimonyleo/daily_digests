@@ -134,6 +134,13 @@ def test_seed_doi_identity_is_normalized_and_short_external_id_is_not_substring_
     entry['example_works'] = ['https://doi.org/10.1234%2Fabc']
     with pytest.raises(ValueError, match='overlap'):
         prepare_profile(entry, 'examples')
+    for seed_text in ('Compare 10.5555/another with a useful paper (DOI: 10.1234/abc).',
+                      'See the paper [10.1234/abc].', 'Paper DOI: 10.1234/abc: a short report.'):
+        entry['example_works'] = [seed_text]
+        with pytest.raises(ValueError, match='overlap'):
+            prepare_profile(entry, 'examples')
+    entry['example_works'] = ['A different paper: 10.1234/abc:extended.']
+    assert prepare_profile(entry, 'examples')['seed_works'] == entry['example_works']
 
 
 @pytest.mark.parametrize('fifth', ['uncertain', 'unjudged'])
