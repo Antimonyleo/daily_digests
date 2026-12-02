@@ -5,6 +5,42 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { localPath, routeFromHash, renderedDocument, WorkerClient, browserSupportError, friendlyLoadingStatus, publicRoute, announcementKey, computeStatusText, requestStorageProtection, publicSourceFreshness, settleRenderedEdits, skipToReadingDesk, backupFileText } from './app.mjs';
 
+test('reload trace distinguishes an unopened desk, a waiting app worker and its first reply', () => {
+  const source = readFileSync(new URL('./verify-browser.mjs', import.meta.url), 'utf8');
+  const init = source.match(/await page\.addInitScript\((function observeAcceptancePage\(\) \{[\s\S]*?\n\})\);/)[1];
+  const location = new URL('https://example.test/desk/');
+  let click, now = 10;
+  const document = {baseURI:location.href, addEventListener(type, listener, capture) {
+    assert.equal(type, 'click'); assert.equal(capture, true); click = listener;
+  }};
+  const window = {Worker:class extends EventTarget {}};
+  runInNewContext(`(${init})()`, {window, document, location, URL, performance:{timeOrigin:1000, now:()=>now}});
+  const timing = window.__startupTiming;
+  const message = () => new MessageEvent('message', {data:{type:'progress'}});
+  const otherWorker = new window.Worker('blob:https://example.test/other');
+  const ready = () => new MessageEvent('message', {data:{type:'ready'}});
+  otherWorker.dispatchEvent(ready());
+  assert.equal(window.__appWorker, undefined);
+  assert.equal(window.__workerReady, undefined);
+  assert.equal(window.__workerEvents.length, 0);
+  assert.equal(timing.openControlsClickMs, null);
+  assert.equal(timing.workerCreatedMs, null);
+  click({target:{closest: selector => selector === '#reading-view-open'}});
+  now = 15;
+  const worker = new window.Worker('./worker.mjs?compute=v1');
+  new window.Worker('/other/worker.mjs').dispatchEvent(ready());
+  assert.equal(window.__appWorker, worker);
+  assert.equal(window.__workerReady, undefined);
+  assert.equal(timing.openControlsClickMs, 10);
+  assert.equal(timing.workerCreatedMs, 15);
+  assert.equal(timing.firstWorkerMessageMs, null);
+  now = 32;
+  worker.dispatchEvent(message());
+  now = 41;
+  worker.dispatchEvent(message());
+  assert.equal(timing.firstWorkerMessageMs, 32);
+});
+
 test('an oversized backup is rejected before reading its contents', async () => {
   await assert.rejects(backupFileText({size:128*1024*1024+1,text:()=>assert.fail('must not allocate the file contents')}), /128 MB/);
   assert.equal(await backupFileText({size:4,text:async()=> 'test'}),'test');

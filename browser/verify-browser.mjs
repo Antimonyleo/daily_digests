@@ -205,14 +205,25 @@ page.on('dialog', dialog => {
     void (acceptDiscardedDraft ? dialog.accept() : dialog.dismiss());
   }
 });
-await page.addInitScript(() => {
+await page.addInitScript(function observeAcceptancePage() {
   const NativeWorker = window.Worker;
+  // Milliseconds from this navigation. Null means the milestone hasn't happened.
+  const timing = window.__startupTiming = {timeOrigin:performance.timeOrigin, openControlsClickMs:null,
+    workerCreatedMs:null, firstWorkerMessageMs:null};
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('#reading-view-open')) timing.openControlsClickMs ??= performance.now();
+  }, true);
   window.__workerEvents = [];
   window.Worker = class AcceptanceWorker extends NativeWorker {
     constructor(...args) {
       super(...args);
+      const url = new URL(args[0], document.baseURI);
+      if (url.origin !== location.origin || url.pathname !== new URL('worker.mjs', document.baseURI).pathname) return;
       window.__appWorker = this;
+      const firstAppWorker = timing.workerCreatedMs === null;
+      if (firstAppWorker) timing.workerCreatedMs = performance.now();
       this.addEventListener('message', event => {
+        if (firstAppWorker) timing.firstWorkerMessageMs ??= performance.now();
         const data = event.data;
         window.__workerEvents.push({ type: data.type, stage: data.stage, detail: data.detail, message: data.message, timings: data.type === 'startup-timings' ? {totalMs:data.totalMs, stages:data.stages} : undefined, id: data.id, status: data.status, body: data.type === 'stream' || data.status >= 400 ? data.body : undefined });
         if (data.type === 'acceptance-checkpoint') { window.__checkpoints ||= []; window.__checkpoints.push(data); window.__recordCheckpoint?.(data); }
@@ -242,6 +253,7 @@ async function check(name, work) {
     sampling = true;
     try {
       const state = await page.evaluate(() => ({hash:location.hash,
+        startupTiming:window.__startupTiming,
         status:document.getElementById('status')?.textContent,
         text:document.querySelector('#app')?.contentDocument?.body?.innerText?.slice(-6000),
         workerEvents:window.__workerEvents?.slice(-20)}));
@@ -280,22 +292,26 @@ async function check(name, work) {
     await writeFile(`${output}/browser-acceptance.json`, JSON.stringify(report, null, 2));
   }
 }
-// A reload that leaves the desk neither ready nor failed has been seen twice on
-// scheduled runs and never reproduced locally. Report what the page and worker
-// were doing, then reload once as a reader would; a second stall still fails.
+// Capture each stalled navigation before reloading or reporting the failure.
 async function startup() {
-  try { return await startupOnce(90000); }
-  catch (error) {
-    if (error.name !== 'TimeoutError') throw error;
-    const state = await page.evaluate(() => ({ status: document.getElementById('status')?.textContent,
-      startup: document.getElementById('startup')?.dataset.state, title: document.getElementById('startup-title')?.textContent,
-      message: document.getElementById('startup-status')?.textContent, workerReady: Boolean(window.__workerReady),
-      notice: document.getElementById('reading-view-notice')?.hidden, retry: document.getElementById('retry')?.hidden,
-      workerTail: (window.__workerEvents || []).slice(-15) })).catch(() => null);
-    (report.startupStalls ||= []).push(state);
-    console.log(`::warning::Startup stalled for 90 s; reloading once. ${JSON.stringify(state)}`);
-    await page.reload();
-    return startupOnce(300000);
+  for (const timeout of [90000, 300000]) {
+    try {
+      const evidence = await startupOnce(timeout);
+      (report.startupTimings ||= []).push(evidence.startupTiming);
+      return evidence;
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      const state = await page.evaluate(() => ({ status: document.getElementById('status')?.textContent,
+        startupTiming:window.__startupTiming, sampledAtMs:performance.now(),
+        startup: document.getElementById('startup')?.dataset.state, title: document.getElementById('startup-title')?.textContent,
+        message: document.getElementById('startup-status')?.textContent, workerReady: Boolean(window.__workerReady),
+        notice: document.getElementById('reading-view-notice')?.hidden, retry: document.getElementById('retry')?.hidden,
+        workerTail: (window.__workerEvents || []).slice(-15) })).catch(() => null);
+      (report.startupStalls ||= []).push(state);
+      console.log(`::warning::Startup timed out (limit ${timeout / 1000}s). ${JSON.stringify(state)}`);
+      if (timeout === 300000) throw error;
+      await page.reload();
+    }
   }
 }
 async function startupOnce(timeout) {
@@ -310,7 +326,7 @@ async function startupOnce(timeout) {
     const document = window.document.querySelector('#app')?.contentDocument;
     return document && typeof document.defaultView?.ddNavigate === 'function';
   });
-  return page.evaluate(() => ({ startupDurationMs: Number(document.querySelector('#startup').dataset.durationMs), timings: window.__workerEvents.find(row=>row.timings)?.timings, jspi: typeof WebAssembly.Suspending === 'function', title: document.querySelector('#app').contentDocument.title }));
+  return page.evaluate(() => ({ startupTiming:window.__startupTiming, startupDurationMs: Number(document.querySelector('#startup').dataset.durationMs), timings: window.__workerEvents.find(row=>row.timings)?.timings, jspi: typeof WebAssembly.Suspending === 'function', title: document.querySelector('#app').contentDocument.title }));
 }
 async function route(path, selector) {
   await page.evaluate(() => document.getElementById('data-settings')?.close());
