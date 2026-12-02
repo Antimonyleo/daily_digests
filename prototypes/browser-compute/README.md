@@ -32,7 +32,10 @@ downloads public model/runtime assets once and computes the separate native
 reference. `--ignore-scripts` avoids irrelevant Node/CUDA installation hooks;
 the prototype uses browser CPU/WebAssembly, not Node inference.
 
-Use Node 24, as in CI. The lockfile overrides the native-only `sharp` dependency
+Use Node 24, as in CI. The Transformers.js override selects `onnxruntime-node`
+1.29.0 for native inference. Its installer supports the patched ZIP dependency
+and removes the older tar dependency. The browser uses the pinned ONNX Web runtime.
+The lockfile overrides the native-only `sharp` dependency
 to 0.35.5 to pick up its patched image libraries while retaining the tested
 Transformers.js inference version. The `global-agent` 4.1.3 override removes its
 retired logging dependencies while retaining the bootstrap API used by the native
