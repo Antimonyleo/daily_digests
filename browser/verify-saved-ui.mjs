@@ -28,6 +28,7 @@ items=[dict(id=i,label=f'Fictional paper {i}',title=f'Fictional paper {i}',url=f
  source='Fixture Journal',section='Research',publication_label='Research article',figure=None,related_commentaries=[],
  summary='Key finding: Fixture finding.\\nWhy read: Fixture transfer.\\nCaveat: Fixture limitation.',
  summary_fields={'Key finding':'Fixture finding.','Why read':'Fixture transfer.','Caveat':'Fixture limitation.'},
+ saved_item_ids=[i],bookmark_revisions=[f'{i:032x}.{0:032x}'],
  published='Oct 21, 2026',saved='Oct 23, 2026',current_grade=70,current_reasons=[]) for i in [1,2]]
 print(web.templates.TemplateResponse(request,'saved.html.j2',dict(items=items,query='',csrf_token='fictional-token',
  total=2,page=1,pages=1,feedback_warning='',previous_page='',next_page='')).body.decode())
@@ -41,19 +42,28 @@ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/u
 try{
  for(const width of [1280,390,320]){
   const context=await browser.newContext({viewport:{width,height:900}});
-  let mode='durable';const requests=[];
+  let mode='durable',generation=0;const requests=[];
   await context.route('**/*',route=>{
    const url=new URL(route.request().url());
    if(url.origin!=='http://saved.test'){report.external.push(url.href);return route.abort();}
    if(route.request().method()==='GET')return route.fulfill({contentType:'text/html',body:html});
-   const method=route.request().method();requests.push({path:url.pathname,method});
+   const method=route.request().method(),headers=route.request().headers();
+   requests.push({path:url.pathname,method,action:headers['x-bookmark-action'],revisions:headers['x-bookmark-revisions']});
    const fail=mode==='fail-remove'&&method==='DELETE'||mode==='fail-restore'&&method==='POST';
    const pending=mode==='pending-remove'&&method==='DELETE'||mode==='pending-restore'&&method==='POST';
-   return route.fulfill({status:fail?503:200,headers:{'content-type':'application/json',...(pending?{'x-dailydigest-storage':'pending'}:{})},body:JSON.stringify({ok:!fail,saved:method==='POST'})});
+   if(fail)return route.fulfill({status:503,json:{detail:'Fixture storage failure'}});
+   const saved=method==='POST';
+   const payload={ok:true,item_id:1,saved,can_undo:!saved,saved_item_ids:saved?[1]:[]};
+   if(saved)payload.bookmark_revisions=[revision(++generation)];
+   return route.fulfill({json:payload,headers:pending?{'x-dailydigest-storage':'pending'}:{}});
   });
   const page=await context.newPage();page.on('pageerror',error=>report.errors.push({width,error:error.message}));
   await page.goto('http://saved.test/saved');await page.evaluate(()=>document.fonts.ready);
   const first=page.locator('.saved-card').first();
+  const initialRevision=await first.getAttribute('data-bookmark-revisions');
+  assert.match(initialRevision,/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
+  const itemKey=initialRevision.split('.')[0];
+  function revision(number){return itemKey+'.'+number.toString(16).padStart(32,'0');}
   assert.equal(await first.locator('.saved-title').innerText(),'Fictional paper 1');
   assert.equal(await first.locator('.reading-context-field').count(),1,'Only Why read sits beside the finding');
   assert.equal(await first.locator('.item-details [data-summary-label="Caveat"]').count(),1,'The caveat stays available in Details');
@@ -86,6 +96,18 @@ try{
   assert.equal(await first.locator('.saved-content').isVisible(),false);assert.equal(await first.locator('.undo-saved').isEnabled(),true);
   mode='durable';await first.locator('.undo-saved').click();await first.locator('.saved-content').waitFor();
   report.checks.push({width,check:'Rejected Remove/Undo remain retryable and preserve the correct durable saved state'});
+  const cycles=[requests.slice(0,2),requests.slice(2,4),requests.slice(4)];
+  assert.deepEqual(cycles.map(rows=>rows.map(row=>row.method)),[['DELETE','POST'],['DELETE','POST'],['DELETE','DELETE','POST','POST']]);
+  for(const [index,rows] of cycles.entries()){
+   assert.match(rows[0].action,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+   for(const row of rows){
+    assert.equal(row.path,'/bookmark/1');assert.equal(row.action,rows[0].action);
+    assert.equal(row.revisions,index===0?initialRevision:revision(index));
+   }
+  }
+  assert.equal(new Set(cycles.map(rows=>rows[0].action)).size,cycles.length);
+  assert.equal(await first.getAttribute('data-bookmark-revisions'),revision(cycles.length));
+  report.checks.push({width,check:'Plain HTTP submits a distinct UUIDv4 per removal and retains its displayed revisions across retries and Undo'});
 
   await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copiedSummary=text;}},configurable:true});});
   await first.locator('.copy-summary').click();
