@@ -196,7 +196,10 @@ def coverage_summary() -> dict:
                              "failure": "Check failed"}.get(str(author.get("stop_reason", "")), "Not checked")
             summary["authors"].append({"name": str(author["query"]), "status": author_status})
         queries = diagnostics.get("queries") if isinstance(diagnostics.get("queries"), list) else []
-        limited = bool(diagnostics.get("truncated") or diagnostics.get("snapshot_refresh_error")
+        transport = diagnostics.get("transport")
+        # A failed snapshot refresh can still be followed by a complete direct fetch.
+        limited = bool(diagnostics.get("truncated")
+                       or (transport != "direct" and diagnostics.get("snapshot_refresh_error"))
                        or diagnostics.get("snapshot_carried_forward")
                        or diagnostics.get("snapshot_latest_attempt_failed")
                        or diagnostics.get("snapshot_stale_warning")
@@ -214,7 +217,7 @@ def coverage_summary() -> dict:
         else:
             status = "Status unknown"
             summary["unknown"] += 1
-        if diagnostics.get("transport") == "public_snapshot":
+        if transport == "public_snapshot":
             fetched = _parse_iso(diagnostics.get("snapshot_fetched_at"))
             fetched = fetched.astimezone(timezone.utc) if fetched else None
             if fetched:

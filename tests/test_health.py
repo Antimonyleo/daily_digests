@@ -238,6 +238,33 @@ def test_coverage_does_not_invent_feed_freshness_and_reports_old_check(tmp_path,
     assert result['rows'][0]['freshness'] == 'Public feed time not recorded'
 
 
+@pytest.mark.parametrize('transport,items,query_truncated,expected', [
+    ('direct', 3, False, 'Responded'),
+    ('direct', 0, False, 'No items returned'),
+    ('direct', 3, True, 'Limited results'),
+    ('public_snapshot', 3, False, 'Limited results'),
+    (None, 3, False, 'Limited results'),
+    ('unknown', 3, False, 'Limited results'),
+])
+def test_snapshot_refresh_failure_reflects_the_transport_that_supplied_the_results(
+        tmp_path, monkeypatch, transport, items, query_truncated, expected):
+    from dailydigest import health
+
+    monkeypatch.setattr(health, '_health_path', lambda: tmp_path / 'health.json')
+    diagnostics = {'snapshot_refresh_error': 'fixture snapshot unavailable'}
+    if transport is not None:
+        diagnostics['transport'] = transport
+    if query_truncated:
+        diagnostics['queries'] = [{'truncated': True}]
+    _write_health_payload(tmp_path / 'health.json', [
+        {'source': 'Nature', 'ok': True, 'items': items, 'diagnostics': diagnostics},
+    ])
+    result = health.coverage_summary()
+    assert result['rows'][0]['status'] == expected
+    assert result['responded'] == 1
+    assert result['limited'] == int(expected == 'Limited results')
+
+
 def test_coverage_missing_or_damaged_optional_metadata_does_not_block_reading(tmp_path, monkeypatch):
     from dailydigest.health import coverage_summary
 
