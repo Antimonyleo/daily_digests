@@ -1745,26 +1745,17 @@ try {
   await check('public-snapshot-through-real-browser-httpx', async () => {
     // A separate ephemeral worker reads public metadata only. The other cases
     // use fixture feeds, which cannot expose Pages' real compression headers.
-    const evidence = await page.evaluate(async ({base, atCollection}) => {
+    const {body, ...transport} = await page.evaluate(async base => {
       const manifest = await (await fetch(base + 'assets/build-manifest.json')).json();
       const probe = [
         'def probe():',
         '    import httpx, json',
-        '    from datetime import datetime, timezone, timedelta',
         '    with httpx.Client(timeout=20, follow_redirects=False) as client:',
         '        response = client.get(snapshot_url)',
         '        response.raise_for_status()',
-        '        snapshot = response.json()',
-        '    records = list(snapshot["sources"].values())',
-        atCollection ? '    instant = datetime.fromisoformat(snapshot["generated_at"])' : '    instant = datetime.now(timezone.utc)',
-        '    healthy = [r for r in records if r.get("status") == "ok" and timedelta(minutes=-5) <= instant - datetime.fromisoformat(r["fetched_at"]) <= timedelta(hours=48)]',
-        '    fresh = [r for r in healthy if not r.get("carried_forward")]',
-        '    fallback = snapshot.get("publication", {}).get("mode") == "push-carry-forward"',
-        '    eligible = healthy if fallback else fresh',
-        '    attempts = [r.get("latest_attempt", {}) for r in records]',
-        '    if fallback and not any(a.get("status") == "ok" and not a.get("carried_forward") for a in attempts): raise ValueError("All current collection attempts failed")',
-
-        '    return json.dumps({"public_only": snapshot["public_only"], "sources": len(records), "healthy": len(healthy), "fresh": len(fresh), "eligible": len(eligible), "fallback": fallback, "kinds": sorted({r["kind"] for r in records}), "healthy_kinds": sorted({r["kind"] for r in eligible}), "sections": sorted({r["section"] for r in records}), "healthy_sections": sorted({r["section"] for r in eligible}), "decoded_bytes": len(response.content), "content_encoding": response.headers.get("content-encoding"), "content_length": int(response.headers["content-length"])})',
+        '    return json.dumps({"body": response.content.decode("utf-8"), "decoded_bytes": len(response.content),',
+        '                       "content_encoding": response.headers.get("content-encoding"),',
+        '                       "content_length": int(response.headers["content-length"])}, ensure_ascii=False)',
         'probe',
       ].join('\n');
       const source = `
@@ -1795,15 +1786,17 @@ try {
           worker.onerror = finish(event => reject(new Error(event.message)));
         });
       } finally { URL.revokeObjectURL(url); }
-    }, {base,atCollection:process.env.DAILYDIGEST_BROWSER_SNAPSHOT_AT_COLLECTION === '1'});
-    assert.equal(evidence.public_only, true);
-    assert.ok(evidence.healthy > 0);
-    assert.ok(evidence.eligible / evidence.sources >= 0.5);
-    assert.deepEqual(evidence.healthy_kinds, evidence.kinds);
-    assert.deepEqual(evidence.healthy_sections, evidence.sections);
-    assert.equal(evidence.content_encoding, null);
-    assert.equal(evidence.content_length, evidence.decoded_bytes);
-    return {...evidence,validationClock:process.env.DAILYDIGEST_BROWSER_SNAPSHOT_AT_COLLECTION === '1' ? 'offline collection timestamp; not release freshness' : 'current time'};
+    }, base);
+    assert.equal(transport.content_encoding, null);
+    assert.equal(transport.content_length, transport.decoded_bytes);
+    const atCollection = process.env.DAILYDIGEST_BROWSER_SNAPSHOT_AT_COLLECTION === '1';
+    const validator = new URL('validate_received_snapshot.py', import.meta.url);
+    const result = spawnSync(new URL('../.venv/bin/python', import.meta.url).pathname,
+      [validator.pathname, ...(atCollection ? ['--at-collection'] : [])], {input:body, encoding:'utf8'});
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    return {...JSON.parse(result.stdout), ...transport,
+      validationClock: atCollection ? 'offline collection timestamp; not release freshness' : 'current time'};
   });
   await check('visible-backup-error-and-keyboard-recovery', async () => {
     const before = await digestIdentity();

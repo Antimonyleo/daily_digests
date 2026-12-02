@@ -1,5 +1,8 @@
 """Public source publication gates use fixture metadata only."""
 import importlib.util
+import json
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,6 +37,21 @@ def fail(data, names):
     for name in names:
         data['sources'][name].update(status='error', items=[], fetched_at=None,
                                      attempted_at=NOW.isoformat(), error='Network failed')
+
+
+def test_browser_acceptance_reports_retained_arxiv_as_healthy():
+    current, previous = report(), report()
+    previous['sources']['c']['fetched_at'] = (NOW - timedelta(hours=30)).isoformat()
+    fail(current, ['c'])
+    snapshot = collector.prepare_publication(current, previous, event='push', now=NOW)
+
+    validator = Path(collector.__file__).with_name('validate_received_snapshot.py')
+    result = subprocess.run([sys.executable, str(validator), '--at-collection'],
+                            input=json.dumps(snapshot), text=True, capture_output=True, check=True)
+    evidence = json.loads(result.stdout)
+    assert (evidence['sources'], evidence['healthy'], evidence['fresh']) == (4, 4, 3)
+    assert evidence['retained_only'] == ['arxiv']
+    assert 'arxiv' in evidence['healthy_kinds']
 
 
 @pytest.mark.parametrize('names', [('a', 'b', 'c', 'd'), ('a', 'b', 'd'), ('c',), ('b',)])
