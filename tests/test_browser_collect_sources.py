@@ -457,6 +457,28 @@ def test_cli_wires_event_policy_without_live_collection(tmp_path, monkeypatch, c
         assert output.read_text() == 'retained old output'
 
 
+def test_cli_retained_warning_does_not_claim_the_site_was_published(tmp_path, monkeypatch, capsys):
+    # The collector runs before the build and browser gate; on Dec 2 and Dec 4
+    # it logged "published" in runs whose deployment was then skipped.
+    from contextlib import nullcontext
+
+    now = datetime.now(timezone.utc)
+    current, previous = report(now), report(now)
+    previous['sources']['c']['fetched_at'] = (now - timedelta(hours=30)).isoformat()
+    fail(current, ['c'], now)
+    (tmp_path / 'previous.json').write_text(json.dumps(previous))
+    monkeypatch.setattr(collector, 'collect', lambda *args: current)
+    monkeypatch.setattr(collector, 'public_specs', lambda *args: [])
+    monkeypatch.setattr(collector, 'isolated_settings', lambda *args: nullcontext())
+    monkeypatch.setattr(collector.tempfile, 'mkdtemp', lambda **kwargs: str(tmp_path))
+    monkeypatch.setattr(sys, 'argv', ['collect_sources', '--output', str(tmp_path / 'public.json'),
+                                    '--previous', str(tmp_path / 'previous.json'), '--event', 'schedule'])
+    assert collector.main() == 0
+    warning = next(line for line in capsys.readouterr().err.splitlines() if 'No fresh records' in line)
+    assert 'arxiv' in warning and 'published' not in warning
+    assert 'accepted' in warning and 'original fetch' in warning
+
+
 def test_malformed_previous_publication_metadata_is_rejected_cleanly():
     current, previous = report(), report()
     fail(current, ['a', 'b', 'd'])

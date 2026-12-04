@@ -456,7 +456,8 @@ def main():
                 if source["status"] != "ok"}
     if summary.get("retained_only"):
         print("::warning::No fresh records for " + ", ".join(summary["retained_only"])
-              + "; published with their retained records, which expire 48 hours after fetching.",
+              + "; accepted for publication with their retained records, which expire 48 hours "
+              "after their original fetch. The site updates only if the build and browser checks pass.",
               file=sys.stderr)
     freshness_warning = None
     if summary["fresh_ok"] / summary["sources"] < 0.8:
