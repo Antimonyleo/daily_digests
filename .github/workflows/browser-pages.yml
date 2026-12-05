@@ -2,7 +2,7 @@ name: DailyDigest browser Pages
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     paths: [browser/**, src/**, templates/**, tests/**, pyproject.toml, .github/workflows/ci.yml, config/sources.yaml, prototypes/browser-compute/**, .github/workflows/browser-pages.yml, uv.lock]
   workflow_dispatch:
   schedule:
@@ -14,7 +14,7 @@ permissions:
   actions: read
 
 # One queue per branch: GitHub keeps a single pending run per group, so a
-# shared group let a dev push cancel a waiting main deploy or scheduled refresh.
+# shared group let another branch's push cancel a waiting deploy or refresh.
 concurrency:
   group: dailydigest-pages-${{ github.ref }}
   cancel-in-progress: false
@@ -40,7 +40,8 @@ jobs:
           cache-dependency-path: prototypes/browser-compute/package-lock.json
       # A scheduled refresh rebuilds the same commit with new public source
       # data. Code checks already ran on that commit's push, so repeating them
-      # here only lets a timing flake or a new advisory block the data refresh.
+      # here only lets a timing flake block the data refresh. The dependency
+      # audit always runs, so a new advisory is reported within 12 hours.
       # Without a successful push run for this commit, every check runs.
       - name: Decide whether code checks already passed for this commit
         id: scope
@@ -82,7 +83,6 @@ jobs:
           node --test --test-isolation=none browser/*.test.mjs
           node --test --test-isolation=none prototypes/browser-compute/browser.test.mjs
       - name: Reject vulnerable Node dependencies
-        if: ${{ steps.scope.outputs.full == 'true' }}
         working-directory: prototypes/browser-compute
         run: npm audit --package-lock-only --audit-level=moderate
       - name: Prepare public model and runtime assets

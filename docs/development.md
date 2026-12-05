@@ -6,13 +6,12 @@
 ## Branches and dependency maintenance
 
 - `main` is the tested, published branch. Only `main` can deploy the website.
-- `dev` holds ongoing work and receives the same checks before integration.
-- Use one temporary feature or maintenance branch when isolation is needed;
-  delete it after integration. Merged temporary branches are deleted automatically.
-- Keep `dev` after merging. Its branch protection prevents deletion and force pushes.
+- Do ongoing work on a short-lived branch and merge it into `main` when its
+  checks pass. Merged branches are deleted automatically.
 
-Review dependencies monthly, and promptly when a security alert arrives. Prepare
-one scoped batch on `dev` (or a temporary maintenance branch), check native and
+Review dependencies monthly, and promptly when a security alert arrives. Every
+Pages run, including the twice-daily refresh, fails on a moderate or higher npm
+advisory. Prepare one scoped batch on a temporary maintenance branch, check native and
 browser compatibility, run the relevant checks below, then integrate into `main`.
 Major runtime upgrades may need separate batches; do not combine unrelated
 breaking changes just to reduce branch count. No recurring job is installed by

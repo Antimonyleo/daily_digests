@@ -141,7 +141,7 @@ def test_pull_requests_run_browser_unit_checks_without_publishing():
 
 def test_only_main_can_publish_or_update_production_refresh_incidents():
     workflow = yaml.load((Path(__file__).resolve().parents[1] / '.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
-    assert set(workflow['on']['push']['branches']) == {'main', 'dev'}
+    assert set(workflow['on']['push']['branches']) == {'main'}
     assert 'if' not in workflow['jobs']['build']
     for name in ('deploy', 'notify-failure', 'refresh-status'):
         assert "github.ref == 'refs/heads/main'" in workflow['jobs'][name]['if']
@@ -154,12 +154,13 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
     assert 'event=push&status=success' in scope['run'] and 'github.sha' in scope['run']
     assert 'full=true' in scope['run']
     gated = "steps.scope.outputs.full == 'true'"
-    for marker in ('pytest', 'node --test', 'npm audit ', 'verify-pip.mjs', 'verify-guide-backup.mjs',
+    for marker in ('pytest', 'node --test', 'verify-pip.mjs', 'verify-guide-backup.mjs',
                    'verify-daily-release.mjs', 'verify-tab-handoff.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert gated in step.get('if', ''), marker
     # verify-browser.mjs reads the acceptance fixtures, so they are always prepared.
-    for marker in ('collect_sources.py', 'python browser/build.py', 'make_test_fixture.py', 'verify-browser.mjs'):
+    # The dependency audit always runs so a new advisory surfaces on the next refresh.
+    for marker in ('npm audit ', 'collect_sources.py', 'python browser/build.py', 'make_test_fixture.py', 'verify-browser.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert 'if' not in step, marker
 

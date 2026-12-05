@@ -1,4 +1,4 @@
-# Routine upgrades are reviewed together on dev; do not open per-package PRs.
+# Routine upgrades are reviewed together in one maintenance batch; do not open per-package PRs.
 # Vulnerability alerts remain enabled in repository settings.
 # Automatic security-update PRs are managed separately from this limit.
 version: 2
