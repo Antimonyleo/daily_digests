@@ -2,6 +2,20 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.4",
+      "date": "2026-12-04",
+      "title": "Fuller journal coverage and easier saved-paper search",
+      "notes": [
+        "PNAS, ACS journals and ChemRxiv now return their full listings again; before, an error on the second page threw away the first.",
+        "You can find a paper by its DOI or doi.org link in the digest search and in Saved, and Saved also searches authors.",
+        "Removing a paper from a filtered Saved search removes all its saved versions together, and Undo puts each back with its original saved date and position. Remove and Undo now also work when DailyDigest is opened over plain HTTP.",
+        "Opening the full controls keeps your place: the same edition, paper, open details and keyboard focus. Latest digest opens the newest edition even on a day without a brew.",
+        "The reading study and feedback counts now match the cards you rated, including older editions and papers with both a journal and a preprint version.",
+        "Source coverage no longer reports Limited results for a journal that answered completely after the public cache was unavailable.",
+        "Security: updated the filelock package to fix lock-file advisories that mainly affect Windows."
+      ]
+    },
+    {
       "version": "2026.11.3",
       "date": "2026-11-03",
       "title": "Fewer wrong eligibility labels and safer updates",
