@@ -14,10 +14,10 @@ SPEC.loader.exec_module(collector)
 NOW = datetime(2026, 10, 14, tzinfo=timezone.utc)
 
 
-def report():
-    return {'version': 1, 'public_only': True, 'generated_at': NOW.isoformat(), 'days': 21,
+def report(at=NOW):
+    return {'version': 1, 'public_only': True, 'generated_at': at.isoformat(), 'days': 21,
             'sources': {name: {'kind': kind, 'section': section, 'url': 'https://example.test/' + name,
-                              'category': None, 'days': 21, 'status': 'ok', 'fetched_at': NOW.isoformat(),
+                              'category': None, 'days': 21, 'status': 'ok', 'fetched_at': at.isoformat(),
                               'items': []}
                         for name, kind, section in [('a', 'rss', 'research'), ('b', 'rss', 'industry'),
                                                     ('c', 'arxiv', 'research'), ('d', 'rss', 'research')]}}
@@ -33,10 +33,10 @@ def empty_preprint_fields(server, days=collector.PREPRINT_DAYS):
             'withdrawals': []}
 
 
-def fail(data, names):
+def fail(data, names, at=NOW):
     for name in names:
         data['sources'][name].update(status='error', items=[], fetched_at=None,
-                                     attempted_at=NOW.isoformat(), error='Network failed')
+                                     attempted_at=at.isoformat(), error='Network failed')
 
 
 def test_browser_acceptance_reports_retained_arxiv_as_healthy():
@@ -52,6 +52,145 @@ def test_browser_acceptance_reports_retained_arxiv_as_healthy():
     assert (evidence['sources'], evidence['healthy'], evidence['fresh']) == (4, 4, 3)
     assert evidence['retained_only'] == ['arxiv']
     assert 'arxiv' in evidence['healthy_kinds']
+
+
+RECEIVED = Path(collector.__file__).with_name('validate_received_snapshot.py')
+
+
+def received(snapshot, *, at_collection=False):
+    """Run the browser acceptance validator on a body, as verify-browser.mjs does."""
+    return subprocess.run([sys.executable, str(RECEIVED), *(['--at-collection'] if at_collection else [])],
+                          input=json.dumps(snapshot), text=True, capture_output=True)
+
+
+def scenario(name, now):
+    """(current, previous, event) for one publication case at the release clock."""
+    current, previous = report(now), report(now)
+    retained = (now - timedelta(hours=30)).isoformat()
+    if name == 'all-fresh':
+        return current, previous, 'schedule'
+    if name == 'scheduled-retained-arxiv':
+        previous['sources']['c']['fetched_at'] = retained
+        fail(current, ['c'], now)
+    elif name == 'arxiv-missing':
+        fail(current, ['c'], now)
+        del previous['sources']['c']
+    elif name == 'arxiv-expired':
+        previous['sources']['c']['fetched_at'] = (now - timedelta(hours=49)).isoformat()
+        fail(current, ['c'], now)
+    elif name == 'optional-source-failure':
+        for data in (current, previous):
+            data['sources']['UKRI'] = {'kind': 'ukri_funding', 'section': 'opportunities', 'url': None,
+                                       'category': None, 'days': 21, 'status': 'ok',
+                                       'fetched_at': now.isoformat(), 'items': []}
+            data['sources']['bio'] = {'kind': 'biorxiv', 'section': 'research', 'url': None,
+                                      'category': None, 'status': 'ok', 'fetched_at': now.isoformat(),
+                                      'items': [], **empty_preprint_fields('biorxiv')}
+        for data in (current, previous):  # no retained copy: both fail outright
+            fail(data, ['UKRI', 'bio'], now)
+    elif name == 'low-fresh-coverage':
+        fail(current, ['a', 'b', 'd'], now)
+        return current, None, 'schedule'
+    elif name == 'push-fallback-no-current-success':
+        fail(current, list(current['sources']), now)
+        return current, previous, 'push'
+    return current, previous, 'schedule'
+
+
+def bypassed(current, previous, now, event):
+    """What a stale or hand-copied artifact would carry if the collector were skipped."""
+    if event == 'push':  # the fallback shape, with only failed current attempts
+        selected = {**previous, 'publication': {'mode': 'push-carry-forward'}}
+        for name, row in selected['sources'].items():
+            selected['sources'][name] = {**row, 'carried_forward': True,
+                                         'latest_attempt': current['sources'][name]}
+        return selected
+    merged = collector.carry_forward(current, previous, now=now)
+    for name, row in merged['sources'].items():
+        old = (previous or {}).get('sources', {}).get(name)
+        if row['status'] == 'error' and old:  # force in even expired retained records
+            merged['sources'][name] = {**old, 'carried_forward': True, 'latest_attempt': row}
+    return merged
+
+
+@pytest.mark.parametrize('name, accepted', [
+    ('all-fresh', True), ('scheduled-retained-arxiv', True), ('optional-source-failure', True),
+    ('arxiv-missing', False), ('arxiv-expired', False), ('low-fresh-coverage', False),
+    ('push-fallback-no-current-success', False),
+])
+def test_browser_gate_agrees_with_collector_at_release_clock(name, accepted):
+    # Release runs validate at the current time, never at the collection time.
+    now = datetime.now(timezone.utc)
+    current, previous, event = scenario(name, now)
+    if accepted:
+        snapshot = collector.prepare_publication(current, previous, event=event, now=now)
+        result = received(snapshot)
+        assert result.returncode == 0, result.stderr
+        evidence = json.loads(result.stdout)
+        summary = collector.validate_report(snapshot, now=now)
+        assert (evidence['sources'], evidence['healthy'], evidence['fresh'], evidence['carried_forward']) == (
+            summary['sources'], summary['ok'], summary['fresh_ok'], summary['carried_forward'])
+        assert evidence['retained_only'] == summary.get('retained_only', [])
+        return
+    with pytest.raises(ValueError) as rejected:
+        collector.prepare_publication(current, previous, event=event, now=now)
+    result = received(bypassed(current, previous, now, event))
+    assert result.returncode != 0
+    assert 'ValueError' in result.stderr
+    if name != 'arxiv-expired':  # the browser sees the expired record itself
+        assert str(rejected.value).split(':')[0] in result.stderr
+
+
+def test_scheduled_retained_arxiv_is_reported_as_retained_not_fresh():
+    now = datetime.now(timezone.utc)
+    current, previous, _ = scenario('scheduled-retained-arxiv', now)
+    snapshot = collector.prepare_publication(current, previous, event='schedule', now=now)
+    assert 'publication' not in snapshot  # a strict refresh, not a push fallback
+    evidence = json.loads(received(snapshot).stdout)
+    assert evidence['fallback'] is False
+    assert (evidence['healthy'], evidence['fresh'], evidence['carried_forward']) == (4, 3, 1)
+    assert evidence['eligible'] == evidence['fresh']
+    assert evidence['retained_only'] == ['arxiv']
+    assert snapshot['sources']['c']['fetched_at'] == previous['sources']['c']['fetched_at']
+
+
+def test_received_age_uses_original_fetch_time_not_snapshot_time():
+    # A retained record keeps its first fetched_at; republishing it later in a
+    # newer snapshot does not refresh it, and the browser rejects it past 48 h.
+    now = datetime.now(timezone.utc)
+    current, previous, _ = scenario('scheduled-retained-arxiv', now)
+    snapshot = collector.prepare_publication(current, previous, event='schedule', now=now)
+    snapshot['generated_at'] = now.isoformat()
+    snapshot['sources']['c']['fetched_at'] = (now - timedelta(hours=48, minutes=1)).isoformat()
+    result = received(snapshot)
+    assert result.returncode != 0 and 'expired' in result.stderr
+
+
+def test_offline_collection_clock_cannot_stand_in_for_release_freshness():
+    # The fixture-replay clock accepts a snapshot at its own generated_at; the
+    # release clock (no flag) rejects the same body once it has aged out.
+    old = report()  # collected at NOW, weeks before any real run
+    assert received(old, at_collection=True).returncode == 0
+    result = received(old)
+    assert result.returncode != 0 and 'expired' in result.stderr
+
+
+def test_push_fallback_snapshot_is_accepted_with_retained_eligibility():
+    now = datetime.now(timezone.utc)
+    current, previous = report(now), report(now - timedelta(hours=30))
+    fail(current, ['a', 'b', 'd'], now)
+    snapshot = collector.prepare_publication(current, previous, event='push', now=now)
+    result = received(snapshot)
+    assert result.returncode == 0, result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence['fallback'] is True
+    assert (evidence['healthy'], evidence['fresh'], evidence['eligible']) == (4, 0, 4)
+
+
+@pytest.mark.parametrize('body', ['not json', '{"version": 1, "public_only": false, "sources": {}}'])
+def test_malformed_or_non_public_body_fails_the_browser_gate(body):
+    result = subprocess.run([sys.executable, str(RECEIVED)], input=body, text=True, capture_output=True)
+    assert result.returncode != 0
 
 
 @pytest.mark.parametrize('names', [('a', 'b', 'c', 'd'), ('a', 'b', 'd'), ('c',), ('b',)])
@@ -316,6 +455,28 @@ def test_cli_wires_event_policy_without_live_collection(tmp_path, monkeypatch, c
         assert logged['status'] == 'rejected'
         assert set(logged['failures']) == {'a', 'b', 'd'}
         assert output.read_text() == 'retained old output'
+
+
+def test_cli_retained_warning_does_not_claim_the_site_was_published(tmp_path, monkeypatch, capsys):
+    # The collector runs before the build and browser gate; on Dec 2 and Dec 4
+    # it logged "published" in runs whose deployment was then skipped.
+    from contextlib import nullcontext
+
+    now = datetime.now(timezone.utc)
+    current, previous = report(now), report(now)
+    previous['sources']['c']['fetched_at'] = (now - timedelta(hours=30)).isoformat()
+    fail(current, ['c'], now)
+    (tmp_path / 'previous.json').write_text(json.dumps(previous))
+    monkeypatch.setattr(collector, 'collect', lambda *args: current)
+    monkeypatch.setattr(collector, 'public_specs', lambda *args: [])
+    monkeypatch.setattr(collector, 'isolated_settings', lambda *args: nullcontext())
+    monkeypatch.setattr(collector.tempfile, 'mkdtemp', lambda **kwargs: str(tmp_path))
+    monkeypatch.setattr(sys, 'argv', ['collect_sources', '--output', str(tmp_path / 'public.json'),
+                                    '--previous', str(tmp_path / 'previous.json'), '--event', 'schedule'])
+    assert collector.main() == 0
+    warning = next(line for line in capsys.readouterr().err.splitlines() if 'No fresh records' in line)
+    assert 'arxiv' in warning and 'published' not in warning
+    assert 'accepted' in warning and 'original fetch' in warning
 
 
 def test_malformed_previous_publication_metadata_is_rejected_cleanly():
