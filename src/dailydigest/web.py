@@ -764,6 +764,13 @@ def _display_summary(summary: str | None, section: str = "", row: Any = None) ->
         return text
 
 
+def _abstract_source(metadata: dict) -> str:
+    """Name the index that supplied an abstract the journal's feed left out."""
+    source = metadata.get("abstract_source")
+    name = source.get("name") if isinstance(source, dict) else None
+    return name if name in {"OpenAlex", "Crossref"} else ""
+
+
 def _finding_label(section: str, publication: str = "") -> str:
     """Name the lead sentence by what it is; storage keeps "Key finding"."""
     if section in {"opportunities", "events"}:
@@ -1063,6 +1070,7 @@ def _load_today(
                     "published_iso": published["iso"],
                     "summary": display_summary,
                     "abstract": display_abstract,
+                    "abstract_source": _abstract_source(item_metadata(row)),
                     "summary_fields": summary_fields,
                     "finding_segments": _highlight_segments(
                         summary_fields.get("Key finding") or display_summary, finding_terms, _FINDING_MARKS

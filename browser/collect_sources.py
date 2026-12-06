@@ -171,6 +171,24 @@ def collect(specs, days=21, adapters=None, now=None):
             "public_only": True, "sources": sources}
 
 
+def fill_abstracts(report, get_json=None):
+    """Replace journal table-of-contents citation lines with indexed abstracts.
+
+    Only feed items whose text is not a real abstract are looked up, by DOI.
+    Best-effort: a lookup failure leaves the feed's records exactly as fetched.
+    """
+    from dailydigest.abstract_fill import fill_missing_abstracts
+
+    items = [row for record in report.get("sources", {}).values()
+             if record.get("status") == "ok" and record.get("kind") == "rss"
+             for row in record.get("items", [])]
+    try:
+        report["abstract_fill"] = fill_missing_abstracts(items, get_json)
+    except Exception as exc:
+        report["abstract_fill"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    return report
+
+
 def _count(value):
     return type(value) is int and value >= 0
 
@@ -437,7 +455,7 @@ def main():
     sources_path, output = Path(args.sources).resolve(), Path(args.output).resolve()
     scratch = Path(tempfile.mkdtemp(prefix="dailydigest-public-sources-"))
     with isolated_settings(scratch):
-        report = collect(public_specs(sources_path), args.days)
+        report = fill_abstracts(collect(public_specs(sources_path), args.days))
     try:
         previous = None
         if args.previous and args.previous.is_file():
@@ -469,7 +487,8 @@ def main():
         print(f"::warning::{freshness_warning}", file=sys.stderr)
     print(json.dumps({"output": str(output), **summary, "failures": failures,
                       "freshness_warning": freshness_warning,
-                      "publication": report.get("publication")}))
+                      "publication": report.get("publication"),
+                      "abstract_fill": report.get("abstract_fill")}))
     return 0
 
 

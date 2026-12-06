@@ -282,6 +282,7 @@
   .related-commentaries .publication-label { color: var(--muted); }
   .related-commentaries a { overflow-wrap: anywhere; text-underline-offset: 3px; }
   .summary-label { color: var(--accent-strong); font-size: 12px; font-weight: 840; text-transform: uppercase; letter-spacing: 0.04em; }
+  .abstract-source { font-weight: 400; color: var(--copy-secondary); }
   .summary-text { max-width: 78ch; color: var(--copy-secondary); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
   .reason-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
   .reason-badge {
@@ -694,7 +695,7 @@
                 {% endfor %}
               {% endif %}
               {% if item.authors_full and item.authors_full != item.authors %}<div class="summary-field article-authors"><div class="summary-label">Authors</div><div class="summary-text">{{ item.authors_full }}</div></div>{% endif %}
-              {% if item.abstract %}<div class="summary-field article-abstract"><div class="summary-label">Abstract</div><div class="summary-text">{% for segment in item.abstract_segments %}{% if segment.match %}<mark class="match-term">{{ segment.text }}</mark>{% else %}{{ segment.text }}{% endif %}{% endfor %}</div></div>{% endif %}
+              {% if item.abstract %}<div class="summary-field article-abstract"><div class="summary-label">Abstract{% if item.abstract_source %} <span class="abstract-source">via {{ item.abstract_source }}</span>{% endif %}</div><div class="summary-text">{% for segment in item.abstract_segments %}{% if segment.match %}<mark class="match-term">{{ segment.text }}</mark>{% else %}{{ segment.text }}{% endif %}{% endfor %}</div></div>{% endif %}
               {% if item.ranking.primary_facet and item.abstract and not uncertain_fit %}<p class="signal-line">{% if item.match_evidence %}Text contains “{{ item.match_evidence.term }}”{% if item.abstract_segments | selectattr('match') | list %} (marked in the abstract){% endif %}. A text match explains the topic connection, not scientific quality.{% elif item.ranking.topic_support and item.ranking.topic_support.status == 'text_supported' %}Topic terms found in the supplied text.{% else %}Related by meaning; check the connection.{% endif %}</p>{% endif %}
               <div class="why-copy"><strong>Why this pick?</strong>
                 {% if item.ranking.primary_facet %}Best-matching interest: {{ item.ranking.primary_facet }}.{% endif %}
