@@ -2,6 +2,14 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.6",
+      "date": "2026-12-06",
+      "title": "Fewer unscreened uploads among research picks",
+      "notes": [
+        "Zenodo and Figshare uploads, such as market reports, are no longer treated as preprints. They now need the same strong topic match as papers from unrecognized journals."
+      ]
+    },
+    {
       "version": "2026.12.5",
       "date": "2026-12-05",
       "title": "Abstracts for journal papers whose feeds leave them out",

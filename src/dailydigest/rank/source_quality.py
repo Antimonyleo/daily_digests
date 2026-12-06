@@ -793,6 +793,18 @@ def is_arxiv_cs_source(row_or_source) -> bool:
                 and (configured.category or "").strip().casefold().startswith("cs."))
 
 
+_UPLOAD_REPOSITORY_DOI = re.compile(r"10\.(?:5281/zenodo|6084/m9\.figshare)\.", re.IGNORECASE)
+
+
+def _is_repository_upload(row: Any, metadata: dict, venue_lc: str) -> bool:
+    from ..publications import article_doi, normalize_doi
+
+    if "zenodo" in venue_lc or "figshare" in venue_lc:
+        return True
+    doi = normalize_doi(metadata.get("doi")) or article_doi(getattr(row, "url", None))
+    return bool(doi and _UPLOAD_REPOSITORY_DOI.match(doi))
+
+
 def source_bucket(row: Any) -> str:
     """Return a coarse source class for final digest balancing."""
     source_lc = _row_source(row).lower()
@@ -833,6 +845,10 @@ def source_bucket(row: Any) -> str:
     if kind in {"biorxiv", "medrxiv"}:
         return "bio_med_preprint"
     metadata = _row_metadata(row)
+    # Zenodo and Figshare accept any upload (market reports, slides, data) and
+    # OpenAlex types them "preprint". They are unscreened venues, not servers.
+    if _is_repository_upload(row, metadata, quality_source_lc):
+        return "unknown_journal"
     publication_types = metadata.get("publication_types", [])
     if not isinstance(publication_types, (list, tuple)):
         publication_types = []
