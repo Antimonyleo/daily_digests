@@ -2,6 +2,16 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.5",
+      "date": "2026-12-05",
+      "title": "Abstracts for journal papers whose feeds leave them out",
+      "notes": [
+        "Journal feeds that list only a citation line, such as Science, Science Advances and NEJM, now show the paper's abstract, looked up by DOI from OpenAlex or Crossref and labelled with its source. Only the DOI is sent.",
+        "Where a free copy exists, such as an accepted manuscript, the card links to it.",
+        "Nature news, comment and highlight pieces no longer appear among research papers."
+      ]
+    },
+    {
       "version": "2026.12.4",
       "date": "2026-12-04",
       "title": "Fuller journal coverage and easier saved-paper search",

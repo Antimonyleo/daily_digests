@@ -147,6 +147,9 @@ jobs:
           DAILYDIGEST_READING_SITE: browser/dist
           DAILYDIGEST_READING_REPORT: .full-review/reading-view-ci
         run: node browser/verify-reading-view.mjs
+      - name: Publisher figures load, fall back and retry
+        if: ${{ steps.scope.outputs.full == 'true' }}
+        run: node browser/verify-article-figure.mjs
       - name: Two-tab handoff without lost feedback
         if: ${{ steps.scope.outputs.full == 'true' }}
         env:

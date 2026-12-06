@@ -433,6 +433,9 @@ def research_exclusion_metadata(row: Any) -> dict[str, Any]:
     self_description = _self_described_opinion(row)
     if self_description and "opinion" not in rejected_types:
         rejected_types = sorted([*rejected_types, "opinion"])
+    magazine_prefix = _magazine_doi_prefix(row, metadata)
+    if magazine_prefix and "news" not in rejected_types:
+        rejected_types = sorted([*rejected_types, "news"])
     if rejected_types:
         evidence["publication_types"] = rejected_types
         provenance = _publication_type_provenance(metadata, rejected_types)
@@ -440,9 +443,26 @@ def research_exclusion_metadata(row: Any) -> dict[str, Any]:
             record = {"field": "abstract_self_description", "value": self_description}
             if record not in provenance:
                 provenance.append(record)
+        if magazine_prefix:
+            record = {"field": "doi_prefix", "value": magazine_prefix}
+            if record not in provenance:
+                provenance.append(record)
         if provenance:
             evidence["publication_type_evidence"] = provenance
     return evidence
+
+
+# Springer Nature files news, comment, highlights and research briefings under
+# "d"-numbered DOIs (10.1038/d41586-... for Nature); papers use s-numbered ones.
+_MAGAZINE_DOI = re.compile(r"10\.1038/(d\d{5})-", re.IGNORECASE)
+
+
+def _magazine_doi_prefix(row: Any, metadata: dict) -> str | None:
+    from ..publications import article_doi, normalize_doi
+
+    doi = normalize_doi(metadata.get("doi")) or article_doi(getattr(row, "url", None))
+    match = _MAGAZINE_DOI.match(doi or "")
+    return f"10.1038/{match[1].casefold()}" if match else None
 
 
 def _publication_type_provenance(metadata: dict, declared_types) -> list[dict]:

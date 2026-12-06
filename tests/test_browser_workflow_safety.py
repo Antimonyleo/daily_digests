@@ -155,7 +155,7 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
     assert 'full=true' in scope['run']
     gated = "steps.scope.outputs.full == 'true'"
     for marker in ('pytest', 'node --test', 'verify-pip.mjs', 'verify-guide-backup.mjs',
-                   'verify-daily-release.mjs', 'verify-tab-handoff.mjs'):
+                   'verify-daily-release.mjs', 'verify-tab-handoff.mjs', 'verify-article-figure.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert gated in step.get('if', ''), marker
     # verify-browser.mjs reads the acceptance fixtures, so they are always prepared.
