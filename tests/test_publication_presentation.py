@@ -58,6 +58,22 @@ def test_open_copy_checks_the_links_actually_displayed():
     assert open_copy_link(row, [{"doi": doi}]) is None
 
 
+def test_open_copy_is_hidden_when_the_title_already_opens_that_doi():
+    """A gold open-access paper's publisher page is the title link itself."""
+    from dailydigest.publications import open_copy_link
+
+    doi = "10.1126/sciadv.aei4547"
+    row = {"url": f"https://www.science.org/doi/abs/{doi}?af=R", "metadata": {
+        "doi": doi, "best_oa_location": {"is_oa": True, "version": "publishedVersion",
+                                         "landing_page_url": f"https://doi.org/{doi}"},
+    }}
+    assert open_copy_link(row) is None
+    repository = "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567/"
+    row["metadata"]["best_oa_location"] = {"is_oa": True, "version": "acceptedVersion",
+                                           "landing_page_url": repository}
+    assert open_copy_link(row) == {"url": repository, "label": "Read accepted manuscript"}
+
+
 @pytest.mark.parametrize("location", [
     None, {"is_oa": False, "landing_page_url": "https://arxiv.org/abs/2509.07284"},
     {"is_oa": True, "landing_page_url": ""}, {"is_oa": True, "landing_page_url": "#"},

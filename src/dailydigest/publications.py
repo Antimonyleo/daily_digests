@@ -131,7 +131,8 @@ def _copy_destination(value: str) -> str:
     """Recognize common ways of linking to the same DOI or arXiv landing page."""
     from .dedupe import _extract_arxiv_id, canonicalize_url
 
-    doi = normalize_doi(value)
+    # A publisher's article URL opens the same page as its doi.org link.
+    doi = article_doi(value)
     if doi:
         if doi.startswith("10.48550/arxiv."):
             arxiv = _extract_arxiv_id("", doi.removeprefix("10.48550/arxiv."), "arxiv")

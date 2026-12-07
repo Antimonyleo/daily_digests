@@ -35,6 +35,10 @@ def test_repository_uploads_are_unknown_venues_not_preprints(venue, doi):
     ('Research Square', '10.21203/rs.3.rs-1234567/v1', 'preprint_other'),
     ('bioRxiv', '10.1101/2026.12.01.123456', 'bio_med_preprint'),
     ('An unlisted preprint server', '10.9999/unlisted.1', 'preprint_other'),
+    # Servers whose names contain "arxiv" are not arXiv.
+    ('SocArXiv (OSF Preprints)', '10.31235/osf.io/abcde_v1', 'preprint_other'),
+    ('EarthArXiv (California Digital Library)', '10.31223/x5ab12', 'preprint_other'),
+    ('arXiv (Cornell University)', '10.48550/arxiv.2612.01234', 'arxiv_other'),
 ])
 def test_preprint_servers_keep_their_preprint_budget(venue, doi, bucket):
     row = openalex(venue, doi)

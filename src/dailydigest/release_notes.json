@@ -2,6 +2,15 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.7",
+      "date": "2026-12-07",
+      "title": "Cleaner paper links",
+      "notes": [
+        "Open-access papers no longer show a second link that opens the same page as the title.",
+        "Papers from SocArXiv, EarthArXiv and similar servers now count as other preprints rather than as arXiv papers."
+      ]
+    },
+    {
       "version": "2026.12.6.1",
       "date": "2026-12-06",
       "title": "Better research picks for new readers",

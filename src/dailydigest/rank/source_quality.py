@@ -23,6 +23,7 @@ from ..publications import publication_label
 
 RANKER_VERSION = "2026-10-22-daily-reading-order-v21"
 
+_ARXIV_RE = re.compile(r"\barxiv\b", re.IGNORECASE)
 _ARXIV_CS_RE = re.compile(r"\barxiv[\s:_\-]*cs[\s:./\-]", re.IGNORECASE)
 
 
@@ -829,7 +830,8 @@ def source_bucket(row: Any) -> str:
     # they are shown. A preprint is unpublished, not trivial.
     if is_arxiv_cs_source(quality_source_lc):
         return "arxiv_cs"
-    if "arxiv" in quality_source_lc and "chemrxiv" not in quality_source_lc:
+    # A whole word, so SocArXiv, EarthArXiv and PsyArXiv count as other servers.
+    if _ARXIV_RE.search(quality_source_lc):
         return "arxiv_other"
     if "biorxiv" in quality_source_lc or "medrxiv" in quality_source_lc:
         return "bio_med_preprint"
