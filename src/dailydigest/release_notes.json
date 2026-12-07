@@ -2,6 +2,14 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.6.1",
+      "date": "2026-12-06",
+      "title": "Better research picks for new readers",
+      "notes": [
+        "If you left the bio empty at setup, its placeholder (\"General reader.\") no longer counts as one of your interests. It had lowered every paper's topic match, so well-matched journal papers could miss the research cut while weaker uploads took their place."
+      ]
+    },
+    {
       "version": "2026.12.6",
       "date": "2026-12-06",
       "title": "Fewer unscreened uploads among research picks",

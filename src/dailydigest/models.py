@@ -67,6 +67,11 @@ class CanonicalFacet(BaseModel):
     priority: float | None = Field(default=None, ge=0.0)
 
 
+# Setup saves this when the reader leaves the bio empty. It says nothing about
+# their interests, so relevance scoring ignores it.
+PLACEHOLDER_BIO = "General reader."
+
+
 class Profile(BaseModel):
     name: str = ""
     bio: str

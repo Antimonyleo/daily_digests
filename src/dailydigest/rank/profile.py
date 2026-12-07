@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..models import Profile
+from ..models import PLACEHOLDER_BIO, Profile
 from .embed import active_embedding_signature, embed_texts, pin_cached_embedding_backend
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,7 @@ def _profile_parts_with_weights(
     interest_weights = _merged_interest_weights(profile)
     interest_lc = {key.lower(): _clip_weight(value) for key, value in interest_weights.items()}
 
-    if profile.bio.strip():
+    if profile.bio.strip() and profile.bio.strip() != PLACEHOLDER_BIO:
         sentences = _SENT_RE.split(profile.bio.strip())
         for sentence in sentences:
             text = sentence.strip()

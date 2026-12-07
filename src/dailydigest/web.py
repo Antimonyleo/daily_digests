@@ -82,6 +82,7 @@ from .email_render import (
     safe_url,
 )
 from .job_lock import ComputeBusyError, acquire_compute_lock
+from .models import PLACEHOLDER_BIO
 from .opportunities import (
     OpportunityProfile,
     load_opportunity_profile,
@@ -3030,7 +3031,7 @@ async def setup_post(request: Request) -> Response:
     profile.update(
         {
             "name": form["name"].strip(),
-            "bio": form["bio"].strip() or "General reader.",
+            "bio": form["bio"].strip() or PLACEHOLDER_BIO,
             "keywords": _keywords_after_topic_edit(profile, topics),
             "canonical_facets": canonical_facets,
             "downweight": _parse_csv(form["downweight"]),
@@ -3158,7 +3159,7 @@ async def profile_name_post(request: Request) -> Response:
     if name:
         data = _profile_data(strict=True)
         if not data:
-            data = {"bio": "General reader.", "keywords": [], "downweight": []}
+            data = {"bio": PLACEHOLDER_BIO, "keywords": [], "downweight": []}
         data["name"] = name
         _write_private_yaml(_get_profile_path(), data)
     response = RedirectResponse(url="/", status_code=303)
