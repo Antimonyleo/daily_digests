@@ -4,8 +4,10 @@
     {
       "version": "2026.12.7",
       "date": "2026-12-07",
-      "title": "Cleaner paper links",
+      "title": "Free copies for more papers, and cleaner links",
       "notes": [
+        "Journal papers whose feed already carries an abstract now also link to a free copy, such as an accepted manuscript, when one exists.",
+        "In the installed app, the setting \"Verify article types online\" is now \"Look up paper details online\". When it is on, the app also fills in abstracts and free copies that journal feeds leave out, from OpenAlex and Crossref. Only DOIs are sent, and it stays off unless you turn it on.",
         "Open-access papers no longer show a second link that opens the same page as the title.",
         "Papers from SocArXiv, EarthArXiv and similar servers now count as other preprints rather than as arXiv papers."
       ]

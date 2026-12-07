@@ -142,6 +142,26 @@ def test_dois_are_batched_fifty_per_openalex_request_and_shared_copies_fill_toge
     assert summary['filled'] == 121 and all(item['abstract'] == ABSTRACT for item in items)
 
 
+def test_open_copies_are_added_to_papers_whose_feed_already_has_an_abstract():
+    copy = {'is_oa': True, 'version': 'acceptedVersion', 'landing_page_url': 'https://repository.example/1'}
+    own = 'Abstract: ' + ABSTRACT
+    paywalled = toc_item('10.1021/jacs.c0001', abstract=own)
+    unindexed = toc_item('10.1021/jacs.c0002', abstract=own)
+    declared = toc_item('10.1021/jacs.c0003', abstract=own,
+                        best_oa_location={'is_oa': True, 'landing_page_url': 'https://feed.example/own'})
+    index = FakeIndex([work('10.1021/jacs.c0001', abstract='A different indexed abstract. ' + ABSTRACT,
+                            kind='review', oa=copy)], crossref={'10.1021/jacs.c0002': {'DOI': '10.1021/jacs.c0002'}})
+    checked = set()
+    summary = fill_missing_abstracts([paywalled, unindexed, declared], index, open_copies=True, checked=checked)
+    assert paywalled['metadata'] == {'doi': '10.1021/jacs.c0001', 'best_oa_location': copy}
+    assert paywalled['abstract'] == own  # The feed's abstract and article type stay.
+    assert 'best_oa_location' not in unindexed['metadata']
+    assert declared['metadata']['best_oa_location']['landing_page_url'] == 'https://feed.example/own'
+    assert [(url, params['select']) for url, params in index.calls] == [(OPENALEX_WORKS, 'doi,best_oa_location')]
+    assert checked == {'10.1021/jacs.c0001', '10.1021/jacs.c0002'}
+    assert summary == {'missing': 0, 'filled': 0, 'open_copies': 1, 'requests': 1, 'failed_requests': 0}
+
+
 def test_collector_fills_only_successful_rss_records_and_still_validates():
     now = datetime.now(timezone.utc)
     record = lambda kind, items, status='ok': {
@@ -164,7 +184,7 @@ def test_collector_records_an_unexpected_fill_error_without_failing(monkeypatch)
 
     report = {'sources': {'Science': {'kind': 'rss', 'status': 'ok', 'items': [toc_item('10.1126/x.1')]}}}
 
-    def broken(items, get_json=None):
+    def broken(items, get_json=None, **options):
         raise RuntimeError('boom')
 
     monkeypatch.setattr(module, 'fill_missing_abstracts', broken)
@@ -202,3 +222,57 @@ def test_filled_item_replaces_a_stored_citation_line_and_renders_with_its_source
     assert 'Title only; fit needs checking' not in html
     assert 'Volume 394' not in html
     assert len(ABSTRACT) >= MIN_ABSTRACT_CHARS
+
+
+def _local_fill(monkeypatch, *, enabled=True, index=None):
+    """Run the local app's fill step on one Science item and one arXiv item."""
+    from types import SimpleNamespace
+
+    import dailydigest.abstract_fill as module
+    from dailydigest import pipeline
+    from dailydigest.models import Item
+
+    index = index if index is not None else FakeIndex([work('10.1126/science.aaa0006')])
+    monkeypatch.setattr(module, 'http_get_json', lambda: index)
+    science = Item.model_validate(toc_item('10.1126/science.aaa0006'))
+    arxiv = Item.model_validate({**toc_item('10.48550/arxiv.2612.00002'), 'source': 'arXiv', 'abstract': ''})
+    specs = [SimpleNamespace(name='Science', kind='rss'), SimpleNamespace(name='arXiv', kind='arxiv')]
+    pipeline._fill_from_doi_indexes([science, arxiv], specs, SimpleNamespace(publication_enrichment=enabled))
+    return science, arxiv, index
+
+
+def test_local_brew_fills_abstracts_only_with_the_online_lookup_opt_in(monkeypatch):
+    from dailydigest import store
+
+    store.init_db()
+    science, arxiv, index = _local_fill(monkeypatch, enabled=False)
+    assert index.calls == [] and science.abstract == CITATION
+
+    science, arxiv, index = _local_fill(monkeypatch)
+    assert science.abstract == ABSTRACT
+    assert science.metadata['abstract_source'] == {'name': 'OpenAlex', 'doi': '10.1126/science.aaa0006'}
+    assert arxiv.abstract == '' and 'doi_lookup_on' not in arxiv.metadata
+    assert all('science.aaa0006' in params['filter'] and 'arxiv' not in params['filter']
+               for url, params in index.calls)
+
+    # Once stored, the same paper is not asked about again for three days,
+    # and the feed's citation line does not replace the stored abstract.
+    store.upsert_items([science])
+    science, arxiv, index = _local_fill(monkeypatch)
+    assert index.calls == []
+    store.upsert_items([science])
+    with store.session_scope() as session:
+        assert session.query(store.ItemRow).one().abstract == ABSTRACT
+
+
+def test_local_fill_is_skipped_on_the_website_and_survives_a_failed_lookup(monkeypatch):
+    from dailydigest import pipeline, store
+
+    store.init_db()
+    science, _, index = _local_fill(monkeypatch, index=FakeIndex(fail=True))
+    assert science.abstract == CITATION and 'doi_lookup_on' not in science.metadata
+    assert index.calls  # It tried, failed, and will try again on the next brew.
+
+    monkeypatch.setattr(pipeline.sys, 'platform', 'emscripten')
+    science, _, index = _local_fill(monkeypatch)
+    assert index.calls == [] and science.abstract == CITATION

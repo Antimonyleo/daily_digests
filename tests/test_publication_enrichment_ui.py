@@ -33,8 +33,9 @@ def test_settings_checkbox_reflects_configuration(monkeypatch, tmp_path, enabled
     assert [(field['type'], field['value']) for field in fields] == [
         ('hidden', 'false'), ('checkbox', 'true')]
     assert ('checked' in fields[1]) is enabled
-    assert 'Verify article types online' in html
-    assert 'Europe PMC and Crossref' in html
+    assert 'Look up paper details online' in html
+    assert 'OpenAlex, Europe PMC and Crossref' in html
+    assert 'Only DOIs are sent' in html
 
 
 @pytest.mark.parametrize('initial,posted,expected', [

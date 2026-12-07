@@ -8,6 +8,9 @@ deposited. Only DOIs are sent; no reader profile, ranking or credentials.
 OpenAlex is asked first in batches of up to 50 DOIs; Crossref is asked one DOI
 at a time for papers OpenAlex has no abstract for. Every lookup is bounded and
 best-effort: a failure leaves the feed's own record unchanged.
+
+Feeds that do carry abstracts still say nothing about free copies, so the same
+OpenAlex lookup can add an open copy to those papers and change nothing else.
 """
 from __future__ import annotations
 
@@ -25,11 +28,12 @@ MIN_ABSTRACT_CHARS = 80
 _BATCH = 50
 _MAX_DOIS = 400
 _MAX_CROSSREF = 40
+_MAX_COPY_DOIS = 4000
 _MAX_BYTES = 8 * 1024 * 1024
 _TAG = re.compile(r"<[^>]+>")
 
 
-def _doi(item: dict) -> str | None:
+def doi_of(item: dict) -> str | None:
     from .publications import article_doi, normalize_doi
 
     metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
@@ -45,7 +49,7 @@ def missing_abstract_doi(item: dict) -> str | None:
 
     if len(strip_feed_metadata(item.get("abstract") or "")) >= MIN_ABSTRACT_CHARS:
         return None
-    return _doi(item)
+    return doi_of(item)
 
 
 def _openalex_abstract(inverted) -> str:
@@ -102,8 +106,51 @@ def http_get_json(timeout: float = 20.0) -> Callable[[str, dict | None], dict]:
     return get
 
 
+def _openalex_works(dois: list[str], get_json, select: str, deadline: float, stats: dict,
+                    checked: set | None = None):
+    """Yield (doi, work) for each indexed DOI, fifty per request, counting requests.
+
+    ``checked`` collects the DOIs of every request OpenAlex answered, found or not.
+    """
+    from .publications import normalize_doi
+
+    for start in range(0, len(dois), _BATCH):
+        if time.monotonic() >= deadline:
+            return
+        chunk = dois[start:start + _BATCH]
+        stats["requests"] += 1
+        try:
+            works = get_json(OPENALEX_WORKS, {"filter": "doi:" + "|".join(chunk),
+                                              "per-page": str(_BATCH), "select": select}).get("results")
+            if not isinstance(works, list):
+                raise ValueError("OpenAlex response has no results")
+        except Exception:
+            stats["failed_requests"] += 1
+            continue
+        if checked is not None:
+            checked.update(chunk)
+        for work in works:
+            if isinstance(work, dict) and (doi := normalize_doi(work.get("doi"))) in chunk:
+                yield doi, work
+
+
+def lookup_open_copies(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
+                       deadline_seconds: float = 90.0, checked: set | None = None) -> tuple[dict[str, dict], dict]:
+    """Return {doi: open location} from OpenAlex alone, and request counts."""
+    from .publications import open_access_location
+
+    wanted = list(dict.fromkeys(dois))[:_MAX_COPY_DOIS]
+    stats = {"requests": 0, "failed_requests": 0}
+    found: dict[str, dict] = {}
+    for doi, work in _openalex_works(wanted, get_json, "doi,best_oa_location",
+                                     time.monotonic() + deadline_seconds, stats, checked):
+        if location := open_access_location(work.get("best_oa_location")):
+            found[doi] = location
+    return found, stats
+
+
 def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
-           deadline_seconds: float = 90.0) -> tuple[dict[str, dict], dict]:
+           deadline_seconds: float = 90.0, checked: set | None = None) -> tuple[dict[str, dict], dict]:
     """Return {doi: {abstract, source, work_type, best_oa_location}} and counts."""
     from .publications import normalize_doi, open_access_location
 
@@ -111,34 +158,15 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
     deadline = time.monotonic() + deadline_seconds
     found: dict[str, dict] = {}
     stats = {"requests": 0, "failed_requests": 0}
-    for start in range(0, len(wanted), _BATCH):
-        if time.monotonic() >= deadline:
-            break
-        chunk = wanted[start:start + _BATCH]
-        stats["requests"] += 1
-        try:
-            payload = get_json(OPENALEX_WORKS, {
-                "filter": "doi:" + "|".join(chunk), "per-page": str(_BATCH),
-                "select": "doi,type,abstract_inverted_index,best_oa_location"})
-            works = payload.get("results")
-            if not isinstance(works, list):
-                raise ValueError("OpenAlex response has no results")
-        except Exception:
-            stats["failed_requests"] += 1
-            continue
-        for work in works:
-            if not isinstance(work, dict):
-                continue
-            doi = normalize_doi(work.get("doi"))
-            if doi not in chunk:
-                continue
-            facts = {"abstract": _openalex_abstract(work.get("abstract_inverted_index")),
-                     "source": "OpenAlex"}
-            if isinstance(work.get("type"), str) and work["type"].strip():
-                facts["work_type"] = work["type"].strip()
-            if location := open_access_location(work.get("best_oa_location")):
-                facts["best_oa_location"] = location
-            found[doi] = facts
+    for doi, work in _openalex_works(wanted, get_json, "doi,type,abstract_inverted_index,best_oa_location",
+                                     deadline, stats, checked):
+        facts = {"abstract": _openalex_abstract(work.get("abstract_inverted_index")),
+                 "source": "OpenAlex"}
+        if isinstance(work.get("type"), str) and work["type"].strip():
+            facts["work_type"] = work["type"].strip()
+        if location := open_access_location(work.get("best_oa_location")):
+            facts["best_oa_location"] = location
+        found[doi] = facts
     crossref = [doi for doi in wanted if not found.get(doi, {}).get("abstract")][:_MAX_CROSSREF]
     for doi in crossref:
         if time.monotonic() >= deadline:
@@ -156,29 +184,41 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
     return found, stats
 
 
-def fill_missing_abstracts(items: list[dict], get_json=None, *,
-                           deadline_seconds: float = 90.0) -> dict:
+def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds: float = 90.0,
+                           open_copies: bool = False, checked: set | None = None) -> dict:
     """Mutate item dicts in place; return counts for the collection report.
 
     A filled item keeps its feed record and gains the indexed abstract with its
     source in ``metadata.abstract_source``. Article type and an open copy are
-    added only when the feed did not already declare them.
+    added only when the feed did not already declare them. With ``open_copies``,
+    papers whose feed has a real abstract are also asked for an open copy, and
+    gain nothing else.
     """
     pending: dict[str, list[dict]] = {}
+    copies: dict[str, list[dict]] = {}
     for item in items:
         if doi := missing_abstract_doi(item):
             pending.setdefault(doi, []).append(item)
+        elif open_copies and isinstance(item.get("metadata"), dict) \
+                and not item["metadata"].get("best_oa_location") and (doi := doi_of(item)):
+            copies.setdefault(doi, []).append(item)
     summary = {"missing": sum(len(rows) for rows in pending.values()), "filled": 0,
                "open_copies": 0, "requests": 0, "failed_requests": 0}
-    if not pending:
+    if not pending and not copies:
         return summary
+    found: dict[str, dict] = {}
+    locations: dict[str, dict] = {}
     try:
-        found, stats = lookup(pending, get_json or http_get_json(),
-                              deadline_seconds=deadline_seconds)
+        get_json = get_json or http_get_json()
+        for run, wanted, target in ((lookup, pending, found), (lookup_open_copies, copies, locations)):
+            if wanted:
+                answers, stats = run(wanted, get_json, deadline_seconds=deadline_seconds, checked=checked)
+                target.update(answers)
+                for key, count in stats.items():
+                    summary[key] += count
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"[:300]
         return summary
-    summary.update(stats)
     for doi, rows in pending.items():
         facts = found.get(doi) or {}
         for item in rows:
@@ -193,5 +233,10 @@ def fill_missing_abstracts(items: list[dict], get_json=None, *,
                 metadata["work_type"] = facts["work_type"]
             if facts.get("best_oa_location") and not metadata.get("best_oa_location"):
                 metadata["best_oa_location"] = facts["best_oa_location"]
+                summary["open_copies"] += 1
+    for doi, rows in copies.items():
+        if location := locations.get(doi):
+            for item in rows:
+                item["metadata"]["best_oa_location"] = location
                 summary["open_copies"] += 1
     return summary

@@ -613,7 +613,54 @@ def ingest_all(
                 f"only {english_research_items} distinct English research items remain. "
                 "Brew stopped so a partial slate does not replace the current digest."
             )
+    _fill_from_doi_indexes(en_only, specs, section_settings or get_settings())
     return upsert_items(en_only)
+
+
+def _fill_from_doi_indexes(items: list[Item], specs: list[Any], settings: Settings) -> None:
+    """With the reader's online-lookup opt-in, fill what journal feeds leave out.
+
+    Feeds such as Science list a citation line where the abstract belongs, and no
+    feed says whether a free copy exists. Only DOIs are sent, to OpenAlex and
+    Crossref. A paper is asked about again after three days, so one indexed late
+    is still filled. Best-effort: a failure leaves the feed's records as fetched.
+    The website skips this because its shared collection has already done it.
+    """
+    if not getattr(settings, "publication_enrichment", False) or sys.platform == "emscripten":
+        return
+    feeds = {spec.name for spec in specs if getattr(spec, "kind", "") == "rss"}
+    papers = [item for item in items if item.source in feeds and item.section == "research"]
+    if not papers:
+        return
+    try:
+        from sqlalchemy import select
+
+        from .abstract_fill import doi_of, fill_missing_abstracts
+
+        today = datetime.now(timezone.utc).date()
+        recent: set[tuple[str, str]] = set()
+        with session_scope() as session:
+            stored = session.execute(select(ItemRow).where(
+                ItemRow.source.in_(feeds), ItemRow.metadata_json.like('%"doi_lookup_on"%')))
+            for row in stored.scalars():
+                try:
+                    age = (today - date.fromisoformat(str(item_metadata(row).get("doi_lookup_on")))).days
+                except ValueError:
+                    continue
+                if 0 <= age < 3:
+                    recent.add((row.source, row.external_id))
+        papers = [item for item in papers if (item.source, item.external_id) not in recent]
+        views = [{"title": item.title, "abstract": item.abstract, "url": item.url,
+                  "external_id": item.external_id, "metadata": dict(item.metadata or {})} for item in papers]
+        checked: set[str] = set()
+        summary = fill_missing_abstracts(views, open_copies=True, deadline_seconds=30.0, checked=checked)
+        for item, view in zip(papers, views, strict=True):
+            if doi_of(view) in checked:
+                view["metadata"]["doi_lookup_on"] = today.isoformat()
+            item.abstract, item.metadata = view["abstract"], view["metadata"]
+        logger.info("abstracts and open copies by DOI: %s", summary)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("abstract lookup by DOI skipped: %s", exc)
 
 
 def _research_source_family(spec: Any) -> str | None:
