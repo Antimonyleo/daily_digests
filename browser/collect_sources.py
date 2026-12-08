@@ -34,6 +34,14 @@ PAGE_KINDS = set(SNAPSHOT_PAGE_KINDS)
 # queries are profile-independent but routinely hit the 120-item cap, so the
 # native selection under a different window cannot be reproduced exactly.
 SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", *PAGE_KINDS}
+# Venue listings readers still fetch live, but whose comparison vectors can be
+# shared: the daily build fetches the same public listing and publishes one
+# vector per paper, never the papers themselves. Readers request
+# min_window_days (4); one more day and twice the reader's item cap keep a
+# reader on the next UTC day inside what was precomputed.
+VECTOR_ONLY_KINDS = {"openalex_venues"}
+VECTOR_ONLY_DAYS = 5
+VECTOR_ONLY_ITEMS = 240
 # Publication still requires these kinds; a preprint-server outage leaves its
 # record failed (readers fetch it directly) instead of blocking RSS/arXiv.
 REQUIRED_KINDS = {"rss", "arxiv"}
@@ -87,6 +95,40 @@ def public_specs(path):
             for section, rows in config.items() for row in rows
             if row.get("kind") in SNAPSHOT_KINDS and not row.get("profile_driven")
             and not row.get("local_only")]
+
+
+def vector_only_specs(path):
+    from dailydigest.models import SourceSpec
+
+    config = yaml.safe_load(Path(path).read_text())
+    return [SourceSpec.model_validate({**row, "section": section})
+            for section, rows in config.items() for row in rows
+            if row.get("kind") in VECTOR_ONLY_KINDS and not row.get("profile_driven")
+            and not row.get("local_only")]
+
+
+def collect_vector_texts(specs, adapter=None, now=None):
+    """Titles and abstracts of live venue listings, for shared vectors only.
+
+    Best-effort: a failed listing is recorded and its papers are compared in
+    the reader's browser, as they were before.
+    """
+    if adapter is None:
+        from dailydigest.ingest.openalex import OpenAlexVenuesSource as adapter
+    now = now or (lambda: datetime.now(timezone.utc))
+    sources = {}
+    for spec in specs:
+        try:
+            reader = adapter()
+            reader.MAX_ITEMS = VECTOR_ONLY_ITEMS
+            items = [{"title": item.title, "abstract": item.abstract,
+                      "published_at": item.published_at.isoformat() if item.published_at else None}
+                     for item in reader.fetch(spec, days=VECTOR_ONLY_DAYS)]
+            sources[spec.name] = {"status": "ok", "items": items}
+        except Exception as exc:
+            sources[spec.name] = {"status": "error", "items": [],
+                                  "error": f"{type(exc).__name__}: {exc}"[:500]}
+    return {"version": 1, "generated_at": now().isoformat(), "public_only": True, "sources": sources}
 
 
 def _preprint_record(adapter, spec, days):
@@ -451,11 +493,22 @@ def main():
     parser.add_argument("--previous", type=Path, help="Previous public snapshot for validated partial carryforward")
     parser.add_argument("--event", choices=("push", "schedule", "workflow_dispatch"),
                         default="workflow_dispatch", help="Push deployments may retain a recent validated snapshot")
+    parser.add_argument("--vector-texts", type=Path,
+                        help="Also write live venue listings here, for shared comparison vectors only")
     args = parser.parse_args()
     sources_path, output = Path(args.sources).resolve(), Path(args.output).resolve()
+    vector_texts = args.vector_texts.resolve() if args.vector_texts else None
     scratch = Path(tempfile.mkdtemp(prefix="dailydigest-public-sources-"))
     with isolated_settings(scratch):
         report = fill_abstracts(collect(public_specs(sources_path), args.days))
+        listings = collect_vector_texts(vector_only_specs(sources_path)) if vector_texts else None
+    if listings is not None:
+        vector_texts.parent.mkdir(parents=True, exist_ok=True)
+        vector_texts.write_text(json.dumps(listings, ensure_ascii=False) + "\n")
+        for name, record in listings["sources"].items():
+            if record["status"] != "ok":
+                print(f"::warning::No shared comparisons for {name} this build ({record['error']}); "
+                      "readers compare its papers in their own browser.", file=sys.stderr)
     try:
         previous = None
         if args.previous and args.previous.is_file():
@@ -488,7 +541,10 @@ def main():
     print(json.dumps({"output": str(output), **summary, "failures": failures,
                       "freshness_warning": freshness_warning,
                       "publication": report.get("publication"),
-                      "abstract_fill": report.get("abstract_fill")}))
+                      "abstract_fill": report.get("abstract_fill"),
+                      "vector_only": None if listings is None else {
+                          name: len(record["items"]) if record["status"] == "ok" else record["error"]
+                          for name, record in listings["sources"].items()}}))
     return 0
 
 

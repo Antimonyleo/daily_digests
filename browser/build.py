@@ -11,6 +11,7 @@ import math
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -230,6 +231,16 @@ def public_source_summary(snapshot: dict) -> dict:
             'carried_forward_sources': sum(bool(row.get('carried_forward')) for row in healthy)}
 
 
+def vector_listings(cache: Path) -> dict | None:
+    """Live venue listings collected for shared vectors; absent or unreadable means none."""
+    try:
+        listings = json.loads((cache / 'public-vector-texts.json').read_text())
+    except (OSError, ValueError):
+        return None
+    return listings if isinstance(listings, dict) and listings.get('public_only') is True \
+        and isinstance(listings.get('sources'), dict) else None
+
+
 def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path, cache):
     """Use exact browser CPU inference; reuse a compatible prior public cache.
 
@@ -239,8 +250,8 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
     spec = importlib.util.spec_from_file_location('public_embedding_builder', HERE / 'public_embeddings.py')
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    signature = helper.embedding_signature(model_root, HERE / 'compute.mjs',
-                                           PROTO / 'bge-tokenizer.mjs', PROTO / 'package-lock.json')
+    inputs = (model_root, HERE / 'compute.mjs', PROTO / 'bge-tokenizer.mjs', PROTO / 'package-lock.json')
+    signature = helper.embedding_signature(*inputs)
     worker = output / 'worker.mjs'
     worker.write_text(worker.read_text().replace('__PUBLIC_EMBEDDING_SIGNATURE__', signature))
     if snapshot is None:
@@ -269,7 +280,15 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
                     'warning': 'Public CPU precompute was interrupted; missing articles use local comparisons.'}
         return np.frombuffer(result.read_bytes(), dtype='<f4').reshape(-1, helper.DIMENSION)
 
-    report = helper.publish_vectors(output / 'assets', snapshot, signature, infer, previous=previous)
+    report = helper.publish_vectors(
+        output / 'assets', snapshot, signature, infer, previous=previous, listings=vector_listings(cache),
+        legacy_signature=helper.embedding_signature(*inputs, whole_lock=True))
+    if not report['complete']:
+        # Readers still get correct results, only slower; say so where a maintainer looks.
+        print(f"::warning::Shared comparisons cover {report['published']} of {report['documents']} "
+              f"public articles ({report['warning'] or 'no reason recorded'}). Readers compare the rest "
+              "in their own browser, so first brews are slower until a later build completes them.",
+              file=sys.stderr)
     # Content-addressed binary first, manifest last; incomplete pairs fail closed.
     manifest = json.loads((output / 'assets/public-embeddings.json').read_text())
     previous.parent.mkdir(parents=True, exist_ok=True)

@@ -47,6 +47,7 @@ def test_signature_binds_cpu_assets_and_actual_tokenization_not_native_model_nam
         file = tmp_path / name
         file.write_text('original')
         files.append(file)
+    files[2].write_text(json.dumps(lock()))
     signature = module.embedding_signature(model, *files)
     (model / 'onnx/model.onnx').write_bytes(b'changed graph')
     assert module.embedding_signature(model, *files) != signature
@@ -54,6 +55,106 @@ def test_signature_binds_cpu_assets_and_actual_tokenization_not_native_model_nam
     assert module.embedding_signature(model, *files) == signature
     files[1].write_text('changed tokenizer preparation')
     assert module.embedding_signature(model, *files) != signature
+
+
+def lock(**versions):
+    packages = {'node_modules/@huggingface/transformers': '3.8.1', 'node_modules/onnxruntime-web': '1.22.0',
+                'node_modules/onnxruntime-web/node_modules/onnxruntime-common': '1.22.0',
+                'node_modules/ws': '8.18.0'} | versions
+    return {'packages': {path: {'version': version, 'integrity': 'sha512-' + version}
+                         for path, version in packages.items()}}
+
+
+def signature_inputs(tmp_path):
+    model = tmp_path / 'model'
+    (model / 'onnx').mkdir(parents=True)
+    for name in module.MODEL_FILES:
+        (model / name).write_bytes(name.encode())
+    files = [tmp_path / name for name in ('compute.mjs', 'bert.mjs', 'package-lock.json')]
+    for file in files[:2]:
+        file.write_text('original')
+    files[2].write_text(json.dumps(lock()))
+    return model, files
+
+
+def test_unrelated_dependency_update_keeps_the_shared_vectors(tmp_path):
+    # 2026-12-01: removing an unused package rewrote the lockfile, every shared
+    # vector was discarded, and first brews took about five minutes for days.
+    model, files = signature_inputs(tmp_path)
+    signature = module.embedding_signature(model, *files)
+    files[2].write_text(json.dumps(lock(**{'node_modules/ws': '8.19.0'})))
+    assert module.embedding_signature(model, *files) == signature
+    # The packages that run the model still invalidate them, nested copies included.
+    files[2].write_text(json.dumps(lock(**{'node_modules/onnxruntime-web': '1.23.0'})))
+    assert module.embedding_signature(model, *files) != signature
+    files[2].write_text(json.dumps(lock(**{'node_modules/onnxruntime-web/node_modules/onnxruntime-common': '1.23.0'})))
+    assert module.embedding_signature(model, *files) != signature
+
+
+def test_vectors_published_under_the_whole_lockfile_signature_are_reused_once(tmp_path):
+    model, files = signature_inputs(tmp_path)
+    old = module.embedding_signature(model, *files, whole_lock=True)
+    new = module.embedding_signature(model, *files)
+    assert old != new
+    first = tmp_path / 'first'
+    module.publish_vectors(first, public_snapshot(), old, vectors)
+
+    def must_not_encode(texts):
+        raise AssertionError('The signature change alone must not recompute vectors')
+
+    report = module.publish_vectors(tmp_path / 'second', public_snapshot(), new, must_not_encode,
+                                    previous=first / 'public-embeddings.json', legacy_signature=old)
+    assert report['reused'] == 2 and report['complete'] and report['signature'] == new
+    assert len(module.read_vectors(tmp_path / 'second/public-embeddings.json', new)) == 2
+    # A different old lockfile is a different runtime; those vectors are not trusted.
+    files[2].write_text(json.dumps(lock(**{'node_modules/onnxruntime-web': '1.23.0'})))
+    changed = module.embedding_signature(model, *files)
+    report = module.publish_vectors(tmp_path / 'third', public_snapshot(), changed, vectors,
+        previous=first / 'public-embeddings.json',
+        legacy_signature=module.embedding_signature(model, *files, whole_lock=True))
+    assert report['reused'] == 0 and report['computed'] == 2
+
+
+def listings():
+    return {'public_only': True, 'sources': {
+        'ACS flagships (via OpenAlex)': {'status': 'ok', 'items': [
+            {'title': 'Live venue paper', 'abstract': 'Fetched by each reader', 'published_at': '2026-12-07T12:00:00+00:00'},
+            {'title': 'First', 'abstract': 'Abstract'}]},
+        'ChemRxiv (via OpenAlex)': {'status': 'error', 'items': [], 'error': 'TimeoutError'}}}
+
+
+def test_live_venue_listings_get_shared_vectors_without_joining_the_snapshot(tmp_path):
+    snapshot = public_snapshot()
+    texts = module.public_texts(snapshot, listings=listings())
+    assert sorted(texts) == ['First. Abstract', 'Live venue paper. Fetched by each reader', 'Second']
+    report = module.publish_vectors(tmp_path, snapshot, 'cpu-fixture', vectors, listings=listings())
+    assert report['documents'] == 3 and report['complete']
+    assert module.text_hash('Live venue paper. Fetched by each reader') in json.loads(
+        (tmp_path / 'public-embeddings.json').read_text())['hashes']
+    assert snapshot == public_snapshot()
+    with pytest.raises(ValueError, match='public'):
+        module.public_texts(snapshot, listings={'public_only': False, 'sources': {}})
+
+
+def test_interrupted_rebuild_computes_the_newest_articles_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'RECENCY_GROUP', 2)
+    snapshot = {'public_only': True, 'sources': {'public': {'status': 'ok', 'items': [
+        {'title': 'Old', 'published_at': '2026-11-20'},
+        {'title': 'Older but short', 'published_at': '2026-11-21'},
+        {'title': 'Yesterday, with a long abstract ' * 4, 'published_at': '2026-12-06'},
+        {'title': 'Today', 'published_at': '2026-12-07'}]}}}
+    asked = []
+
+    def interrupted(texts):
+        asked.extend(texts)
+        return {'partial': True, 'vectors': vectors(texts[:2]), 'warning': 'out of time'}
+
+    report = module.publish_vectors(tmp_path, snapshot, 'cpu-fixture', interrupted)
+    assert asked == ['Today', ('Yesterday, with a long abstract ' * 4).strip(), 'Old', 'Older but short']
+    published = set(json.loads((tmp_path / 'public-embeddings.json').read_text())['hashes'])
+    assert published == {module.text_hash('Today'),
+                         module.text_hash(('Yesterday, with a long abstract ' * 4).strip())}
+    assert report['missing'] == 2 and report['warning'] == 'out of time'
 
 
 def test_warm_refresh_reuses_compatible_public_vectors_and_keeps_bound(tmp_path):
@@ -142,6 +243,10 @@ def test_build_reuses_vectors_without_launching_a_browser_and_stamps_worker(tmp_
     signature = module.embedding_signature(builder.PROTO / 'assets/models/bge-small',
         builder.HERE / 'compute.mjs', builder.PROTO / 'bge-tokenizer.mjs', builder.PROTO / 'package-lock.json')
     cache = tmp_path / 'cache'
+    assert builder.vector_listings(cache) is None
+    (cache / 'public-vector-texts.json').parent.mkdir(parents=True)
+    (cache / 'public-vector-texts.json').write_text('not json')
+    assert builder.vector_listings(cache) is None
     module.publish_vectors(cache / 'public-embeddings', public_snapshot(), signature, vectors)
     site = tmp_path / 'site'
     site.mkdir()

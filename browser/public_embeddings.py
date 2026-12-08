@@ -17,6 +17,10 @@ MODEL_FILES = ('config.json', 'tokenizer.json', 'tokenizer_config.json',
 MAX_DOCUMENTS = 10000
 MAX_BYTES = 16_000_000
 DIMENSION = 384
+INFERENCE_PACKAGES = ('@huggingface/transformers', 'onnxruntime-web', 'onnxruntime-common')
+# An interrupted rebuild computes the newest articles first, in groups this
+# large: readers rank the last few days, not the three-week archive.
+RECENCY_GROUP = 1500
 
 
 def run_precompute(command, *, cwd, timeout=1200):
@@ -54,13 +58,32 @@ def run_precompute(command, *, cwd, timeout=1200):
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def embedding_signature(model_root, compute, bert, lock):
-    """Bind the precise CPU export, tokenizer, pooling and runtime version."""
+def _inference_packages(lock):
+    """The locked versions of the packages that run the model, and nothing else.
+
+    Hashing the whole lockfile discarded every shared vector whenever an
+    unrelated dependency changed, and first brews were slow for days.
+    """
+    packages = json.loads(Path(lock).read_text()).get('packages', {})
+    names = tuple('node_modules/' + name for name in INFERENCE_PACKAGES)
+    return json.dumps({path: [entry.get('version'), entry.get('integrity')]
+                       for path, entry in packages.items() if path.endswith(names)},
+                      sort_keys=True).encode()
+
+
+def embedding_signature(model_root, compute, bert, lock, *, whole_lock=False):
+    """Bind the precise CPU export, tokenizer, pooling and runtime version.
+
+    ``whole_lock`` is the signature used before 2026-12-08, kept only so the
+    vectors published under it are reused once instead of recomputed.
+    """
     digest = hashlib.sha256(b'public-browser-cpu-float32-v1\0')
     for name in MODEL_FILES:
         digest.update(name.encode() + b'\0' + hashlib.sha256((Path(model_root) / name).read_bytes()).digest())
-    for name, path in [('compute', compute), ('bert', bert), ('lock', lock)]:
-        digest.update(name.encode() + b'\0' + hashlib.sha256(Path(path).read_bytes()).digest())
+    runtime = Path(lock).read_bytes() if whole_lock else _inference_packages(lock)
+    for name, content in [('compute', Path(compute).read_bytes()), ('bert', Path(bert).read_bytes()),
+                          ('lock' if whole_lock else 'runtime', runtime)]:
+        digest.update(name.encode() + b'\0' + hashlib.sha256(content).digest())
     return 'browser-onnx:' + digest.hexdigest()
 
 
@@ -68,16 +91,30 @@ def text_hash(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def public_texts(snapshot, *, max_documents=MAX_DOCUMENTS):
+def public_texts(snapshot, *, listings=None, max_documents=MAX_DOCUMENTS):
     """Only select exact public item title+abstract text; never profile fields.
 
     The validated source snapshot already enforces its bounded date window.
-    Newest records win if an exceptionally large snapshot exceeds our cap.
+    ``listings`` are public venue listings readers fetch live themselves; only
+    their vectors are published. Newest records come first, and win if an
+    exceptionally large snapshot exceeds our cap.
     """
-    if snapshot.get('public_only') is not True or not isinstance(snapshot.get('sources'), dict):
-        raise ValueError('Only a public source snapshot can be embedded')
     candidates = []
-    for source in snapshot['sources'].values():
+    for collection in (snapshot, listings):
+        if collection is None:
+            continue
+        if collection.get('public_only') is not True or not isinstance(collection.get('sources'), dict):
+            raise ValueError('Only a public source snapshot can be embedded')
+        candidates += _source_texts(collection['sources'].values())
+    seen = {}
+    for _published, text in sorted(candidates, reverse=True):
+        seen.setdefault(text_hash(text), text)
+    return list(seen.values())[:max(0, min(max_documents, MAX_DOCUMENTS, MAX_BYTES // (DIMENSION * 4)))]
+
+
+def _source_texts(sources):
+    candidates = []
+    for source in sources:
         if source.get('status') != 'ok':
             continue
         for item in source.get('items', []):
@@ -85,10 +122,7 @@ def public_texts(snapshot, *, max_documents=MAX_DOCUMENTS):
             text = f'{title}. {abstract}' if abstract else title
             if text:
                 candidates.append((str(item.get('published_at') or ''), text))
-    seen = {}
-    for _published, text in sorted(candidates, reverse=True):
-        seen.setdefault(text_hash(text), text)
-    return list(seen.values())[:max(0, min(max_documents, MAX_DOCUMENTS, MAX_BYTES // (DIMENSION * 4)))]
+    return candidates
 
 
 def _checked_matrix(vectors, count):
@@ -124,17 +158,22 @@ def read_vectors(path, signature):
         return {}
 
 
-def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS):
+def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS,
+                    listings=None, legacy_signature=None):
     """Compute only missing documents; a failed optional encoder leaves honest gaps."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    texts = public_texts(snapshot, max_documents=max_documents)
+    texts = public_texts(snapshot, listings=listings, max_documents=max_documents)
     available = read_vectors(previous, signature) if previous else {}
+    if previous and not available and legacy_signature:
+        available = read_vectors(previous, legacy_signature)
     selected = {text_hash(text): text for text in texts}
     available = {key: value for key, value in available.items() if key in selected}
     reused = len(available)
-    missing = sorted(((key, text) for key, text in selected.items() if key not in available),
-                     key=lambda pair: len(pair[1]))
+    # Newest group first; shortest first inside a group keeps batches cheap.
+    missing = [pair for _, pair in sorted(
+        ((index // RECENCY_GROUP, len(text)), (key, text))
+        for index, (key, text) in enumerate(selected.items()) if key not in available)]
     warning = ''
     if missing:
         try:

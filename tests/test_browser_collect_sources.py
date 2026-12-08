@@ -634,3 +634,64 @@ def test_every_page_kind_is_snapshot_wrapped_and_audited():
         adapter = dispatch_source(SourceSpec(name=kind, kind=kind, section='events'))
         assert hasattr(type(adapter).fetch, '_public_snapshot_original'), kind
         assert f"case '{kind}':" in audit, kind
+
+
+def test_live_venue_listings_are_collected_for_shared_vectors_only(tmp_path):
+    config = Path(__file__).parents[1] / 'config/sources.yaml'
+    specs = collector.vector_only_specs(config)
+    names = {spec.name for spec in specs}
+    assert {'ACS flagships (via OpenAlex)', 'ChemRxiv (via OpenAlex)'} <= names
+    # They stay out of the snapshot readers download, and profile-driven
+    # searches (which depend on the reader) are never precomputed.
+    assert not names & {spec.name for spec in collector.public_specs(config)}
+    assert {spec.kind for spec in specs} == {'openalex_venues'}
+    assert not any(spec.profile_driven for spec in specs)
+
+    from dailydigest.models import Item
+
+    class Listing:
+        MAX_ITEMS = 120
+
+        def fetch(self, spec, days):
+            assert (days, self.MAX_ITEMS) == (collector.VECTOR_ONLY_DAYS, collector.VECTOR_ONLY_ITEMS)
+            if spec.name.startswith('ChemRxiv'):
+                raise TimeoutError('OpenAlex did not answer')
+            return [Item(source='ACS Nano', section='research', external_id='10.1021/x', url='https://doi.org/10.1021/x',
+                         title='Paper', abstract='Abstract', authors='Private-looking Author',
+                         published_at=datetime(2026, 12, 7, 12, tzinfo=timezone.utc))]
+
+    two = [spec for spec in specs if spec.name in {'ACS flagships (via OpenAlex)', 'ChemRxiv (via OpenAlex)'}]
+    listings = collector.collect_vector_texts(two, adapter=Listing, now=lambda: NOW)
+    assert listings['public_only'] is True
+    assert listings['sources']['ACS flagships (via OpenAlex)'] == {'status': 'ok', 'items': [
+        {'title': 'Paper', 'abstract': 'Abstract', 'published_at': '2026-12-07T12:00:00+00:00'}]}
+    failed = listings['sources']['ChemRxiv (via OpenAlex)']
+    assert failed['status'] == 'error' and failed['items'] == [] and 'TimeoutError' in failed['error']
+
+
+def test_cli_writes_venue_listings_beside_the_snapshot_and_reports_failures(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    current = report()
+    now = datetime.now(timezone.utc).isoformat()
+    current['generated_at'] = now
+    for row in current['sources'].values():
+        row['fetched_at'] = now
+    listings = {'version': 1, 'public_only': True, 'sources': {
+        'Venue': {'status': 'ok', 'items': [{'title': 'Paper', 'abstract': '', 'published_at': None}]},
+        'Down': {'status': 'error', 'items': [], 'error': 'TimeoutError: slow'}}}
+    monkeypatch.setattr(collector, 'collect', lambda *args: current)
+    monkeypatch.setattr(collector, 'public_specs', lambda *args: [])
+    monkeypatch.setattr(collector, 'vector_only_specs', lambda *args: [])
+    monkeypatch.setattr(collector, 'collect_vector_texts', lambda *args: listings)
+    monkeypatch.setattr(collector, 'isolated_settings', lambda *args: nullcontext())
+    monkeypatch.setattr(collector.tempfile, 'mkdtemp', lambda **kwargs: str(tmp_path))
+    output, texts = tmp_path / 'public.json', tmp_path / 'cache/vector-texts.json'
+    monkeypatch.setattr(sys, 'argv', ['collect_sources', '--output', str(output), '--vector-texts', str(texts)])
+    assert collector.main() == 0
+    captured = capsys.readouterr()
+    assert json.loads(texts.read_text()) == listings
+    # The published snapshot carries none of it.
+    assert 'Venue' not in output.read_text()
+    assert json.loads(captured.out)['vector_only'] == {'Venue': 1, 'Down': 'TimeoutError: slow'}
+    assert '::warning::No shared comparisons for Down' in captured.err
