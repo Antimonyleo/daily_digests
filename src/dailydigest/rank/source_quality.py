@@ -603,6 +603,10 @@ def source_diversity_key(row: Any) -> str:
         if normalized == "angew chem int ed":
             return "angewandte chemie international edition"
         return _VENUE_ALIASES.get(normalized, normalized)
+    if source != _row_source(row) and is_unlisted_journal(row):
+        # A named journal counts as itself when a topic search delivered it.
+        # Under the search's name, every unlisted journal shared its two slots.
+        return normalized
     return _row_source(row).strip().lower()
 
 
@@ -889,6 +893,24 @@ def source_bucket(row: Any) -> str:
     if quality.prestige_score < LOW_RESEARCH_PRESTIGE:
         return "low_impact_journal"
     return "other_research"
+
+
+def is_unlisted_journal(row: Any) -> bool:
+    """Return True for a named venue that the curated lists do not cover.
+
+    Repository uploads and aggregator records without a venue are also
+    "unknown", but they carry no evidence of being a journal at all.
+    """
+    if source_bucket(row) != "unknown_journal":
+        return False
+    source = _row_source(row)
+    source_lc = source.lower()
+    venue = source
+    if "openalex" in source_lc or "pubmed" in source_lc:
+        venue = display_source(row)
+        if not venue or venue == source:
+            return False
+    return not _is_repository_upload(row, _row_metadata(row), venue.lower())
 
 
 def is_low_impact_research(row: Any) -> bool:

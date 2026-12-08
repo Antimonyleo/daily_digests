@@ -26,6 +26,7 @@ from .source_quality import (
     is_low_impact_research,
     is_preprint_source,
     is_published_journal_source,
+    is_unlisted_journal,
     publication_date_is_known,
     quality_adjusted_score,
     should_skip_item,
@@ -1066,6 +1067,12 @@ def _pick_research_balanced(
     def _low_impact(row):
         return fact(row, "is_low_impact", is_low_impact_research)
 
+    def _unlisted_journal(row):
+        if selection_facts is not None:
+            # Captures made before this fact existed replay their own policy.
+            return bool(selection_facts[_row_feature_key(row)].get("is_unlisted_journal", False))
+        return is_unlisted_journal(row)
+
     def _source_key(row):
         if selection_facts is not None:
             # Older captures used raw feed names. Preserve their recorded
@@ -1141,6 +1148,7 @@ def _pick_research_balanced(
         *,
         enforce_source_cap: bool = True,
         allow_preprint_overflow: bool = False,
+        lift_unknown_budget: bool = False,
     ) -> bool:
         row_id = getattr(row, "id", None)
         key = int(row_id) if isinstance(row_id, int) else id(row)
@@ -1164,7 +1172,8 @@ def _pick_research_balanced(
             if (_bucket(row) == "unknown_journal" and not _low_impact(row)
                     and experimental_unknown_journal_cap is not None):
                 budget = min(cap, experimental_unknown_journal_cap)
-            if bucket_counts.get(_bucket(row), 0) >= budget:
+            if bucket_counts.get(_bucket(row), 0) >= budget and not (
+                    lift_unknown_budget and budget > 0):
                 return False
         source = _source_key(row)
         if (
@@ -1274,6 +1283,18 @@ def _pick_research_balanced(
             if len(selected) >= cap:
                 break
             add(row, score, allow_preprint_overflow=True)
+
+    # A section still short after every listed source has had its turn takes
+    # named journals that the curated lists do not cover. Outside the listed
+    # fields most real journals are "unknown", so one slot left a reader with
+    # one pick. The topic floor still applies; uploads, records without a venue
+    # and measured-low venues keep their budgets, and a zero budget stays zero.
+    if len(selected) < cap and experimental_unknown_journal_cap is None:
+        for row, score in scored:
+            if len(selected) >= cap:
+                break
+            if _unlisted_journal(row) and not _low_impact(row):
+                add(row, score, lift_unknown_budget=True)
 
     # Last resort: fill only up to a small hard minimum while relaxing source
     # diversity. Quality gates remain absolute; a short section is preferable to

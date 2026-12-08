@@ -41,6 +41,7 @@ def capture_selection_facts(rows) -> dict[int, dict]:
         "is_published": quality.is_published_journal_source(row),
         "is_high_quality": quality.is_high_quality_journal_source(row),
         "is_low_impact": quality.is_low_impact_research(row),
+        "is_unlisted_journal": quality.is_unlisted_journal(row),
         "source_diversity_key": quality.source_diversity_key(row),
     } for row in rows}
 

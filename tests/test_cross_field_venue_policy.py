@@ -44,8 +44,9 @@ def test_nlm_angewandte_identity_keeps_its_curated_prior_without_spending_unknow
     article = row(1, "PubMed (topics)")
     article.metadata_json = json.dumps({"venue": venue})
     canonical = row(2, "Angewandte Chemie International Edition")
-    unknown = row(3, "Unlisted nucleic acid journal")
-    second_unknown = row(4, "Another unlisted journal")
+    # Records without a venue keep the one-slot unknown budget in a short section.
+    unknown = row(3, "OpenAlex (topics)")
+    second_unknown = row(4, "PubMed (topics)")
     assert quality.recognized_research_venue(venue) == venue
     assert quality.infer_source_quality(venue, "research") == quality.infer_source_quality(
         canonical.source, "research")
@@ -89,17 +90,105 @@ def test_missing_venue_evidence_does_not_assert_low_impact(source, venue, expect
     assert quality.venue_relevance_credit(article) == 0
 
 
+def upload(iid):
+    article = row(iid, f"Venue {iid}")
+    article.metadata_json = json.dumps({"doi": f"10.5281/zenodo.{iid}"})
+    return article
+
+
+UNSCREENED = {
+    "measured low": lambda i: row(i, f"Venue {i}", venue_low_impact=True),
+    "repository upload": upload,
+}
+
+
 @pytest.mark.parametrize("cap", range(1, 13))
 @pytest.mark.parametrize("fraction", [0., .1])
-@pytest.mark.parametrize("observed_low", [False, True])
-def test_small_digest_uncertain_or_low_allowance_is_bounded_and_zero_is_absolute(cap, fraction, observed_low):
-    pool = [(row(i, f"Venue {i}", venue_low_impact=observed_low), .95)
-            for i in range(1, cap + 3)]
+@pytest.mark.parametrize("kind", UNSCREENED)
+def test_small_digest_unscreened_or_low_allowance_is_bounded_and_zero_is_absolute(cap, fraction, kind):
+    pool = [(UNSCREENED[kind](i), .95) for i in range(1, cap + 3)]
     features = {article.id: {"topic_score": .9} for article, _ in pool}
     picked = pick_top_per_section(pool, {"research": cap}, settings=settings(fraction),
                                   score_features=features)
     expected = min(cap, max(1, int(cap * fraction))) if fraction > 0 else 0
     assert len(picked) == expected
+
+
+@pytest.mark.parametrize("cap", range(1, 13))
+def test_short_section_fills_with_unlisted_journals_and_zero_stays_absolute(cap):
+    # An astronomy reader's journals are absent from the curated lists. With
+    # one slot for all of them, a seven-paper digest showed one paper.
+    pool = [(row(i, f"Venue {i}"), .95) for i in range(1, cap + 3)]
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    filled = pick_top_per_section(pool, {"research": cap}, settings=settings(),
+                                  score_features=features)
+    assert len(filled) == cap
+    assert not pick_top_per_section(pool, {"research": cap}, settings=settings(0),
+                                    score_features=features)
+
+
+def test_short_section_fill_keeps_the_topic_floor_and_skips_uploads_and_missing_venues():
+    indexed = row(2, "OpenAlex (topics)")
+    indexed.metadata_json = json.dumps({"venue": "Unlisted Astronomy Journal"})
+    pool = [(row(1, "Unlisted Journal A"), .99), (indexed, .98),
+            (row(3, "Unlisted Journal Below Floor"), .97), (upload(4), .96),
+            (row(5, "PubMed (topics)"), .95), (row(6, "Measured weak", venue_low_impact=True), .94),
+            (row(7, "Second weak", venue_low_impact=True), .93)]
+    features = {article.id: {"topic_score": .8} for article, _ in pool}
+    features[3]["topic_score"] = .71
+    picked = pick_top_per_section(pool, {"research": 7}, settings=settings(),
+                                  score_features=features)
+    assert sorted(article.id for article, _ in picked) == [1, 2, 6]
+
+
+def test_topic_search_counts_each_unlisted_journal_under_its_own_name():
+    # Every paper from a personalized search shares the search's name. Counted
+    # under it, three journals had the two slots one source may take.
+    def found(iid, venue=None):
+        article = row(iid, "OpenAlex (your topics)")
+        article.metadata_json = json.dumps({"venue": venue} if venue else {})
+        return article
+
+    pool = [(found(1, "Astronomy and Astrophysics"), .95), (found(2, "Astronomy and Astrophysics"), .94),
+            (found(3, "Astronomy and Astrophysics"), .93), (found(4, "The Open Journal of Astrophysics"), .92),
+            (found(5, "Monthly Notices of the Royal Astronomical Society"), .91),
+            (found(6, "Zenodo"), .90), (found(7), .89)]
+    assert quality.source_diversity_key(pool[0][0]) == "astronomy and astrophysics"
+    assert quality.source_diversity_key(pool[5][0]) == "openalex (your topics)"
+    assert quality.source_diversity_key(pool[6][0]) == "openalex (your topics)"
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    picked = pick_top_per_section(pool, {"research": 7}, settings=settings(),
+                                  score_features=features)
+    # Two per journal, as for any listed journal; the upload and the record
+    # without a venue stay outside the fill.
+    assert sorted(article.id for article, _ in picked) == [1, 2, 4, 5]
+
+
+def test_unlisted_journals_do_not_displace_listed_sources():
+    listed = [(row(i, source), .80) for i, source in enumerate(
+        ["Nature", "Science", "Cell", "Physical Review Letters"], 1)]
+    unlisted = [(row(i, f"Unlisted Journal {i}"), .99) for i in range(5, 9)]
+    pool = sorted(unlisted + listed, key=lambda pair: -pair[1])
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    picked = pick_top_per_section(pool, {"research": 5}, settings=settings(),
+                                  score_features=features)
+    assert sorted(article.id for article, _ in picked) == [1, 2, 3, 4, 5]
+
+
+def test_snapshots_recorded_before_the_fill_rule_replay_their_own_selection():
+    from dailydigest.rank.snapshot import capture_selection_facts
+
+    pool = [(row(i, f"Venue {i}"), .95) for i in range(1, 5)]
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    facts = capture_selection_facts([article for article, _ in pool])
+    assert all(fact["is_unlisted_journal"] for fact in facts.values())
+    current = pick_top_per_section(pool, {"research": 4}, settings=settings(),
+                                   score_features=features, selection_facts=facts)
+    for fact in facts.values():
+        del fact["is_unlisted_journal"]
+    recorded = pick_top_per_section(pool, {"research": 4}, settings=settings(),
+                                    score_features=features, selection_facts=facts)
+    assert (len(current), len(recorded)) == (4, 1)
 
 
 @pytest.mark.parametrize("base", [.55, .65, .75, .85])
@@ -133,10 +222,20 @@ def test_unknown_and_observed_weak_require_raw_topic_fit_even_during_minimum_fil
     assert selected == []
 
 
-def test_unknown_and_observed_weak_have_separate_bounded_budgets():
+def test_observed_weak_keeps_its_own_budget_while_unlisted_journals_fill():
     unknown = [(row(i, f"Unlisted proceedings {i}"), .95) for i in range(1, 5)]
     weak = [(row(i, f"Measured weak {i}", venue_low_impact=True), .94) for i in range(5, 9)]
     pool = unknown + weak
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    selected = pick_top_per_section(pool, {"research": 6}, score_features=features,
+                                   settings=settings())
+    assert sorted(quality.source_bucket(article) for article, _ in selected) == [
+        "low_impact_journal", *["unknown_journal"] * 4]
+
+
+def test_uploads_and_observed_weak_have_separate_bounded_budgets():
+    pool = [(upload(i), .95) for i in range(1, 5)] + [
+        (row(i, f"Measured weak {i}", venue_low_impact=True), .94) for i in range(5, 9)]
     features = {article.id: {"topic_score": .9} for article, _ in pool}
     selected = pick_top_per_section(pool, {"research": 6}, score_features=features,
                                    settings=settings())

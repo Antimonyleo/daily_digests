@@ -2,6 +2,15 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.7.2",
+      "date": "2026-12-07",
+      "title": "Fuller digests for fields outside the listed journals",
+      "notes": [
+        "When a digest would otherwise be short, it now takes more than one paper from journals that are not on DailyDigest's journal lists, such as Astronomy and Astrophysics. They still need the same strong topic match, and each journal is limited like any other.",
+        "Nothing changes when listed sources already fill the digest. Zenodo and Figshare uploads and papers with no journal named are still limited to one."
+      ]
+    },
+    {
       "version": "2026.12.7.1",
       "date": "2026-12-07",
       "title": "Shorter cards on wide screens, and a faster first brew on the website",

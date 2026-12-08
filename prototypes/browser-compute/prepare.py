@@ -97,7 +97,7 @@ from types import SimpleNamespace as ItemRow
 import numpy as np
 from .source_quality import (RANKER_VERSION, quality_adjusted_score, should_skip_item, source_bucket,
     publication_date_is_known, source_diversity_key, is_arxiv_cs_source, is_high_quality_journal_source,
-    is_low_impact_research, is_preprint_source, is_published_journal_source)
+    is_low_impact_research, is_preprint_source, is_published_journal_source, is_unlisted_journal)
 DOWNWEIGHT_PENALTY = 0.20
 ScoreFeatureMap = dict
 def item_text(row):

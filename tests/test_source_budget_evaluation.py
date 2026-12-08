@@ -11,11 +11,14 @@ from dailydigest.rank.source_budget_evaluation import evaluate_source_budget_tri
 
 
 def row(index, **updates):
+    # Repository uploads: the unknown records that serving still limits to one
+    # slot. Named unlisted journals fill a short section without the trial.
     return SimpleNamespace(**dict({
         'id': index, 'section': 'research', 'source': f'Unlisted Venue {index}',
         'title': f'Mechanisms of marine ecosystem diversity study {index}',
         'abstract': 'Primary experimental research with methods and quantitative results.',
-        'metadata_json': '{}', 'url': f'https://example.org/{index}', 'external_id': str(index),
+        'metadata_json': json.dumps({'doi': f'10.5281/zenodo.{index}'}),
+        'url': f'https://example.org/{index}', 'external_id': str(index),
     }, **updates))
 
 
@@ -49,7 +52,8 @@ def test_invalid_experimental_cap_rejected(invalid):
 
 
 def test_trial_preserves_measured_low_quality_budget_and_both_relevance_floors():
-    rows = [row(1), row(2), row(3, venue_low_impact=True), row(4, venue_low_impact=True), row(5)]
+    weak = {'venue_low_impact': True, 'metadata_json': '{}'}
+    rows = [row(1), row(2), row(3, **weak), row(4, **weak), row(5)]
     features = {r.id: {'topic_score': .8} for r in rows}
     features[2]['topic_score'] = .71
     features[3]['topic_score'] = .71
