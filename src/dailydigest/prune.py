@@ -8,12 +8,6 @@ from .store import prune as _prune
 from .store import prune_old_digests as _prune_digests
 
 
-def prune_old() -> int:
-    """Delete items older than retention_days (protecting voted items). Returns count deleted."""
-    settings = load_settings()
-    return _prune(settings.retention_days)
-
-
 def prune_old_digests() -> int:
     """Delete digest metadata older than retention_days. Returns count deleted."""
     settings = load_settings()

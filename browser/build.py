@@ -281,8 +281,7 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
         return np.frombuffer(result.read_bytes(), dtype='<f4').reshape(-1, helper.DIMENSION)
 
     report = helper.publish_vectors(
-        output / 'assets', snapshot, signature, infer, previous=previous, listings=vector_listings(cache),
-        legacy_signature=helper.embedding_signature(*inputs, whole_lock=True))
+        output / 'assets', snapshot, signature, infer, previous=previous, listings=vector_listings(cache))
     if not report['complete']:
         # Readers still get correct results, only slower; say so where a maintainer looks.
         print(f"::warning::Shared comparisons cover {report['published']} of {report['documents']} "

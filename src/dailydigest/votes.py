@@ -22,7 +22,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from .store import (
     DigestItemRow, DigestRow, EmailDigestItemRow, FeedbackEventRow, ItemRow, VoteRow, init_db, session_scope,
@@ -1361,26 +1361,6 @@ def signed_vote_count() -> int:
     except Exception as e:  # noqa: BLE001
         logger.warning("vote: failed to count votes: %s", e)
         return 0
-
-
-def latest_vote_timestamp() -> float | None:
-    """Epoch seconds of the most recent vote of any kind, or None if no votes.
-
-    Used to detect unapplied feedback: if a vote is newer than the trained LR
-    file's mtime, the model is stale regardless of its age. Votes are append-only
-    (a changed vote inserts a newer row), so this catches new AND changed votes.
-    """
-    init_db()
-    try:
-        with session_scope() as s:
-            newest = s.execute(select(func.max(VoteRow.created_at))).scalar()
-        if newest is None:
-            return None
-        ts = newest if newest.tzinfo else newest.replace(tzinfo=timezone.utc)
-        return ts.timestamp()
-    except Exception as e:  # noqa: BLE001
-        logger.warning("vote: failed to read latest vote timestamp: %s", e)
-        return None
 
 
 def lr_training_status() -> dict[str, object]:

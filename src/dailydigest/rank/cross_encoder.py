@@ -128,10 +128,6 @@ class LocalCrossEncoder:
         self.provenance = {**details, "fingerprint": hashlib.sha256(
             json.dumps(details, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
 
-    def input_diagnostics(self, pairs: list[tuple[str, str]]) -> list[dict]:
-        """Explicit offline inspection; never changes scores or model provenance."""
-        return pair_input_diagnostics(self._tokenizer, pairs, max_length=self.provenance["max_length"])
-
     def score_records(self, records: list[dict], *, check_cancel=None) -> list[dict]:
         """Score title/abstract windows without losing queries or late conclusions.
 

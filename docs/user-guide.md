@@ -641,8 +641,7 @@ venue or refresh its original submission date; no DOI is inferred from citations
 Counterfactual declarations contain a slate and, when scores/order change, its
 modified snapshot; article/source evidence and original candidate restrictions
 must match. Reuse `rerank_snapshot_contributions()` to generate the contribution
-ordering experiment. Pure `audit_coverage()` and `audit_selection_snapshot()` helpers
-report metadata/stage losses and score distributions from the same snapshots.
+ordering experiment.
 
 Feedback reasons now distinguish contextual or low-quality content from practical
 rejections. Already-known, duplicate, timing, access and article-quality reasons

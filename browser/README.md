@@ -151,8 +151,6 @@ while keeping a different browser timezone to catch silent date changes. Expired
 production snapshots must not be relabelled fresh to make a release pass.
 Existing profiles retain their configured timezone when other settings are saved;
 only first-time Setup adopts the browser timezone automatically.
-Latest release audit, feature coverage and deployment evidence:
-[release review](../docs/release-review-2026-10-23.md).
 Set `DAILYDIGEST_BREW_COMPUTE=multicore` to repeat the matrix with four CPU cores
 (the harness supplies isolation headers); the default fixture explicitly uses
 one core. `verify-cpu-startup.mjs` separately tests the actual service-worker

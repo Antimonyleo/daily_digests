@@ -203,38 +203,6 @@ def build_profile_matrix(profile: Profile, *, mode: str = "legacy") -> np.ndarra
     return result
 
 
-def query_aware_cosine(vecs: np.ndarray, profile_mat: np.ndarray) -> np.ndarray:
-    """Attention-weighted cosine: weight profile rows by their similarity to each item.
-
-    Instead of treating all profile rows equally, this weights each profile row by
-    how similar the item is to that row. This means 'for a CRISPR paper, weight the
-    CRISPR keyword row more.' Captures the NRMS/attention insight cheaply.
-
-    Falls back to uniform weighting when profile_mat has 1 row.
-    """
-    if profile_mat.ndim == 1 or profile_mat.shape[0] == 1:
-        # Single row: standard cosine
-        flat = profile_mat.reshape(-1).astype(np.float32)
-        norms_v = np.linalg.norm(vecs, axis=1, keepdims=True)
-        norms_p = float(np.linalg.norm(flat)) + 1e-9
-        return ((vecs / (norms_v + 1e-9)) @ (flat / norms_p)).astype(np.float32)
-
-    # Compute similarity matrix: (n_items, n_profile_rows)
-    vecs_n = vecs / (np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-9)
-    prof_n = profile_mat / (np.linalg.norm(profile_mat, axis=1, keepdims=True) + 1e-9)
-    sims = (vecs_n @ prof_n.T).astype(np.float32)  # (n_items, n_rows)
-
-    # Softmax attention weights per item over profile rows
-    exp_sims = np.exp(sims * 3.0)  # temperature=3 sharpens attention
-    attn = exp_sims / (exp_sims.sum(axis=1, keepdims=True) + 1e-9)
-
-    # Weighted profile vector per item
-    weighted_profiles = attn @ prof_n  # (n_items, embed_dim)
-    # Final cosine between item and its attention-weighted profile
-    cos = (vecs_n * weighted_profiles).sum(axis=1).astype(np.float32)
-    return cos
-
-
 def negative_interest_penalties(
     item_vectors: np.ndarray,
     negative_axes: np.ndarray,

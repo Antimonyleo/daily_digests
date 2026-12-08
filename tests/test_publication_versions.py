@@ -286,7 +286,6 @@ def test_brew_serves_one_version_records_the_link_and_leaves_rows_untouched(monk
 
     monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
     config_mod.reload_settings()
-    store.SETTINGS = config_mod.SETTINGS
     store._ENGINE = store._SessionLocal = None
     store._INITIALIZED = False
     store.init_db()

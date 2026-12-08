@@ -91,30 +91,6 @@ def test_unrelated_dependency_update_keeps_the_shared_vectors(tmp_path):
     assert module.embedding_signature(model, *files) != signature
 
 
-def test_vectors_published_under_the_whole_lockfile_signature_are_reused_once(tmp_path):
-    model, files = signature_inputs(tmp_path)
-    old = module.embedding_signature(model, *files, whole_lock=True)
-    new = module.embedding_signature(model, *files)
-    assert old != new
-    first = tmp_path / 'first'
-    module.publish_vectors(first, public_snapshot(), old, vectors)
-
-    def must_not_encode(texts):
-        raise AssertionError('The signature change alone must not recompute vectors')
-
-    report = module.publish_vectors(tmp_path / 'second', public_snapshot(), new, must_not_encode,
-                                    previous=first / 'public-embeddings.json', legacy_signature=old)
-    assert report['reused'] == 2 and report['complete'] and report['signature'] == new
-    assert len(module.read_vectors(tmp_path / 'second/public-embeddings.json', new)) == 2
-    # A different old lockfile is a different runtime; those vectors are not trusted.
-    files[2].write_text(json.dumps(lock(**{'node_modules/onnxruntime-web': '1.23.0'})))
-    changed = module.embedding_signature(model, *files)
-    report = module.publish_vectors(tmp_path / 'third', public_snapshot(), changed, vectors,
-        previous=first / 'public-embeddings.json',
-        legacy_signature=module.embedding_signature(model, *files, whole_lock=True))
-    assert report['reused'] == 0 and report['computed'] == 2
-
-
 def listings():
     return {'public_only': True, 'sources': {
         'ACS flagships (via OpenAlex)': {'status': 'ok', 'items': [

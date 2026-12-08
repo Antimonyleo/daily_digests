@@ -71,18 +71,13 @@ def _inference_packages(lock):
                       sort_keys=True).encode()
 
 
-def embedding_signature(model_root, compute, bert, lock, *, whole_lock=False):
-    """Bind the precise CPU export, tokenizer, pooling and runtime version.
-
-    ``whole_lock`` is the signature used before 2026-12-08, kept only so the
-    vectors published under it are reused once instead of recomputed.
-    """
+def embedding_signature(model_root, compute, bert, lock):
+    """Bind the precise CPU export, tokenizer, pooling and runtime version."""
     digest = hashlib.sha256(b'public-browser-cpu-float32-v1\0')
     for name in MODEL_FILES:
         digest.update(name.encode() + b'\0' + hashlib.sha256((Path(model_root) / name).read_bytes()).digest())
-    runtime = Path(lock).read_bytes() if whole_lock else _inference_packages(lock)
     for name, content in [('compute', Path(compute).read_bytes()), ('bert', Path(bert).read_bytes()),
-                          ('lock' if whole_lock else 'runtime', runtime)]:
+                          ('runtime', _inference_packages(lock))]:
         digest.update(name.encode() + b'\0' + hashlib.sha256(content).digest())
     return 'browser-onnx:' + digest.hexdigest()
 
@@ -159,14 +154,12 @@ def read_vectors(path, signature):
 
 
 def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS,
-                    listings=None, legacy_signature=None):
+                    listings=None):
     """Compute only missing documents; a failed optional encoder leaves honest gaps."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     texts = public_texts(snapshot, listings=listings, max_documents=max_documents)
     available = read_vectors(previous, signature) if previous else {}
-    if previous and not available and legacy_signature:
-        available = read_vectors(previous, legacy_signature)
     selected = {text_hash(text): text for text in texts}
     available = {key: value for key, value in available.items() if key in selected}
     reused = len(available)

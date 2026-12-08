@@ -17,7 +17,6 @@ SECOND_RUN = '2' * 32
 def desk(monkeypatch, tmp_path):
     monkeypatch.setenv('DB_PATH', str(tmp_path / 'digest.db'))
     config.reload_settings()
-    store.SETTINGS = config.SETTINGS
     store._reset_init_for_testing()
     store.init_db()
     monkeypatch.setattr(votes, '_update_rocchio', lambda: None)

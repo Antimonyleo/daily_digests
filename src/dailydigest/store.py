@@ -41,7 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 
-from .config import SETTINGS, ensure_data_dir
+from .config import ensure_data_dir
 from .models import Item
 from .publications import article_doi, normalize_doi, recorded_version_links, version_dois
 
@@ -2341,20 +2341,6 @@ def load_digest_audit(digest_id: str, audit_type: str) -> list[dict]:
     return out
 
 
-def write_summaries(
-    summaries: dict[int, str],
-    *,
-    signatures: dict[int, str] | None = None,
-    backends: dict[int, str] | None = None,
-) -> None:
-    """Persist per-item summaries for the local web UI."""
-    if not summaries:
-        return
-    init_db()
-    with session_scope() as s:
-        _write_summaries_in_session(s, summaries, signatures=signatures, backends=backends)
-
-
 def _write_summaries_in_session(
     session: Session,
     summaries: dict[int, str],
@@ -2476,10 +2462,6 @@ def days_since_last_digest(exclude_digest_id: str | None = None, *, now: datetim
         last = last.replace(tzinfo=timezone.utc)
     current = now or datetime.now(timezone.utc)
     return max(0, (user_local_date(current) - user_local_date(last)).days)
-
-
-def db_path_exists() -> bool:
-    return Path(SETTINGS.db_path).exists()
 
 
 # --------------------------------------------------------------------------- #
