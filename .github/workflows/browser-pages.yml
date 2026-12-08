@@ -6,7 +6,9 @@ on:
     paths: [browser/**, src/**, templates/**, tests/**, pyproject.toml, .github/workflows/ci.yml, config/sources.yaml, prototypes/browser-compute/**, .github/workflows/browser-pages.yml, uv.lock]
   workflow_dispatch:
   schedule:
-    - cron: '17 */12 * * *'
+    # Every 8 hours. Venue listings fetched live by readers drift from the
+    # shared vectors between builds, which slows first brews.
+    - cron: '17 */8 * * *'
 
 permissions:
   contents: read
@@ -41,7 +43,7 @@ jobs:
       # A scheduled refresh rebuilds the same commit with new public source
       # data. Code checks already ran on that commit's push, so repeating them
       # here only lets a timing flake block the data refresh. The dependency
-      # audit always runs, so a new advisory is reported within 12 hours.
+      # audit always runs, so a new advisory is reported within 8 hours.
       # Without a successful push run for this commit, every check runs.
       - name: Decide whether code checks already passed for this commit
         id: scope

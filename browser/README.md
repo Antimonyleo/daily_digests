@@ -169,7 +169,7 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
 * Existing interface: setup, digest, saved reading, ratings/reasons, known items,
   the digest date picker, progress/reconnect/cancellation, display controls and Pip.
 * Public feed collection: GitHub Actions gathers configured non-profile-driven
-  RSS/arXiv metadata twice daily. Matching successful records remain usable for
+  RSS/arXiv metadata every 8 hours. Matching successful records remain usable for
   48 hours, with a freshness warning after 24 hours. Expired or failed records
   remain genuine source failures. Scheduled and manual refreshes require fresh
   coverage of every section and provider kind. A partially failed push can retain
