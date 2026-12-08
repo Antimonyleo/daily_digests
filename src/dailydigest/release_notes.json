@@ -2,6 +2,17 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.7.1",
+      "date": "2026-12-07",
+      "title": "Shorter cards on wide screens, and a faster first brew on the website",
+      "notes": [
+        "On the website, papers from ChemRxiv, the ACS journals and PNAS now use comparisons prepared by the daily build, so a first brew has far fewer papers to compare in your browser.",
+        "On screens at least 1000 pixels wide, the rating buttons, Save and the image toggle now sit beside each card's text instead of under it. Cards are about a fifth shorter and the text column keeps its width.",
+        "An image you choose to show now opens beside the text as a small preview; \"Open full size\" still shows it whole.",
+        "On phones and narrow windows, the image toggle moved from above Details to below it. Nothing else changed there."
+      ]
+    },
+    {
       "version": "2026.12.7",
       "date": "2026-12-07",
       "title": "Free copies for more papers, and cleaner links",

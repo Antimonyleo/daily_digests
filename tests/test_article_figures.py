@@ -1,4 +1,6 @@
 """Publisher-supplied article previews are optional, safe, and accurately labelled."""
+import re
+
 import feedparser
 import pytest
 
@@ -85,6 +87,15 @@ def test_publisher_figure_survives_store_digest_and_saved_routes(tmp_path, monke
         assert 'data-src="https://publisher.test/toc.png"' in html
         assert 'Graphical abstract' in html
         assert 'A useful molecular method' in html
+    # Wide screens set the image toggle and the rating beside the text, so both
+    # are siblings of the reading column, not rows inside it.
+    card = digest[digest.index('<div class="item" data-item-id'):]
+    order = [card.index(marker) for marker in (
+        '<details class="item-details">', '<details class="article-figure"', '<div class="vote-panel">')]
+    assert order == sorted(order)
+    assert re.search(r'</details>\s*<div class="vote-panel">', card)
+    assert '.item[data-item-id] > .article-figure { grid-column: 2;' in digest
+    assert '.item[data-item-id] > .vote-panel { grid-column: 2;' in digest
     # An image-only metadata update must not discard existing scientific text.
     store.upsert_items([Item(source='Nature',section='research',external_id='image-fixture',
                             title='A useful molecular method',url='https://publisher.test/paper',metadata={})])

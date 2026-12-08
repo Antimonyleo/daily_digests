@@ -670,7 +670,6 @@
           {% if item.summary_fields.get('Key finding') and item.summary_fields.get('Why read') %}
           <div class="summary-field reading-context-field" data-summary-label="Why read"><div class="summary-label">Why read</div><div class="summary-text">{{ item.summary_fields.get('Why read') }}</div></div>
           {% endif %}
-          {% include "_article_figure.html.j2" %}
           {% if item.related_commentaries %}
           <ul class="related-commentaries" aria-label="Commentary on {{ item.title }}">
             {% for commentary in item.related_commentaries %}
@@ -735,6 +734,8 @@
           <div class="save-state{% if item.current_grade is not none %} saved{% endif %}" aria-live="polite"></div>
           </div>
         </div>
+        {# A sibling of the reading column so wide screens can set it beside the text. #}
+        {% include "_article_figure.html.j2" %}
         <div class="vote-panel">{{ feedback_controls(item) }}<div class="item-actions">
           <button class="bookmark-btn{% if item.bookmarked %} active{% endif %}" type="button" aria-pressed="{{ 'true' if item.bookmarked else 'false' }}" aria-label="{{ 'Remove from saved items' if item.bookmarked else 'Save for later' }}">
             <span class="bookmark-icon" aria-hidden="true">{{ '★' if item.bookmarked else '☆' }}</span>

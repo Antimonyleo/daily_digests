@@ -266,3 +266,15 @@
   /* Short labels such as Why read sit beside their text without a wide gutter. */
   .item .reading-context-field { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
   @media (pointer: fine) { .more-reasons > summary { min-height: 30px; } }
+  /* Wide screens: the reading column keeps its line length, and the rating,
+     Save and the optional image toggle use the space beside it instead of
+     adding rows under every card. */
+  @media screen and (min-width: 1000px) {
+    .item[data-item-id] { display: grid; grid-template-columns: minmax(0, 1fr) 260px; grid-template-rows: auto 1fr; column-gap: 32px; align-items: start; }
+    .item[data-item-id] > .item-main { grid-column: 1; grid-row: 1 / span 2; min-width: 0; }
+    .item[data-item-id] > .vote-panel { grid-column: 2; grid-row: 1; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; margin-top: 0; padding-top: 4px; border-top: 0; }
+    .item[data-item-id] > .vote-panel .vote-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .item[data-item-id] > .vote-panel .vote-btn { width: 100%; justify-content: center; }
+    .item[data-item-id] > .article-figure { grid-column: 2; grid-row: 2; margin-top: 4px; }
+    html[data-display="compact"] .item[data-item-id] > .vote-panel { margin-top: 0; padding-top: 0; }
+  }
