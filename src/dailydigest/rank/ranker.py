@@ -791,7 +791,6 @@ def score_items_with_features(
     prepare_quality=None,
 ) -> tuple[list[tuple[ItemRow, float]], ScoreFeatureMap]:
     """Score items and return per-row feature snapshots keyed by item id/id(row)."""
-    items = [item for item in items if not should_skip_item(item)]
     if not items:
         return [], {}
 
@@ -800,6 +799,8 @@ def score_items_with_features(
 
     mode = resolve_scoring_mode(get_settings())
     if mode == "cosine" or _vote_count() < MIN_VOTES_FOR_LR:
+        # That path drops skipped entries itself; doing it here too ran every
+        # text rule twice.
         return _cosine_score_items_with_features(
             items,
             profile_vec,
@@ -808,6 +809,10 @@ def score_items_with_features(
             attribution=attribution,
             prepare_quality=prepare_quality,
         )
+
+    items = [item for item in items if not should_skip_item(item)]
+    if not items:
+        return [], {}
 
     vecs = embed_item_rows(items)
     if profile_vec.size == 0 or vecs.size == 0:

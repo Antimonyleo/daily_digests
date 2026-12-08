@@ -345,6 +345,19 @@ CONTENT_TYPE_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("structure", ("structure", "cryo-em")),
 )
 
+def _any_term(terms: tuple[str, ...]) -> str:
+    return "(?:" + "|".join(re.escape(term) for term in terms) + ")"
+
+
+# One pattern per label. Built per paper and per term, these were most of the
+# time spent preparing a ranking.
+_GENRE_TITLE_PREFIX = tuple(
+    (label, re.compile(r"^(?:a\s+)?" + _any_term(terms) + r"(?:\s*[:—–-]|\s+(?:of|on)\b|\s*$)",
+                       re.IGNORECASE))
+    for label, terms in CONTENT_TYPE_TERMS[:4])
+_TOPIC_WORDS = tuple((label, re.compile(r"\b" + _any_term(terms) + r"\b"))
+                     for label, terms in CONTENT_TYPE_TERMS[4:])
+
 METHOD_OR_RESULT_TERMS = (
     "method",
     "methods",
@@ -1018,13 +1031,12 @@ def content_type(row: Any) -> str:
     # Publisher genre prefixes are structural; an incidental abstract reference
     # to "a new perspective" or oligonucleotide primers must not penalize a paper.
     if not declared.intersection({"article", "journal article", "research article"}):
-        for label, terms in genre_terms:
-            if any(re.match(r"^(?:a\s+)?" + re.escape(term) + r"(?:\s*[:—–-]|\s+(?:of|on)\b|\s*$)",
-                            title, re.IGNORECASE) for term in terms):
+        for label, pattern in _GENRE_TITLE_PREFIX:
+            if pattern.match(title):
                 return label
     text_lc = _row_text(row).lower()
-    for label, terms in CONTENT_TYPE_TERMS[4:]:
-        if any(re.search(r"\b" + re.escape(term) + r"\b", text_lc) for term in terms):
+    for label, pattern in _TOPIC_WORDS:
+        if pattern.search(text_lc):
             return label
     return "research" if _row_section(row).lower() == "research" else "article"
 
