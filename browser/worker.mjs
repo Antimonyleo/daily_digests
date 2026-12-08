@@ -6,7 +6,7 @@ import { computeCapabilities, computeSelection, createEmbeddingEngine, formatCom
 import { createSnapshotWriter, validateRecoverySnapshot, validateStoredSnapshot, capturePrivateSnapshot } from './storage.mjs';
 import { createBrowserHttpBridge } from './http.mjs';
 import { createSemanticEngine } from './semantic.mjs';
-import { withEmbeddingMemo } from './embedding-memo.mjs';
+import { warmableLoader, withEmbeddingMemo } from './embedding-memo.mjs';
 import { defaultComputeMode } from './cpu-startup.mjs';
 import { createPublicEmbeddingCache } from './public-embeddings.mjs';
 import { validateReadingView } from './reading-view.mjs';
@@ -337,12 +337,13 @@ async function initialize() {
       capabilities.gpu = gpuProbe.available;
       if (gpuProbe.available) env.backends.onnx.webgpu.adapter = gpuProbe.adapter;
     }
+    const cpuModel = warmableLoader(options => AutoModel.from_pretrained('bge-small', { local_files_only: true, ...options }));
     const engine = withEmbeddingMemo(createEmbeddingEngine({ mode: computeMode, capabilities, env: env.backends.onnx,
       loadTokenizer: options => AutoTokenizer.from_pretrained('bge-small', { local_files_only: true, ...options }),
       loadModel: async ({ exportKind, ...options }) => {
-        const model = await AutoModel.from_pretrained(exportKind === 'gpu' ? 'bge-small-webgpu' : 'bge-small', {
-          local_files_only: true, ...options,
-          ...(exportKind === 'gpu' ? { session_options: { graphOptimizationLevel: 'disabled' } } : {}),
+        if (exportKind !== 'gpu') return cpuModel.load(options);
+        const model = await AutoModel.from_pretrained('bge-small-webgpu', {
+          local_files_only: true, ...options, session_options: { graphOptimizationLevel: 'disabled' },
         });
         return options.device === 'webgpu' ? guardGPUModel(model, env.backends.onnx.webgpu.device) : model;
       },
@@ -374,7 +375,9 @@ async function initialize() {
       backend: () => engine.cacheBackend, embed: texts => engine.embed(texts),
       shouldCancel: () => Boolean(state.py.globals.get('browser_cancelled')()),
       url: new URL('./assets/public-embeddings.json', self.location.href) });
-    state = { py, engine, semanticEngine, capabilities, publicEmbeddings };
+    // Same arguments as the engine's own CPU load, so the session is the one it would create.
+    const warmModel = () => { if (engine.device === 'wasm') cpuModel.warm({ device: 'wasm', dtype: 'fp32' }); };
+    state = { py, engine, semanticEngine, capabilities, publicEmbeddings, warmModel };
     globalThis.browserYield = () => new Promise(resolve => setTimeout(resolve, 0));
     globalThis.browserEmbed = texts => publicEmbeddings.embed(texts);
     globalThis.browserSemanticScore = async payload => {
@@ -654,6 +657,8 @@ self.onmessage = async ({ data }) => {
       }
     }
     if (data.method?.toUpperCase() === 'POST' && ['/run/start', '/refresh', '/ranking/train'].includes(data.path?.split('?')[0])) {
+      // The model download overlaps the library and source fetches below.
+      if (data.path.split('?')[0] !== '/ranking/train') state.warmModel?.();
       // Load before the route acquires a brew lock or queues a target. A failed
       // package download can then be retried without leaving a stuck brew.
       await prepareComputePackages();

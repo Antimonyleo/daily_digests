@@ -240,3 +240,19 @@ test('large text does not remain in the bounded memo and model instances do not 
   assert.equal(second.engine.stats.completedInputs, 1);
   assert.notEqual(first.engine.cacheBackend, second.engine.cacheBackend);
 });
+
+test('an early model load is handed to the engine once, and a failed one is retried', async () => {
+  const { warmableLoader } = await import('./embedding-memo.mjs');
+  let calls = 0, fail = false;
+  const loader = warmableLoader(async options => { calls++; if (fail) throw new Error('offline'); return { session: calls, options }; });
+  loader.warm({ device: 'wasm' });
+  loader.warm({ device: 'wasm' });
+  assert.equal((await loader.load({ device: 'wasm', progress_callback() {} })).session, 1);
+  assert.equal(calls, 1);
+  // Nothing is kept after the hand-over: a model lost later is loaded afresh.
+  assert.equal((await loader.load({ device: 'wasm' })).session, 2);
+  fail = true;
+  loader.warm({ device: 'wasm' });
+  fail = false;
+  assert.equal((await loader.load({ device: 'wasm' })).session, 4);
+});

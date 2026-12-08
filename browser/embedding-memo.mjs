@@ -45,3 +45,19 @@ export function withEmbeddingMemo(engine, {shouldCancel = () => false,
   memoized.embed = embed;
   return memoized;
 }
+
+// Lets a model load start before the engine asks for it. The engine's own
+// file stays untouched: its bytes are part of the shared-comparison signature,
+// so any edit there would discard every published comparison.
+export function warmableLoader(load) {
+  let pending = null;
+  return {
+    // A failed early load is dropped; the engine then loads and reports as usual.
+    warm(options) { pending ||= load(options).catch(() => null); },
+    async load(options) {
+      const early = pending;
+      pending = null;
+      return (early && await early) || load(options);
+    },
+  };
+}
