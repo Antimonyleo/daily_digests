@@ -231,13 +231,9 @@ For an explicitly offline historical fixture only,
 the snapshot's recorded collection time. Leave this unset for release checks;
 an expired fixture is not a publishable release.
 
-Three checks run by hand, without a build or provider. `verify-cached-shell.mjs`
-opens a fictional saved reading desk against a served site
-(`DAILYDIGEST_BROWSER_URL`) and checks its Display menu and lifecycle.
-`verify-reading-fidelity.mjs` renders saved reading views through
-`reading-view.mjs`, and `verify-article-figure.mjs` serves local images to check
-the article-figure loader: no referrer, a plain retry for hosts without CORS,
-and the direct link when an image fails.
+One check runs by hand, without a build or provider: `verify-article-figure.mjs`
+serves local images to check the article-figure loader: no referrer, a plain
+retry for hosts without CORS, and the direct link when an image fails.
 
 `verify-ranking-parity.mjs` runs complete local extractive Brews for eight captured
 research fields and two opposite topic-priority configurations. It records every

@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "prepare-fixture": "cd ../.. && .venv/bin/python prototypes/browser-compute/prepare.py",
-    "start": "../../.venv/bin/python serve.py",
     "test": "node --test --test-isolation=none browser.test.mjs"
   },
   "dependencies": {

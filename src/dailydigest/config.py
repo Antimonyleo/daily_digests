@@ -139,7 +139,6 @@ class Settings(BaseSettings):
     # learned leg entirely. The two hybrids trade off against each other — kNN
     # wins full-list pairwise accuracy and precision at the served depth, the LR
     # wins nDCG@10 — so this is a switch to A/B with, not a settled default.
-    # Compare with `python scripts/benchmark_ranker.py`.
     scoring_mode: str = "hybrid_knn"
 
     # Active learning: reserve up to N research slots for the most LR-uncertain

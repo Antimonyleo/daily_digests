@@ -262,7 +262,7 @@ def knn_preference_scores(rows: list, k: int = KNN_PREFERENCE_K) -> np.ndarray:
     "on-topic but boring", which is exactly the boundary the digest cutoff sits
     on. Held-out (chronological split, leakage-free): fusing this with the topic
     ranking scores 0.65–0.72 pairwise accuracy vs 0.49–0.64 for the LR fusion it
-    replaces (scripts/benchmark_ranker.py).
+    replaces (scripts/benchmark_ranker.py, now in git history).
 
     Leave-one-out: a voted candidate never matches its own vote. Returns zeros
     (neutral) when there are no voted exemplars or no usable embeddings.

@@ -582,57 +582,6 @@ not change article scores. Full text can be supplied explicitly to the evidence
 helper; the digest does not retrieve it automatically. Facet changes also
 invalidate cached personalized summaries.
 
-The shared digest evaluator accepts multiple captured days and separate reader
-judgments. It measures useful papers at top five and full digest size, observed
-important-paper misses, source/topic coverage and repeated families. Analyst
-scope annotations remain separate from reader usefulness. It can also produce
-a blinded judgment packet with a private mapping back to snapshots:
-
-```bash
-uv run python scripts/evaluate_digest_variants.py \
-  --snapshot /tmp/day1.json --snapshot /tmp/day2.json \
-  --judgments /tmp/judgments.jsonl --challengers /tmp/challengers.json \
-  --outcome-as-of 2026-10-05T00:00:00Z --output /tmp/new-comparison.json \
-  --packet /tmp/new-blind-packet.jsonl
-```
-
-Omit `--judgments` to prepare a packet before rating. Fill its explicit `rater`,
-`useful`, `important`, `scope`, `facets`, `contribution`, `evidence` and optional
-`rejection_reason` fields; leave unresolved judgments null. To evaluate completed
-blinded rows, supply their `.manifest.json` using `--judgment-manifest`. Outputs
-must be new files outside configured production data/profile directories.
-For a daily audit of the actual retained runs, use the existing SQLite database
-read-only. This picks the latest saved brew per observed local day before the
-explicit cutoff and uses only timestamped feedback events, including clears:
-
-```bash
-uv run python scripts/evaluate_digest_variants.py \
-  --database data/digest.db --days 7 \
-  --outcome-as-of 2026-10-14T00:00:00Z \
-  --output reviews/week1.json --packet reviews/week1-papers.jsonl
-```
-
-The command does not brew, migrate, call providers, or read today's mutable votes.
-Use the digest ratings as usual. **Very relevant** supplies an explicit importance
-grade, **Relevant** supplies positive usefulness, and **Less relevant** or **Not relevant**
-supplies a negative preference. Unrated/cleared items stay unknown. For the packet,
-review both selected papers and sampled omissions; write completed rows to a
-separate JSONL file and use `--judgments` plus `--judgment-manifest` to reevaluate
-with the same database and a later outcome cutoff. Omit `--days` on this second
-command: the manifest pins the exact original runs even after later rebrews.
-Missing or changed snapshots fail the manifest check. Saved feedback and packet
-labels are outcomes, not independent
-holdout labels when already used to tune the ranker.
-
-The report separates observed important omissions in the eligible pool from
-important ineligible records and grade-100 item IDs outside the supplied pools.
-Ineligible records show their captured rejection stage for review; an expected
-cooldown or another selected version can explain them. Outside-pool IDs are review leads, not
-verified retrieval misses: they may be older papers or another publication
-version. Papers never collected need explicit reader examples (title/DOI and the
-day they should have appeared) before upstream coverage can be assessed. Do not
-infer article quality or relevance from venue reputation or unrated items.
-
 arXiv's explicit publication DOI and journal reference are retained as metadata.
 The DOI connects renamed preprint/journal versions for deduplication and the
 14-day reading cooldown. A journal reference does not promote the preprint's
@@ -668,21 +617,6 @@ They are not new serving defaults. The evaluation sequence is:
 5. Promote one challenger only after that evidence, keep its configuration
    reversible, and collect a fresh holdout before tuning again.
 
-Historical rated-item benchmarks are component diagnostics with exposure bias
-and current metadata. They cannot substitute for those prospective judgments.
-For reproducible component contrasts, use a disposable database copy and frozen
-profile with cached models:
-
-```bash
-uv run python scripts/experiment_ranking_variants.py \
-  --db /tmp/ranking-review/digest.db \
-  --profile /tmp/ranking-review/profile.yaml \
-  --output /tmp/ranking-review/variants.json
-```
-
-This runner blocks model downloads and reports nine fixed variants at diagnostic
-depths 5, 11, and 15 on two disjoint test windows. It omits downstream penalties
-and selection rules, reports that limitation, and never selects a serving winner.
 
 ## Troubleshooting
 

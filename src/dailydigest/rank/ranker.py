@@ -876,10 +876,9 @@ def score_items_with_features(
         scoring_mode=mode,
         facet_attr=facet_attr,
     )
-    # Fuse the quality-adjusted ranking with the learned ranking. Compare modes
-    # with scripts/benchmark_ranker.py, which reports head metrics (nDCG, P@K,
-    # must-read recall) for every configuration — full-list pairwise accuracy
-    # alone once hid a head-of-list regression.
+    # Fuse the quality-adjusted ranking with the learned ranking. Judge modes on
+    # head metrics (nDCG, P@K, must-read recall), not full-list pairwise accuracy
+    # alone, which once hid a head-of-list regression.
     preference_informative = bool(np.ptp(fusion_signal) > 0.0)
     blended_rank = _fuse_scores(
         np.array(final, dtype=np.float32), fusion_signal,
