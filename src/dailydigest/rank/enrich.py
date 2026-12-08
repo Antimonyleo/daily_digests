@@ -39,9 +39,10 @@ _VENUE_SCALE = 8.0
 _LOW_VENUE_QUALITY = 0.4
 # Venue-quality score at or above this marks the item's venue as a verified
 # high-impact journal, exempting it from the low-impact gate even when its name
-# is not on the curated venue lists. 0.85 ~ 2yr_mean_citedness of ~5.5, above
-# the mega-journal band (PLOS ONE ~3, Scientific Reports ~4, most MDPI/Frontiers
-# titles ~4-5) that the curated lists deliberately leave under the cap.
+# is not on the curated venue lists. 0.85 ~ 2yr_mean_citedness of ~5.5. This no
+# longer sits above the mega-journals (Scientific Reports 6.7, IJMS 7.1 in
+# 2026), so source_quality.is_high_volume_journal keeps those under the cap by
+# name whatever their number.
 _HIGH_VENUE_QUALITY = 0.85
 _OPENALEX_URL = "https://api.openalex.org/works"
 _OPENALEX_SOURCES_URL = "https://api.openalex.org/sources"

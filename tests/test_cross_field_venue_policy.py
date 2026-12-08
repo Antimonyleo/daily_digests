@@ -164,6 +164,39 @@ def test_topic_search_counts_each_unlisted_journal_under_its_own_name():
     assert sorted(article.id for article, _ in picked) == [1, 2, 4, 5]
 
 
+HIGH_VOLUME = ["Scientific Reports", "PloS one", "Molecules (Basel, Switzerland)",
+               "International Journal of Molecular Sciences", "Frontiers in Immunology"]
+
+
+def test_high_volume_journals_are_recognised_by_exact_title_only():
+    assert all(quality.is_high_volume_journal(name) for name in HIGH_VOLUME)
+    for name in ["Cell", "Materials Today", "Advanced Materials", "Life Science Alliance",
+                 "Frontiers in Neuroendocrinology", "Frontiers of Physics", "Water Research",
+                 "Astronomy and Astrophysics"]:
+        assert not quality.is_high_volume_journal(name)
+    # None of them is on the curated lists; listing one there would be a conflict.
+    assert not [name for name in quality._HIGH_VOLUME_JOURNALS
+                if quality._known_venue_tier(name) is not None]
+
+
+def test_high_volume_journals_keep_one_slot_in_a_short_section():
+    pool = [(row(i, name), .95 - i * .01) for i, name in enumerate(HIGH_VOLUME, 1)]
+    pool.append((row(9, "Unlisted Field Journal"), .80))
+    features = {article.id: {"topic_score": .9} for article, _ in pool}
+    picked = pick_top_per_section(pool, {"research": 6}, settings=settings(),
+                                  score_features=features)
+    assert sorted(article.id for article, _ in picked) == [1, 9]
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Scientific Reports", "unknown_journal"),
+    ("Frontiers in Immunology", "unknown_journal"),
+    ("Unlisted Field Journal", "published_journal"),
+])
+def test_citation_lookup_cannot_promote_a_high_volume_journal(name, expected):
+    assert quality.source_bucket(row(1, name, venue_high_impact=True)) == expected
+
+
 def test_unlisted_journals_do_not_displace_listed_sources():
     listed = [(row(i, source), .80) for i, source in enumerate(
         ["Nature", "Science", "Cell", "Physical Review Letters"], 1)]

@@ -7,7 +7,8 @@
       "title": "Fuller digests for fields outside the listed journals",
       "notes": [
         "When a digest would otherwise be short, it now takes more than one paper from journals that are not on DailyDigest's journal lists, such as Astronomy and Astrophysics. They still need the same strong topic match, and each journal is limited like any other.",
-        "Nothing changes when listed sources already fill the digest. Zenodo and Figshare uploads and papers with no journal named are still limited to one."
+        "Nothing changes when listed sources already fill the digest. Zenodo and Figshare uploads and papers with no journal named are still limited to one.",
+        "Very high-volume journals, such as Scientific Reports, PLOS ONE, the largest MDPI titles and the Frontiers series, are also still limited to one paper per digest. If you turned on the journal citation lookup in the installed app, it no longer lifts that limit for them."
       ]
     },
     {

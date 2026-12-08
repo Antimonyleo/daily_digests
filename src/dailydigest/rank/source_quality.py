@@ -180,6 +180,38 @@ _VENUE_TIERS = {
 }
 
 
+# Journals that publish very large volumes across many fields: broad-scope
+# titles that accept on soundness, the largest MDPI titles, and the Frontiers
+# series. Their citation averages now equal those of field flagships (2026:
+# Scientific Reports 6.7, IJMS 7.1, Astronomy and Astrophysics 7.3), so a
+# number cannot tell them apart. They stay "unknown": one slot per digest.
+_HIGH_VOLUME_JOURNALS = frozenset({
+    "scientific reports", "plos one", "heliyon", "cureus", "peerj", "f1000research",
+    "royal society open science", "sage open", "ieee access", "bmj open",
+    "acs omega", "rsc advances",
+    "international journal of molecular sciences", "molecules", "sensors", "materials",
+    "applied sciences", "sustainability", "nutrients", "cancers", "cells", "biomedicines",
+    "polymers", "nanomaterials", "energies", "pharmaceutics", "pharmaceuticals",
+    "journal of clinical medicine", "remote sensing", "electronics", "mathematics",
+    "international journal of environmental research and public health",
+    "animals", "plants", "foods", "diagnostics", "antioxidants", "microorganisms",
+    "life", "processes", "water", "agronomy", "viruses", "biomolecules",
+})
+# Society and Elsevier journals whose titles only resemble the Frontiers series.
+_NOT_FRONTIERS_SERIES = frozenset({
+    "frontiers in neuroendocrinology", "frontiers in ecology and the environment",
+})
+_TRAILING_PLACE = re.compile(r"\s*\([^)]*\)$")
+
+
+def is_high_volume_journal(name: str) -> bool:
+    """Match an exact journal title, allowing PubMed's "(Basel, Switzerland)"."""
+    title = _TRAILING_PLACE.sub("", _normalize_venue_name(name))
+    if title in _HIGH_VOLUME_JOURNALS:
+        return True
+    return title.startswith("frontiers in ") and title not in _NOT_FRONTIERS_SERIES
+
+
 def _known_venue_tier(value: str) -> str | None:
     normalized = _normalize_venue_name(value)
     return _VENUE_TIERS.get(_VENUE_ALIASES.get(normalized, normalized))
@@ -872,7 +904,8 @@ def source_bucket(row: Any) -> str:
     # source match can).
     if getattr(row, "venue_low_impact", False) is True:
         return "low_impact_journal"
-    if getattr(row, "venue_high_impact", False) is True:
+    if (getattr(row, "venue_high_impact", False) is True
+            and not is_high_volume_journal(quality_source)):
         return "published_journal"
 
     if is_aggregator and not venue:
@@ -900,6 +933,7 @@ def is_unlisted_journal(row: Any) -> bool:
 
     Repository uploads and aggregator records without a venue are also
     "unknown", but they carry no evidence of being a journal at all.
+    High-volume journals keep the single unknown slot.
     """
     if source_bucket(row) != "unknown_journal":
         return False
@@ -910,6 +944,8 @@ def is_unlisted_journal(row: Any) -> bool:
         venue = display_source(row)
         if not venue or venue == source:
             return False
+    if is_high_volume_journal(venue):
+        return False
     return not _is_repository_upload(row, _row_metadata(row), venue.lower())
 
 
