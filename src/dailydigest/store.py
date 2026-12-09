@@ -1228,6 +1228,10 @@ def upsert_items(items: Iterable[Item]) -> int:
             result = s.execute(stmt)
             if result.rowcount:
                 inserted += 1
+                if it.section not in {"opportunities", "events"}:
+                    # A new research or news row has nothing to merge; reading
+                    # it back cost one query per paper on every brew.
+                    continue
             row = s.execute(
                 select(ItemRow).where(
                     ItemRow.source == it.source,
