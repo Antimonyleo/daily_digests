@@ -30,6 +30,13 @@ def _preprint(key):
             "date": "2026-10-01", "abstract": "We build a programmable device."}
 
 
+def _full_first_page():
+    # A whole page whose last row repeats an earlier work: 119 unique works,
+    # one short of the 120 cap, so the listing must ask for a second page.
+    rows = [_work(f"W{i}") for i in range(119)]
+    return rows + [rows[-1]]
+
+
 @pytest.mark.parametrize("name", [
     "PNAS (via OpenAlex)", "ACS flagships (via OpenAlex)",
     "ACS field flagships (via OpenAlex)", "ChemRxiv (via OpenAlex)",
@@ -40,7 +47,8 @@ def test_venue_numbered_pages_retain_first_120_unique_works(monkeypatch, name):
     spec = next(s for s in load_sources(Path(__file__).resolve().parents[1] / "config/sources.yaml")
                 if s.name == name)
     source = openalex.OpenAlexVenuesSource()
-    # One index duplicate overlaps two pages. The cap counts it once.
+    # One index duplicate falls inside the first page. The cap counts it once,
+    # so a second page supplies the 120th unique work.
     rows = [_work(f"W{i}") for i in range(145)]
     rows.insert(25, rows[24])
     requests = []
@@ -54,20 +62,20 @@ def test_venue_numbered_pages_retain_first_120_unique_works(monkeypatch, name):
     monkeypatch.setattr(openalex, "_get_json", get_json)
     items = source.fetch(spec)
     assert [i.title for i in items] == [f"W{i}" for i in range(120)]
-    assert requests == [(p, 25) for p in range(1, 6)]
+    assert requests == [(1, 120), (2, 120)]
     diag, = source.last_fetch_diagnostics["queries"]
     assert diag["unique_yield"] == diag["returned_count"] == 120
-    assert diag["fetched_count"] == 125
+    assert diag["fetched_count"] == 146
     assert diag["stop_reason"] == "item_cap" and diag["truncated"] and not diag["exhausted"]
 
 
 def test_venue_second_page_exhaustion_and_failure(monkeypatch):
     source = openalex.OpenAlexVenuesSource()
     spec = _spec("openalex_venues", venue_ids=["S123"])
-    pages = [[_work(f"W{i}") for i in range(25)], [_work("last")]]
+    pages = [_full_first_page(), [_work("last")]]
 
     def get_json(url, params, headers):
-        return {"meta": {"count": 26}, "results": pages[int(params["page"])-1]}
+        return {"meta": {"count": 121}, "results": pages[int(params["page"])-1]}
 
     monkeypatch.setattr(openalex, "_get_json", get_json)
     assert source.fetch(spec)[-1].title == "last"
@@ -90,12 +98,12 @@ def test_venue_second_page_exhaustion_and_failure(monkeypatch):
 def test_venue_shifted_page_boundary_is_not_exhaustive(monkeypatch):
     source = openalex.OpenAlexVenuesSource()
     spec = _spec("openalex_venues", venue_ids=["S123"])
-    first = [_work(f"W{i}") for i in range(25)]
+    first = _full_first_page()
     pages = [first, [first[-1], _work("last")]]
     monkeypatch.setattr(openalex, "_get_json", lambda url, params, headers: {
-        "results": pages[int(params["page"]) - 1], "meta": {"count": 27},
+        "results": pages[int(params["page"]) - 1], "meta": {"count": 122},
     })
-    assert len(source.fetch(spec)) == 26
+    assert len(source.fetch(spec)) == 120
     diag, = source.last_fetch_diagnostics["queries"]
     assert diag["stop_reason"] == "page_overlap" and diag["truncated"] and not diag["exhausted"]
 
@@ -124,7 +132,7 @@ def test_venue_provider_failure_preserves_previously_brewed_edition(monkeypatch)
         if "search" in params:
             return {"results": [_work("news")], "meta": {"count": 1}}
         if params.get("page") == "1":
-            return {"results": [_work(f"W{i}") for i in range(25)], "meta": {"count": 26}}
+            return {"results": _full_first_page(), "meta": {"count": 121}}
         if params.get("page") == "2":
             raise ConnectionError("provider unavailable")
         pytest.fail(f"unexpected request {params}")
@@ -135,7 +143,7 @@ def test_venue_provider_failure_preserves_previously_brewed_edition(monkeypatch)
     stat = next(stat for stat in recorded if stat.source == venue.name)
     diag, = stat.diagnostics["queries"]
     assert not stat.ok and stat.items == 0
-    assert diag["stop_reason"] == "failure" and diag["request_count"] == 2 and diag["returned_count"] == 25
+    assert diag["stop_reason"] == "failure" and diag["request_count"] == 2 and diag["returned_count"] == 119
     with store.session_scope() as session:
         row = session.query(store.DigestItemRow).filter_by(digest_id=edition).one()
         assert row.item_id == item_id and row.item.title == "Earlier edition"

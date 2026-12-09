@@ -569,6 +569,10 @@ class OpenAlexVenuesSource:
             logger.debug("%s: no venue_ids configured", spec.name)
             return []
         works = OpenAlexSource()
+        # One page holds the whole listing (OpenAlex allows 200 per page). In
+        # the reader's browser these requests run one after another, and pages
+        # of 25 made each listing five round trips.
+        works.PER_PAGE = min(self.MAX_ITEMS, 200)
         self.last_fetch_diagnostics = works.last_fetch_diagnostics
         headers = works._headers(spec)
         extra_filter = "primary_location.source.id:" + "|".join(venue_ids)
