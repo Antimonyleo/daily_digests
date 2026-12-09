@@ -1,4 +1,16 @@
 // Public metadata only. Profile text is hashed locally and is never requested.
+// Half precision is what the build publishes (half the download); DataView
+// has no portable getFloat16 yet, so decode IEEE 754 binary16 here.
+export function float16(view, offset) {
+  const bits=view.getUint16(offset,true),sign=bits&0x8000?-1:1,exponent=(bits>>10)&0x1f,fraction=bits&0x3ff;
+  if(exponent===0) return sign*fraction*2**-24;
+  if(exponent===31) return fraction?NaN:sign*Infinity;
+  return sign*(1+fraction/1024)*2**(exponent-15);
+}
+const FORMATS={
+  'float16-le':{size:2,file:/^public-embeddings-[a-zA-Z0-9-]+\.f16$/,read:float16},
+  'float32-le':{size:4,file:/^public-embeddings-[a-zA-Z0-9-]+\.f32$/,read:(view,offset)=>view.getFloat32(offset,true)},
+};
 // The unfused GPU export has a separate vector space, including CPU fallback.
 export function createPublicEmbeddingCache({signature, backend, embed, url,
   fetcher=globalThis.fetch, crypto=globalThis.crypto, shouldCancel=()=>false,
@@ -38,12 +50,12 @@ export function createPublicEmbeddingCache({signature, backend, embed, url,
       const response=await request(url,'Public comparisons unavailable');
       const manifest=await readBody(response.json());
       if(manifest.version!==1||manifest.public_only!==true||manifest.signature!==signature
-        ||manifest.backend!=='browser-onnx'||manifest.dimension!==384||manifest.dtype!=='float32-le'
+        ||manifest.backend!=='browser-onnx'||manifest.dimension!==384||!Object.hasOwn(FORMATS,manifest.dtype)
         ||!Array.isArray(manifest.hashes)||manifest.hashes.length>10000
         ||new Set(manifest.hashes).size!==manifest.hashes.length
         ||manifest.hashes.some(hash=>!/^[a-f0-9]{64}$/.test(hash))
-        ||manifest.bytes!==manifest.hashes.length*384*4||manifest.bytes>16_000_000
-        ||!/^public-embeddings-[a-zA-Z0-9-]+\.f32$/.test(manifest.file)
+        ||manifest.bytes!==manifest.hashes.length*384*FORMATS[manifest.dtype].size||manifest.bytes>16_000_000
+        ||!FORMATS[manifest.dtype].file.test(manifest.file)
         ||!/^[a-f0-9]{64}$/.test(manifest.sha256)) throw new Error('Public comparisons do not match this model');
       const data=await request(new URL(manifest.file,url),'Public comparison file unavailable');
       const bytes=await readBody(data.arrayBuffer());
@@ -51,7 +63,8 @@ export function createPublicEmbeddingCache({signature, backend, embed, url,
         throw new Error('Public comparison checksum mismatch');
       const view=new DataView(bytes),vectors=new Map();
       for(let row=0;row<manifest.hashes.length;row++) {
-        const vector=Array.from({length:384},(_,column)=>view.getFloat32((row*384+column)*4,true));
+        const {size,read}=FORMATS[manifest.dtype];
+        const vector=Array.from({length:384},(_,column)=>read(view,(row*384+column)*size));
         const norm=vector.reduce((sum,value)=>sum+value*value,0);
         if(!Number.isFinite(norm)||Math.abs(norm-1)>.001) throw new Error('Invalid public comparison vector');
         vectors.set(manifest.hashes[row],vector);

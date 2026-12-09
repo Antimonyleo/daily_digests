@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
-import {createPublicEmbeddingCache} from './public-embeddings.mjs';
+import {createPublicEmbeddingCache, float16} from './public-embeddings.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const vector = offset => Array.from({length:384}, (_, index) => Number(index === offset));
-function fixture(overrides={}) {
-  const bytes=Buffer.from(new Float32Array([...vector(0),...vector(1)]).buffer);
+function fixture(overrides={}, body) {
+  const bytes=body||Buffer.from(new Float32Array([...vector(0),...vector(1)]).buffer);
   const manifest={version:1,public_only:true,signature:'fixture-cpu-v1',backend:'browser-onnx',dimension:384,
     dtype:'float32-le',hashes:[sha('Public paper one'),sha('Public paper two')],
     file:'public-embeddings-fixture.f32',bytes:bytes.length,sha256:sha(bytes),...overrides};
@@ -151,4 +151,25 @@ test('a continuing outage exhausts the single retry without stalling later batch
     fetcher:async()=>{requests++;return new Response('',{status:503});},embed:async()=>[vector(2)]});
   for(now of [0,50,100,200,1000]) assert.deepEqual(await cache.embed(['Public']),[vector(2)]);
   assert.equal(requests,2);
+});
+
+test('half-precision public vectors decode to the published values',async()=>{
+  // binary16 encodings of 1, 0.6 (rounded), 0.8 (rounded), -2, a subnormal and zero.
+  const halves=[0x3c00,0x38cd,0x3a66,0xc000,0x0001,0x0000];
+  const view=new DataView(new Uint16Array(halves).buffer);
+  const values=halves.map((_,index)=>float16(view,index*2));
+  assert.deepEqual(values.map(value=>Number(value.toPrecision(5))),[1,0.60010,0.7998,-2,5.9605e-8,0]);
+  const row=new Uint16Array(384);row[0]=0x38cd;row[1]=0x3a66;
+  const second=new Uint16Array(384);second[2]=0x3c00;
+  const bytes=Buffer.from(new Uint16Array([...row,...second]).buffer);
+  const {cache,calls}=fixture({dtype:'float16-le',file:'public-embeddings-fixture.f16',bytes:bytes.length,sha256:sha(bytes)},bytes);
+  const [first,next]=await cache.embed(['Public paper one','Public paper two']);
+  assert.deepEqual(calls,[]);
+  assert.ok(Math.abs(first[0]-0.6)<2e-4&&Math.abs(first[1]-0.8)<2e-4);assert.equal(next[2],1);
+});
+
+test('a half-precision manifest naming a single-precision file falls back to local embedding',async()=>{
+  const bytes=Buffer.from(new Uint16Array(768).fill(0x3c00).buffer);
+  const {cache,calls}=fixture({dtype:'float16-le',bytes:bytes.length,sha256:sha(bytes)},bytes);
+  assert.deepEqual(await cache.embed(['Public paper one']),[vector(2)]);assert.deepEqual(calls,[['Public paper one']]);
 });

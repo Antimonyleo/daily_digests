@@ -128,6 +128,14 @@ def _checked_matrix(vectors, count):
     return values
 
 
+# Published vectors are half precision: half the download for every reader.
+# Replaying saved brews with them changed no pick and no order; topic scores
+# move by at most 2e-4. Single precision is still read, so a build can reuse
+# a cache published before the change.
+FORMATS = {'float16-le': ('<f2', 'f16'), 'float32-le': ('<f4', 'f32')}
+PUBLISHED_DTYPE = 'float16-le'
+
+
 def read_vectors(path, signature):
     """Discard absent, stale-model or corrupt public caches instead of mixing."""
     try:
@@ -136,18 +144,20 @@ def read_vectors(path, signature):
         hashes = manifest['hashes']
         if (manifest.get('version') != 1 or manifest.get('public_only') is not True
                 or manifest.get('signature') != signature or manifest.get('backend') != 'browser-onnx'
-                or manifest.get('dimension') != DIMENSION or manifest.get('dtype') != 'float32-le'
+                or manifest.get('dimension') != DIMENSION or manifest.get('dtype') not in FORMATS
                 or not isinstance(hashes, list) or len(hashes) > MAX_DOCUMENTS
                 or len(set(hashes)) != len(hashes)
                 or any(not re.fullmatch(r'[a-f0-9]{64}', value) for value in hashes)
-                or manifest.get('bytes') != len(hashes) * DIMENSION * 4
-                or manifest['bytes'] > MAX_BYTES
-                or not re.fullmatch(r'public-embeddings-[a-zA-Z0-9-]+\.f32', manifest['file'])):
+                or manifest['bytes'] > MAX_BYTES):
+            return {}
+        dtype, extension = FORMATS[manifest['dtype']]
+        if (manifest.get('bytes') != len(hashes) * DIMENSION * np.dtype(dtype).itemsize
+                or not re.fullmatch(rf'public-embeddings-[a-zA-Z0-9-]+\.{extension}', manifest['file'])):
             return {}
         raw = (path.parent / manifest['file']).read_bytes()
         if len(raw) != manifest['bytes'] or hashlib.sha256(raw).hexdigest() != manifest.get('sha256'):
             return {}
-        matrix = _checked_matrix(np.frombuffer(raw, dtype='<f4').reshape(-1, DIMENSION), len(hashes))
+        matrix = _checked_matrix(np.frombuffer(raw, dtype=dtype).reshape(-1, DIMENSION), len(hashes))
         return dict(zip(hashes, matrix, strict=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
@@ -182,12 +192,13 @@ def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_do
         except Exception as exc:  # Optional acceleration must not block code hotfixes.
             warning = f'{type(exc).__name__}: {exc}'[:500]
     hashes = sorted(available)
-    raw = np.asarray([available[key] for key in hashes], dtype='<f4').tobytes()
+    dtype, extension = FORMATS[PUBLISHED_DTYPE]
+    raw = np.asarray([available[key] for key in hashes], dtype=dtype).tobytes()
     checksum = hashlib.sha256(raw).hexdigest()
-    file = f'public-embeddings-{checksum[:20]}.f32'
+    file = f'public-embeddings-{checksum[:20]}.{extension}'
     (output / file).write_bytes(raw)
     manifest = {'version': 1, 'public_only': True, 'signature': signature,
-                'backend': 'browser-onnx', 'dimension': DIMENSION, 'dtype': 'float32-le',
+                'backend': 'browser-onnx', 'dimension': DIMENSION, 'dtype': PUBLISHED_DTYPE,
                 'hashes': hashes, 'bytes': len(raw), 'sha256': checksum, 'file': file}
     temporary = output / 'public-embeddings.json.part'
     temporary.write_text(json.dumps(manifest, separators=(',', ':')) + '\n')

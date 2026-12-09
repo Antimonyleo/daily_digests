@@ -24,9 +24,10 @@ def restore_public_cache(destination: Path, base: str) -> bool:
             raise ValueError('Invalid public manifest root')
         filename = manifest.get('file', '')
         checksum = manifest.get('sha256', '')
-        if (not re.fullmatch(r'public-embeddings-[a-zA-Z0-9-]+\.f32', filename)
+        extension = filename.rsplit('.', 1)[-1] if isinstance(filename, str) else ''
+        if (not re.fullmatch(r'public-embeddings-[a-zA-Z0-9-]+\.(f16|f32)', filename)
                 or not isinstance(checksum, str) or not re.fullmatch(r'[a-f0-9]{64}', checksum)
-                or filename != f'public-embeddings-{checksum[:20]}.f32'
+                or filename != f'public-embeddings-{checksum[:20]}.{extension}'
                 or type(manifest.get('bytes')) is not int or not 0 <= manifest['bytes'] <= MAX_BYTES
                 or not isinstance(manifest.get('hashes'), list)
                 or not isinstance(manifest.get('signature'), str)):

@@ -601,8 +601,11 @@ once during the build using the same browser BGE export, tokenizer and pooling.
 A new visitor still computes their profile and uncovered papers locally. Reader
 interests, votes and query text are never uploaded for this optimization.
 
-The builder caps this cache at 10,000 documents and 16 MB of float32 vectors from
-the existing 21-day public snapshot. It binds vectors to model files, preprocessing
+The builder caps this cache at 10,000 documents and 16 MB of vectors from the
+existing 21-day public snapshot. Vectors are published at half precision
+(`float16-le`, `.f16`), half the download of 32-bit values; topic scores move by
+at most 2e-4, and replayed brews kept their picks and order. Older `.f32` caches
+are still read. It binds vectors to model files, preprocessing
 and dependency identity, and matches exact encoded text. Missing, changed,
 corrupt or incompatible assets fall back to ordinary local computation. The
 unfused GPU export, including its CPU fallback, does not mix these CPU vectors.
@@ -610,7 +613,7 @@ unfused GPU export, including its CPU fallback, does not mix these CPU vectors.
 Before building, CI restores the previous public cache with
 `uv run python browser/fetch_public_embeddings.py`. Local builds reuse
 `browser/.build-cache/public-embeddings/public-embeddings.json` and its referenced
-content-addressed `.f32` file. The bounded precompute checkpoints every 128 texts;
+content-addressed `.f16` (or older `.f32`) file. The bounded precompute checkpoints every 128 texts;
 a 20-minute limit retains valid partial progress and leaves missing work local.
 Missing Chromium or an unavailable public cache does not block a code hotfix.
 Inspect `assets/build-manifest.json` for actual computed/reused/missing coverage.

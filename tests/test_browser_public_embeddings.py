@@ -1,5 +1,6 @@
 """Public precomputation reuses exact browser vectors, never native caches."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -136,9 +137,10 @@ def test_interrupted_rebuild_computes_the_newest_articles_first(tmp_path, monkey
 def test_warm_refresh_reuses_compatible_public_vectors_and_keeps_bound(tmp_path):
     first = tmp_path / 'first'
     result = module.publish_vectors(first, public_snapshot(), 'cpu-fixture', vectors)
-    assert result['computed'] == 2 and result['bytes'] == 2 * 384 * 4
+    assert result['computed'] == 2 and result['bytes'] == 2 * 384 * 2
     manifest = json.loads((first / 'public-embeddings.json').read_text())
-    assert manifest['backend'] == 'browser-onnx' and manifest['dtype'] == 'float32-le'
+    assert manifest['backend'] == 'browser-onnx' and manifest['dtype'] == 'float16-le'
+    assert manifest['file'].endswith('.f16')
     assert 'PRIVATE_SENTINEL' not in json.dumps(manifest)
     second = tmp_path / 'second'
 
@@ -288,3 +290,44 @@ time.sleep(60)
         time.sleep(.02)
     else:
         pytest.fail('Timed-out public precompute left a running descendant')
+
+
+def test_a_cache_published_in_single_precision_is_reused_and_republished_in_half(tmp_path):
+    old = tmp_path / 'old'
+    old.mkdir()
+    texts = sorted(module.text_hash(text) for text in ['Today', 'Yesterday'])
+    matrix = np.zeros((2, 384), dtype='<f4')
+    matrix[0, 0] = 1
+    matrix[1, :2] = [0.6, 0.8]
+    raw = matrix.tobytes()
+    checksum = hashlib.sha256(raw).hexdigest()
+    (old / f'public-embeddings-{checksum[:20]}.f32').write_bytes(raw)
+    (old / 'public-embeddings.json').write_text(json.dumps({
+        'version': 1, 'public_only': True, 'signature': 'cpu-fixture', 'backend': 'browser-onnx',
+        'dimension': 384, 'dtype': 'float32-le', 'hashes': texts, 'bytes': len(raw),
+        'sha256': checksum, 'file': f'public-embeddings-{checksum[:20]}.f32'}))
+    reused = module.read_vectors(old / 'public-embeddings.json', 'cpu-fixture')
+    assert set(reused) == set(texts)
+    snapshot = {'public_only': True, 'sources': {'public': {'status': 'ok', 'items': [
+        {'title': 'Today'}, {'title': 'Yesterday'}]}}}
+    new = tmp_path / 'new'
+
+    def must_not_encode(texts):
+        raise AssertionError('Single-precision vectors must be reused')
+
+    report = module.publish_vectors(new, snapshot, 'cpu-fixture', must_not_encode,
+                                    previous=old / 'public-embeddings.json')
+    assert report['reused'] == 2 and report['bytes'] == 2 * 384 * 2
+    again = module.read_vectors(new / 'public-embeddings.json', 'cpu-fixture')
+    for key in texts:
+        assert np.abs(again[key] - reused[key]).max() < 2e-4
+
+
+def test_a_half_precision_size_or_extension_mismatch_is_rejected(tmp_path):
+    module.publish_vectors(tmp_path, public_snapshot(), 'cpu-fixture', vectors)
+    path = tmp_path / 'public-embeddings.json'
+    manifest = json.loads(path.read_text())
+    for change in ({'bytes': manifest['bytes'] * 2}, {'file': manifest['file'][:-4] + '.f32'},
+                   {'dtype': 'constructor'}):
+        path.write_text(json.dumps({**manifest, **change}))
+        assert module.read_vectors(path, 'cpu-fixture') == {}

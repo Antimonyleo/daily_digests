@@ -21,14 +21,15 @@ def module(monkeypatch):
     return loaded
 
 
-def public_fixture():
-    vector = np.zeros((1, 384), dtype='<f4')
+def public_fixture(dtype='float32-le'):
+    numpy_type, extension = {'float32-le': ('<f4', 'f32'), 'float16-le': ('<f2', 'f16')}[dtype]
+    vector = np.zeros((1, 384), dtype=numpy_type)
     vector[0, 0] = 1
     raw = vector.tobytes()
     manifest = {'version': 1, 'public_only': True, 'signature': 'fixture-model',
-                'backend': 'browser-onnx', 'dimension': 384, 'dtype': 'float32-le',
+                'backend': 'browser-onnx', 'dimension': 384, 'dtype': dtype,
                 'hashes': ['a' * 64], 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
-                'file': f'public-embeddings-{hashlib.sha256(raw).hexdigest()[:20]}.f32'}
+                'file': f'public-embeddings-{hashlib.sha256(raw).hexdigest()[:20]}.{extension}'}
     return manifest, raw
 
 
@@ -99,3 +100,11 @@ def test_invalid_download_preserves_last_valid_manifest(module, monkeypatch, tmp
     assert previous.read_text() == 'previous valid manifest'
     if defect == 'path':
         assert len(calls) == 1
+
+
+def test_half_precision_public_vectors_restore(module, monkeypatch, tmp_path):
+    manifest, raw = public_fixture('float16-le')
+    transport(monkeypatch, module, manifest, raw)
+    assert module.restore_public_cache(tmp_path, 'https://example.test/project') is True
+    assert (tmp_path / manifest['file']).read_bytes() == raw
+    assert json.loads((tmp_path / 'public-embeddings.json').read_text())['dtype'] == 'float16-le'
