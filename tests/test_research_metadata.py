@@ -90,7 +90,7 @@ def test_reference_retraction_metadata_does_not_retract_the_citing_article():
 @pytest.mark.parametrize("work_type,retracted,skip", [
     ("article", True, True), ("editorial", False, True), ("news", False, True),
     ("comment", False, True), ("erratum", False, True), ("retraction", False, True),
-    ("article", False, False), ("review", False, False),
+    ("paratext", False, True), ("article", False, False), ("review", False, False),
 ])
 def test_openalex_preserves_explicit_type_and_retraction(monkeypatch, work_type, retracted, skip):
     work = {"id": "https://openalex.org/W1", "title": "DNA nanostructure mechanism and method",

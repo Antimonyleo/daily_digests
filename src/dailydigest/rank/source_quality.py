@@ -470,6 +470,9 @@ def research_exclusion_metadata(row: Any) -> dict[str, Any]:
         "retraction of publication", "retraction notice", "expression of concern",
         "news and views", "news & views", "opinion",
         "research highlight", "research highlights",
+        # OpenAlex's type for issue front matter, such as Wiley's "Issue
+        # Information" pages, which RSS feeds list alongside papers.
+        "paratext",
     }
     rejected_types = sorted({
         value.strip().casefold()
