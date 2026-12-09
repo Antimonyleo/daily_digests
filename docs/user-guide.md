@@ -450,66 +450,14 @@ preserves explicit DOI fields/links and date provenance. New local run captures
 include the venue-impact weight, resolved enrichment inputs, and applied boosts;
 older captures retain their original selection replay scope.
 
-The experimental semantic-scope classifier compares specific core-interest
-anchors against contextual and off-interest anchors. It can abstain when text
-is thin, similarity is weak, or scope classes are too close. Multiple core
-facets can match; journal prestige and user usefulness grades are not classifier
-inputs. It is **offline only**, with no change to daily serving defaults:
-
-```bash
-uv run python scripts/experiment_scope.py --output /tmp/scope-benchmark.json
-uv run python scripts/experiment_scope.py --benchmark /tmp/labeled-scope.json \
-  --snapshot /tmp/ranking-snapshot.json --cache-db /tmp/digest-copy.db \
-  --output /tmp/scope-replay.json
-```
-
-The bundled 72-example corpus is fictional, independently authored development
-data. Thresholds use only its calibration split; the separate evaluation split
-reports abstentions, false core assignments, core retention, and facet accuracy.
-Custom corpora use the same schema in `tests/fixtures/research_scope_benchmark.json`.
-Keep paper families in one split and reader usefulness separate from scope labels.
-Known failure cases can use `evaluation_group: known_regression` so they remain
-distinct from newly sampled evaluation examples. `coverage_viable` only tests
-recall and coverage constraints; it does not certify precision or justify release.
-
-Optional replay requires an exported complete ranking snapshot and matching
-encoder signatures/canonical facet names. The cache is read-only; stale vectors
-are re-embedded locally without cache writes. A cached model must be available:
-network access is blocked. Reports refuse existing output files and configured
-production data/profile directories. Replay filters the full originally eligible
-research pool, then reruns the actual source caps, exploration and reading-mode
-selector, including replacements and shortfalls. Frozen upstream eligibility and
-rank scores are unchanged; this does not test a new retrieval or scoring pipeline.
-
-Initial October 2026 experiments did **not** justify enabling this classifier:
-synthetic thresholds rejected valid real papers, while provisional real-abstract
-calibration still produced many false core labels. Reports always retain
-`promotion_eligible: false`. Further work needs stronger article–interest
-discrimination and independent reader-grounded evaluation.
-
-The follow-up pairwise experiment uses an explicit local ONNX cross-encoder
-(`dailydigest.rank.cross_encoder.LocalCrossEncoder`) to score interest–article
-pairs. It never downloads models or calls a provider. Its raw logits are not
-relevance probabilities. A second fixed classifier learns scope classes from
-these query scores using standardized logistic regression; ambiguous labels are
-excluded, and thresholds use family-disjoint out-of-fold predictions. Facet
-labels still come from query matches and require separate evaluation.
-
-```bash
-uv run python scripts/experiment_pair_scope.py --benchmark /tmp/labeled-scope.json \
-  --scores /tmp/pair-scores.jsonl --manifest /tmp/scoring-manifest.json \
-  --snapshot /tmp/ranking-snapshot.json --output /tmp/pair-scope-report.json
-```
-
-The runner checks internal consistency of cached model, query, protocol and
-article fingerprints before fitting either arm; it does not independently
-authenticate model assets or protocol contents. Model assets must be provisioned explicitly for
-scoring; the experiment runner consumes previously computed local scores.
-Unknown annotations are reported separately from confirmed non-core errors.
-Benchmark validation also rejects cross-split long-title aliases, even when
-feed dates or abstract versions differ. Previously inspected examples belong in
-a separate regression group, not the fresh evaluation headline. These stronger
-local alternatives remain experimental: neither is enabled in daily ranking.
+Two scope experiments ran in October 2026: an embedding classifier that labelled
+papers core, context or off-interest, and a pairwise cross-encoder variant.
+Neither justified enabling: synthetic thresholds rejected valid real papers,
+while provisional real-abstract calibration still produced many false core
+labels. Their runners were removed in December 2026 and remain in git history;
+`rank/scope.py` and `rank/pair_scope.py` stay because the contribution reranker
+below uses them, and `tests/fixtures/research_scope_benchmark.json` remains the
+fictional corpus for the browser fixture.
 
 The contribution follow-up adds a small local text-evidence signal in
 `rank/contribution.py`. It distinguishes stated engineering/method contributions

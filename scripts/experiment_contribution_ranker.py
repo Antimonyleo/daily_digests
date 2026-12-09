@@ -17,15 +17,69 @@ from dailydigest.rank.contribution_ranker import fit_contribution_ranker
 from dailydigest.rank.pair_scope import pair_queries
 from dailydigest.rank.replay import frozen_selection, recorded_slate
 from dailydigest.rank.scope import fingerprint, scope_title_identity, validate_benchmark
-try:
-    from scripts.experiment_pair_scope import article_text, validate_scores
-except ModuleNotFoundError as exc:
-    if exc.name != "scripts":
-        raise
-    from experiment_pair_scope import article_text, validate_scores
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+# Cached-score validation, kept from the retired pair-scope experiment.
+def compact_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def article_text(row):
+    return (row.get("title") or "") + ". " + (row.get("abstract") or "")
+
+
+def validate_scores(rows, manifest, queries, required):
+    """Validate all cached rows, including unused superset rows, before fitting."""
+    expected_queries = [{"kind": q["label"], "facet": q["facet"] or None,
+                         "text": q["text"]} for q in queries]
+    if manifest.get("queries") != expected_queries or len(queries) != 24:
+        raise ValueError("Cached query order/text differs from the frozen definitions")
+    if manifest.get("query_sha256") != compact_hash(expected_queries):
+        raise ValueError("Cached query fingerprint mismatch")
+    model = manifest["model"]
+    assets = model.get("assets_sha256", {})
+    if (not {"onnx/model.onnx", "tokenizer.json", "config.json"} <= set(assets)
+            or any(not isinstance(v, str) or len(v) != 64 or any(c not in "0123456789abcdef" for c in v)
+                   for v in assets.values())
+            or model.get("score_kind") != "raw_logit"
+            or model.get("truncation") != "only_second"
+            or model.get("providers") != ["CPUExecutionProvider"]
+            or any(not model.get(key) for key in ("onnxruntime_version", "tokenizers_version", "padding"))
+            or any(type(model.get(key)) is not int or model[key] <= 0
+                   for key in ("max_length", "batch_size", "threads"))):
+        raise ValueError("Cached model needs complete local raw-logit asset/runtime provenance")
+    if model.get("fingerprint") != compact_hash({k: v for k, v in model.items() if k != "fingerprint"}):
+        raise ValueError("Cached model fingerprint mismatch")
+    protocol = manifest.get("protocol_sha256")
+    if not isinstance(protocol, str) or len(protocol) != 64 or any(c not in "0123456789abcdef" for c in protocol):
+        raise ValueError("A protocol fingerprint is required")
+    cached = {}
+    for row in rows:
+        iid = row["id"]
+        if not isinstance(iid, str) or not iid or iid in cached:
+            raise ValueError("Cached score IDs must be unique nonempty strings")
+        text = article_text(row)
+        if row.get("text") != text or row.get("text_sha256") != hashlib.sha256(text.encode()).hexdigest():
+            raise ValueError("Cached article text fingerprint mismatch")
+        if (row.get("query_sha256") != manifest["query_sha256"]
+                or row.get("protocol_sha256") != protocol
+                or row.get("model_fingerprint") != model["fingerprint"]):
+            raise ValueError("Cached row provenance mismatch")
+        values = np.asarray(row["raw_logits"], dtype=float)
+        if values.shape != (24,) or not np.isfinite(values).all():
+            raise ValueError("Cached logits must contain 24 finite scores")
+        cached[iid] = row
+    missing = set(required) - set(cached)
+    if missing:
+        raise ValueError(f"Cached scores missing {len(missing)} required documents")
+    if any(cached[iid]["text"] != text for iid, text in required.items()):
+        raise ValueError("Cached article differs from benchmark/snapshot text")
+    return cached
+
 LABELS = ("core", "context", "off_interest", "uncertain")
 WEIGHT = .7
 

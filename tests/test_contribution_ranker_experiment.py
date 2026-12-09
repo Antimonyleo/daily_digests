@@ -10,13 +10,14 @@ import sys
 import pytest
 
 from dailydigest.rank.scope import fingerprint
-from scripts.experiment_pair_scope import article_text, compact_hash, pair_queries
+from dailydigest.rank.pair_scope import pair_queries
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/experiment_contribution_ranker.py"
 spec = importlib.util.spec_from_file_location("contribution_experiment", SCRIPT)
 experiment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(experiment)
+article_text, compact_hash = experiment.article_text, experiment.compact_hash
 
 
 @pytest.fixture
