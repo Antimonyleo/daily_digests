@@ -312,6 +312,7 @@ async function initialize() {
     globalThis.browserHttpRequest = httpBridge.request;
     globalThis.browserHttpWait = httpBridge.wait;
     py.globals.set('public_source_url', new URL('./assets/public-sources.json', self.location.href).href);
+    py.globals.set('public_catchup_url', new URL('./assets/public-sources-catchup.json', self.location.href).href);
     await py.runPythonAsync('import network\nnetwork.install_httpx_transport()');
     await py.runPythonAsync(source);
     recoveryPy = py;
@@ -371,13 +372,20 @@ async function initialize() {
         message: formatComputeProgress(compute), compute });
       },
     });
-    const publicEmbeddings = createPublicEmbeddingCache({ signature: '__PUBLIC_EMBEDDING_SIGNATURE__',
-      backend: () => engine.cacheBackend, embed: texts => engine.embed(texts),
+    // Vectors for the catch-up file's older days are downloaded only after a
+    // returning reader's brew has used that file.
+    let catchUpActive = false;
+    const embeddingCache = (file, embed) => createPublicEmbeddingCache({ signature: '__PUBLIC_EMBEDDING_SIGNATURE__',
+      backend: () => engine.cacheBackend, embed,
       shouldCancel: () => Boolean(state.py.globals.get('browser_cancelled')()),
-      url: new URL('./assets/public-embeddings.json', self.location.href) });
+      url: new URL(`./assets/${file}`, self.location.href) });
+    const catchUpEmbeddings = embeddingCache('public-catchup-embeddings.json', texts => engine.embed(texts));
+    const publicEmbeddings = embeddingCache('public-embeddings.json',
+      texts => catchUpActive ? catchUpEmbeddings.embed(texts) : engine.embed(texts));
+    globalThis.browserUseCatchUpComparisons = () => { catchUpActive = true; };
     // Same arguments as the engine's own CPU load, so the session is the one it would create.
     const warmModel = () => { if (engine.device === 'wasm') cpuModel.warm({ device: 'wasm', dtype: 'fp32' }); };
-    state = { py, engine, semanticEngine, capabilities, publicEmbeddings, warmModel };
+    state = { py, engine, semanticEngine, capabilities, publicEmbeddings, catchUpEmbeddings, warmModel };
     globalThis.browserYield = () => new Promise(resolve => setTimeout(resolve, 0));
     globalThis.browserEmbed = texts => publicEmbeddings.embed(texts);
     globalThis.browserSemanticScore = async payload => {
@@ -432,7 +440,7 @@ async function prepareComputePackages() {
       if (deferredPackages.length) await state.py.loadPackage(deferredPackages);
       // Feed adapters are needed only for compute. Settings have been restored
       // before importing them, and installation happens once before queuing work.
-      await state.py.runPythonAsync('network.install_public_source_fallback(public_source_url)');
+      await state.py.runPythonAsync('network.install_public_source_fallback(public_source_url, catchup_url=public_catchup_url)');
       computePackagesReady = true;
     })().finally(() => { computePackagesPending = null; });
   }
@@ -503,7 +511,7 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'compute-status') {
       self.postMessage(response(data.id, JSON.stringify({ mode: computeMode, capabilities: state.capabilities,
         gpu: gpuProbe && { available: gpuProbe.available, reason: gpuProbe.reason, message: gpuProbe.message, info: gpuProbe.info },
-        device: state.engine.device, threads: state.engine.threads, stats: state.engine.stats, publicCache: state.publicEmbeddings?.stats,
+        device: state.engine.device, threads: state.engine.threads, stats: state.engine.stats, publicCache: state.publicEmbeddings?.stats, catchUpCache: state.catchUpEmbeddings?.stats,
         busy: jobRunning || Boolean(state.py.globals.get('has_jobs')()) })));
       return;
     }

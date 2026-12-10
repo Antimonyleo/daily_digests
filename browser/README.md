@@ -170,11 +170,17 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
   the digest date picker, progress/reconnect/cancellation, display controls and Pip.
 * Public feed collection: GitHub Actions gathers configured non-profile-driven
   RSS/arXiv metadata and the OpenAlex journal listings (PNAS, ACS, ChemRxiv)
-  every 8 hours. A listing holds its whole 5-day window, newest first; a reader's
-  shorter window is filtered from it and equals a direct fetch, and anything it
-  cannot answer exactly (a longer catch-up window, a capped collection that does
-  not reach far enough, a changed journal list) is fetched directly. Papers
-  indexed after a build appear with the next one. Matching successful records remain usable for
+  every 8 hours. bioRxiv, medRxiv and the listings are collected over 14 days.
+  The main snapshot keeps their last 5 days, which covers first and daily brews.
+  Days 6–14, with their shared vectors, go to `public-sources-catchup.json` and
+  `public-catchup-embeddings.json`. Only a reader returning after a longer gap
+  downloads them; their window is rebuilt exactly from both files. A reader's
+  window is filtered from the collection and equals a direct fetch, except that
+  a long bioRxiv window returns every posting, where a direct fetch stops at its
+  row cap. Anything else the files cannot answer exactly (a window over 14 days,
+  a capped collection that does not reach far enough, a changed journal list, a
+  missing catch-up file) is fetched directly. Papers indexed after a build
+  appear with the next one. Matching successful records remain usable for
   48 hours, with a freshness warning after 24 hours. Expired or failed records
   remain genuine source failures. Scheduled and manual refreshes require fresh
   coverage of every section and provider kind. A partially failed push can retain

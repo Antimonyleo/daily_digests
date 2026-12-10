@@ -94,7 +94,7 @@ jobs:
           mkdir -p browser/.build-cache
           curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources.json https://antimonyleo.github.io/daily_digests/assets/public-sources.json || rm -f browser/.build-cache/previous-public-sources.json
       - name: Collect and validate public source metadata
-        run: uv run python browser/collect_sources.py --output browser/.build-cache/public-sources.json --previous browser/.build-cache/previous-public-sources.json --event "${{ github.event_name }}" --days 21
+        run: uv run python browser/collect_sources.py --output browser/.build-cache/public-sources.json --previous browser/.build-cache/previous-public-sources.json --catchup-output browser/.build-cache/public-sources-catchup.json --event "${{ github.event_name }}" --days 21
       - name: Restore compatible public comparison cache
         run: uv run python browser/fetch_public_embeddings.py
       - name: Build static application

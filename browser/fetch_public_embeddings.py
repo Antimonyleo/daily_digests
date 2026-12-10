@@ -11,11 +11,11 @@ from urllib.request import urlopen
 from public_embeddings import MAX_BYTES, read_vectors
 
 
-def restore_public_cache(destination: Path, base: str) -> bool:
+def restore_public_cache(destination: Path, base: str, manifest_name: str = 'public-embeddings.json') -> bool:
     destination = Path(destination)
-    incoming = destination / 'public-embeddings.incoming.json'
+    incoming = destination / (manifest_name + '.incoming')
     try:
-        with urlopen(base.rstrip('/') + '/assets/public-embeddings.json', timeout=20) as response:
+        with urlopen(base.rstrip('/') + '/assets/' + manifest_name, timeout=20) as response:
             encoded = response.read(2_000_001)
         if len(encoded) > 2_000_000:
             raise ValueError('Manifest exceeds public cache budget')
@@ -45,11 +45,12 @@ def restore_public_cache(destination: Path, base: str) -> bool:
         # read_vectors returns an empty mapping for invalid empty manifests too.
         if not manifest['hashes']:
             raise ValueError('No public vectors to reuse')
-        incoming.replace(destination / 'public-embeddings.json')
+        incoming.replace(destination / manifest_name)
         print(f'Restored {len(manifest["hashes"])} public comparisons; build checks the current model signature.')
         return True
     except (OSError, ValueError, KeyError, TypeError):
-        print('::warning::Previous public comparisons unavailable; the build can compute missing vectors or use local browser fallback.')
+        print(f'::warning::Previous public comparisons ({manifest_name}) unavailable; the build can compute '
+              'missing vectors or use local browser fallback.')
         return False
     finally:
         try:
@@ -64,6 +65,8 @@ def main():
     parser.add_argument('--site', default='https://antimonyleo.github.io/daily_digests')
     args = parser.parse_args()
     restore_public_cache(args.destination, args.site)
+    # Older days for returning readers; absent before the first catch-up build.
+    restore_public_cache(args.destination, args.site, 'public-catchup-embeddings.json')
 
 
 if __name__ == '__main__':

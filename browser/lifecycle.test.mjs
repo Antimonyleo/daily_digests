@@ -118,7 +118,7 @@ test('calculation packages load once on demand, sharing concurrent preparation',
     state:{py:{loadPackage:async values=>order.push(Array.from(values)),
       runPythonAsync:async code=>order.push(code)}}});
   await Promise.all([prepare(),prepare()]);await prepare();
-  assert.deepEqual(order, [['scipy','scikit-learn'], 'network.install_public_source_fallback(public_source_url)']);
+  assert.deepEqual(order, [['scipy','scikit-learn'], 'network.install_public_source_fallback(public_source_url, catchup_url=public_catchup_url)']);
 });
 
 test('failed calculation-library loading is retryable before any job is queued', async () => {

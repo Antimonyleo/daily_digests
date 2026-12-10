@@ -311,3 +311,51 @@ def test_a_half_precision_size_or_extension_mismatch_is_rejected(tmp_path):
                    {'dtype': 'constructor'}):
         path.write_text(json.dumps({**manifest, **change}))
         assert module.read_vectors(path, 'cpu-fixture') == {}
+
+
+def test_catch_up_vectors_leave_out_main_articles_and_reuse_aged_ones(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('public_vector_catchup_build',
+        Path(__file__).resolve().parents[1] / 'browser/build.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    prototype = tmp_path / 'prototype'
+    model = prototype / 'assets/models/bge-small'
+    (model / 'onnx').mkdir(parents=True)
+    for name in module.MODEL_FILES:
+        (model / name).write_text('fixture')
+    (prototype / 'bge-tokenizer.mjs').write_text('fixture')
+    (prototype / 'package-lock.json').write_text('{}')
+    monkeypatch.setattr(builder, 'PROTO', prototype)
+    signature = module.embedding_signature(model, builder.HERE / 'compute.mjs',
+        prototype / 'bge-tokenizer.mjs', prototype / 'package-lock.json')
+    cache = tmp_path / 'cache' / 'public-embeddings'
+
+    def snapshot(*pairs):
+        return {'public_only': True, 'sources': {'public': {'status': 'ok', 'items': [
+            {'title': title, 'abstract': abstract} for title, abstract in pairs]}}}
+
+    # Yesterday: "Aged" was still recent, so it is in the main file; "Old" was older.
+    module.publish_vectors(cache, snapshot(('First', 'Abstract'), ('Second', ''), ('Aged', 'Paper')),
+                           signature, vectors)
+    module.publish_vectors(cache, snapshot(('Old', 'Preprint')), signature, vectors,
+                           manifest_name='public-catchup-embeddings.json')
+    site = tmp_path / 'site'
+    site.mkdir()
+    (site / 'worker.mjs').write_text("const signature = '__PUBLIC_EMBEDDING_SIGNATURE__';")
+
+    def no_browser(*args, **kwargs):
+        raise AssertionError('Every vector is in yesterday\'s caches')
+
+    monkeypatch.setattr(builder.subprocess, 'run', no_browser)
+    monkeypatch.setattr(builder.subprocess, 'Popen', no_browser)
+    catchup = snapshot(('Aged', 'Paper'), ('Second', ''), ('Old', 'Preprint'))
+    report = builder.publish_public_embeddings(site, public_snapshot(), model, 'unused/', 'unused/',
+                                               cache.parent, catchup)
+    main = json.loads((site / 'assets/public-embeddings.json').read_text())
+    older = json.loads((site / 'assets/public-catchup-embeddings.json').read_text())
+    # "Second" is in today's main file, so the catch-up file leaves it out.
+    assert set(older['hashes']) == {module.text_hash('Aged. Paper'), module.text_hash('Old. Preprint')}
+    assert not set(main['hashes']) & set(older['hashes'])
+    assert report['computed'] == 0 and report['catchup'] == {**report['catchup'], 'reused': 2,
+                                                            'computed': 0, 'complete': True}
+    assert json.loads((cache / 'public-catchup-embeddings.json').read_text()) == older

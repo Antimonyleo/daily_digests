@@ -158,12 +158,21 @@ def read_vectors(path, signature):
         return {}
 
 
-def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS):
-    """Compute only missing documents; a failed optional encoder leaves honest gaps."""
+def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS,
+                    manifest_name='public-embeddings.json', exclude=frozenset()):
+    """Compute only missing documents; a failed optional encoder leaves honest gaps.
+
+    ``previous`` is one earlier manifest or several (the main and catch-up
+    files: an article moves from one to the other as it ages). ``exclude``
+    holds hashes another published manifest already carries.
+    """
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    texts = public_texts(snapshot, max_documents=max_documents)
-    available = read_vectors(previous, signature) if previous else {}
+    texts = [text for text in public_texts(snapshot, max_documents=max_documents)
+             if text_hash(text) not in exclude]
+    available = {}
+    for path in ([previous] if isinstance(previous, (str, Path)) else previous or []):
+        available.update(read_vectors(path, signature))
     selected = {text_hash(text): text for text in texts}
     available = {key: value for key, value in available.items() if key in selected}
     reused = len(available)
@@ -194,10 +203,10 @@ def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_do
     manifest = {'version': 1, 'public_only': True, 'signature': signature,
                 'backend': 'browser-onnx', 'dimension': DIMENSION, 'dtype': PUBLISHED_DTYPE,
                 'hashes': hashes, 'bytes': len(raw), 'sha256': checksum, 'file': file}
-    temporary = output / 'public-embeddings.json.part'
+    temporary = output / (manifest_name + '.part')
     temporary.write_text(json.dumps(manifest, separators=(',', ':')) + '\n')
-    temporary.replace(output / 'public-embeddings.json')
+    temporary.replace(output / manifest_name)
     return {'documents': len(texts), 'published': len(hashes), 'reused': reused,
             'computed': len(hashes) - reused, 'missing': len(texts) - len(hashes),
             'bytes': len(raw), 'complete': len(hashes) == len(texts), 'warning': warning,
-            'signature': signature, 'manifest': 'assets/public-embeddings.json'}
+            'signature': signature, 'manifest': 'assets/' + manifest_name}

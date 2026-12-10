@@ -805,7 +805,7 @@ vm.runInContext(`
     capabilities: {summarize: ['api']}, provider_identities: {api: 'old-model-fingerprint'}};
   globalThis.browserCompanionSupports = backend => companion.capabilities.summarize.includes(backend);
   state = {py: {runPythonAsync: async code => {
-    assert.equal(code, 'network.install_public_source_fallback(public_source_url)');
+    assert.equal(code, 'network.install_public_source_fallback(public_source_url, catchup_url=public_catchup_url)');
     events.push('source-adapters');
   }, globals: {get: name => {
     if (name === 'selected_browser_backend') return () => 'api';

@@ -1,4 +1,5 @@
-"""Source kinds the browser deployment's daily public snapshot carries.
+"""Source kinds the browser deployment's daily public snapshot carries, and how
+its catch-up file rebuilds a longer preprint or journal-listing record.
 
 Kept free of imports so build tools can read it before settings are loaded.
 """
@@ -14,3 +15,30 @@ SNAPSHOT_PAGE_KINDS = frozenset({
     "keystone_events", "cshl_events", "nature_conferences", "wellcome_cs_events",
     "crs_events", "febs_events", "eci_events", "faseb_src_events",
 })
+
+
+def _merge_rows(recent, older, positions):
+    """Interleave older rows back at their recorded positions."""
+    total = len(recent) + len(older)
+    if (not isinstance(positions, list) or len(positions) != len(older)
+            or any(type(value) is not int for value in positions)
+            or positions != sorted(set(positions)) or (positions and not 0 <= positions[0] <= positions[-1] < total)):
+        raise ValueError("Invalid catch-up positions")
+    slots, recent_rows, older_rows = set(positions), iter(recent), iter(older)
+    return [next(older_rows) if index in slots else next(recent_rows) for index in range(total)]
+
+
+def merge_catchup(record, tail):
+    """The long record a returning reader replays, rebuilt from both files."""
+    if (not isinstance(tail, dict) or tail.get("kind") != record.get("kind")
+            or tail.get("fetched_at") != record.get("fetched_at") or record.get("carried_forward")
+            or not isinstance(tail.get("items"), list)):
+        raise ValueError("Catch-up record does not belong to this collection")
+    merged = {**record, "days": tail["days"], "window": tail["window"], "coverage": tail["coverage"],
+              "items": _merge_rows(record["items"], tail["items"], tail.get("positions"))}
+    if record["kind"] == "biorxiv":
+        if not isinstance(tail.get("withdrawals"), list):
+            raise ValueError("Catch-up record does not belong to this collection")
+        merged["withdrawals"] = _merge_rows(record["withdrawals"], tail["withdrawals"],
+                                            tail.get("withdrawal_positions"))
+    return merged

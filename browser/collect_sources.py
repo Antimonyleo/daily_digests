@@ -21,7 +21,7 @@ import time
 import yaml
 
 # Import-free, so settings stay unloaded until isolated_settings() runs.
-from dailydigest.snapshot_kinds import SNAPSHOT_PAGE_KINDS
+from dailydigest.snapshot_kinds import SNAPSHOT_PAGE_KINDS, merge_catchup
 
 # Public funding and event listings (``dailydigest.snapshot_kinds``). They are
 # identical for every reader, so the daily collection carries them whether or
@@ -33,9 +33,9 @@ PAGE_KINDS = set(SNAPSHOT_PAGE_KINDS)
 # Profile-driven and author-driven sources stay live.
 SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", "openalex_venues", *PAGE_KINDS}
 # OpenAlex journal listings (PNAS, ACS, ChemRxiv). Readers ask for the newest
-# 120 papers of their window (min_window_days, 4). The build collects the whole
-# 5-day window, uncapped, newest first, so a reader's window is a filter and a
-# prefix of it. Papers indexed after the build wait for the next one, as RSS
+# 120 papers of their window (min_window_days, 4). The main snapshot holds the
+# whole 5-day window, uncapped, newest first, so a reader's window is a filter
+# and a prefix of it. Papers indexed after the build wait for the next one, as RSS
 # papers do; readers compare no listing paper in their own browser.
 VENUE_DAYS = 5
 VENUE_COLLECTION_ITEMS = 1000
@@ -44,11 +44,16 @@ VENUE_COLLECTION_ITEMS = 1000
 REQUIRED_KINDS = {"rss", "arxiv"}
 # bioRxiv/medRxiv posting-date window. Readers request min_window_days (4) on
 # first and daily brews; 5 days covers that from a snapshot made the previous
-# UTC day. Longer catch-up windows are detected and fetched directly.
+# UTC day. Longer windows use the catch-up file below.
 PREPRINT_DAYS = 5
-# Collect the whole window. Readers re-apply the native 2,000-row cap
-# themselves (falling back when it would apply), so CI must not truncate.
+# Collect the whole window. A direct fetch stops at 2,000 rows, oldest first;
+# readers of the complete snapshot get every posting instead.
 PREPRINT_COLLECTION_ROWS = 8000
+# Preprints and journal listings are collected over a longer window. The main
+# snapshot keeps the reader window above; the older days go to a separate
+# catch-up file that only a reader returning after a longer gap downloads.
+CATCHUP_DAYS = 14
+CATCHUP_KINDS = {"biorxiv", "openalex_venues"}
 IDENTITY_FIELDS = ("kind", "section", "url", "category", "server", "days", "venue_ids", "openalex_types")
 
 
@@ -153,9 +158,10 @@ def collect(specs, days=21, adapters=None, now=None):
             if spec.kind in PAGE_KINDS:
                 adapters.setdefault(spec.kind, lambda spec=spec: dispatch_source(spec))
     now = now or (lambda: datetime.now(timezone.utc))
+    catchup = {}
 
     def fetch(spec):
-        window = {"biorxiv": PREPRINT_DAYS, "openalex_venues": VENUE_DAYS}.get(spec.kind, days)
+        window = CATCHUP_DAYS if spec.kind in CATCHUP_KINDS else days
         record = {"kind": spec.kind, "section": spec.section, "url": spec.url,
                   "category": spec.category, "days": window, "fetched_at": None}
         if spec.kind == "biorxiv":
@@ -172,9 +178,14 @@ def collect(specs, days=21, adapters=None, now=None):
                 fields = {"items": [item.model_dump(mode="json")
                                     for item in adapter.fetch(spec, days=window)]}
             record.update(status="ok", fetched_at=now().isoformat(), **fields)
+            if spec.kind in CATCHUP_KINDS:
+                record, older = split_catchup(record, MAIN_DAYS[spec.kind])
+                catchup[spec.name] = older
         except Exception as exc:
             record.update(status="error", attempted_at=now().isoformat(), items=[],
                           error=f"{type(exc).__name__}: {exc}"[:500])
+            if spec.kind in CATCHUP_KINDS:
+                record["days"] = MAIN_DAYS[spec.kind]
         return spec.name, record
 
     # Publishers are independent; arXiv requests remain sequential and polite.
@@ -195,8 +206,95 @@ def collect(specs, days=21, adapters=None, now=None):
     pages = [spec for spec in specs if spec.kind in PAGE_KINDS]
     with ThreadPoolExecutor(max_workers=4) as pool:
         sources.update(dict(pool.map(fetch, pages)))
-    return {"version": 1, "generated_at": now().isoformat(), "days": days,
-            "public_only": True, "sources": sources}
+    generated = now().isoformat()
+    return {"version": 1, "generated_at": generated, "days": days,
+            "public_only": True, "sources": sources,
+            "catchup": {"version": 1, "generated_at": generated, "days": CATCHUP_DAYS,
+                        "public_only": True, "sources": catchup}}
+
+
+MAIN_DAYS = {"biorxiv": PREPRINT_DAYS, "openalex_venues": VENUE_DAYS}
+
+
+def _row_date(row, field):
+    value = row.get(field) if field else row
+    return value[:10] if isinstance(value, str) and value else None
+
+
+def split_catchup(record, days):
+    """Split one long collection into the reader-window record and its older rows.
+
+    The window record is what a collection of ``days`` would hold. Older rows
+    keep their positions, so a returning reader rebuilds the long record exactly
+    and everyone else downloads only the recent days.
+    """
+    end = datetime.fromisoformat(record["window"]["to"]).date()
+    start = (end - timedelta(days=days)).isoformat()
+
+    def split(rows, field):
+        recent, older, positions = [], [], []
+        for index, row in enumerate(rows):
+            day = _row_date(row, field)
+            if day is not None and day < start:
+                older.append(row)
+                positions.append(index)
+            else:
+                recent.append(row)
+        return recent, older, positions
+
+    items, older_items, item_positions = split(record["items"], "published_at")
+    tail = {"kind": record["kind"], "status": "ok", "fetched_at": record["fetched_at"], "days": record["days"],
+            "window": record["window"], "coverage": record["coverage"],
+            "items": older_items, "positions": item_positions}
+    coverage = dict(record["coverage"])
+    if record["kind"] == "biorxiv":
+        withdrawals, tail["withdrawals"], tail["withdrawal_positions"] = split(
+            record["withdrawals"], "date")
+        coverage["dates"] = {key: value for key, value in coverage["dates"].items() if key >= start}
+        fetched = sum(value["entries"] for value in [*coverage["dates"].values(), coverage["undated"]])
+        coverage.update(fetched_count=fetched, total_available=fetched)
+    else:
+        withdrawals = None
+        dates = [_row_date(row, "published_at") for row in items]
+        capped = coverage["stop_reason"] == "item_cap"
+        if capped and (coverage.get("oldest_publication_date") or start) < start:
+            capped = False  # the cap fell before this window began
+        coverage.update(fetched_count=len(items), total_available=None if capped else len(items),
+                        oldest_publication_date=coverage["oldest_publication_date"] if capped
+                        else min(dates, default=None))
+        if not capped:
+            coverage.update(exhausted=True, truncated=False, stop_reason="exhausted")
+    recent = {**record, "days": days, "window": {"from": start, "to": record["window"]["to"]},
+              "coverage": coverage, "items": items}
+    if withdrawals is not None:
+        recent["withdrawals"] = withdrawals
+    return recent, tail
+
+
+def validate_catchup(catchup, report, *, now=None):
+    """Keep only older rows that rebuild a valid long record with the published one."""
+    now = now or datetime.now(timezone.utc)
+    if (not isinstance(catchup, dict) or catchup.get("version") != 1
+            or catchup.get("public_only") is not True or not isinstance(catchup.get("sources"), dict)):
+        raise ValueError("Invalid catch-up snapshot")
+    kept = {}
+    for name, tail in catchup["sources"].items():
+        record = report.get("sources", {}).get(name)
+        try:
+            if not isinstance(record, dict) or record.get("status") != "ok":
+                continue
+            if _validate_record(name, merge_catchup(record, tail), now=now):
+                kept[name] = tail
+        except (ValueError, TypeError, KeyError):
+            continue
+    result = {**catchup, "sources": kept}
+    decisions = catchup.get("language_decisions")
+    if decisions is not None:
+        from dailydigest.dedupe import language_decisions_status
+
+        if language_decisions_status(decisions) in {"absent", "malformed"}:
+            result.pop("language_decisions")
+    return result
 
 
 def fill_abstracts(report, get_json=None):
@@ -509,19 +607,38 @@ def publish(report, output, *, now=None, allow_carry_forward=False):
     return summary
 
 
+def publish_catchup(catchup, report, output, *, now=None):
+    """Write the older days that match the published records; optional, never blocking."""
+    output = Path(output)
+    try:
+        catchup = validate_catchup(with_language_decisions(catchup), report, now=now)
+        temporary = output.with_suffix(output.suffix + ".pending")
+        temporary.write_text(json.dumps(catchup, ensure_ascii=False) + "\n")
+        os.replace(temporary, output)
+        return {"sources": len(catchup["sources"]),
+                "items": sum(len(tail["items"]) for tail in catchup["sources"].values())}
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        output.unlink(missing_ok=True)
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", default="config/sources.yaml")
     parser.add_argument("--output", required=True)
     parser.add_argument("--days", type=int, default=21, choices=range(1, 91))
     parser.add_argument("--previous", type=Path, help="Previous public snapshot for validated partial carryforward")
+    parser.add_argument("--catchup-output", type=Path,
+                        help="Where to write the older preprint and journal-listing days")
     parser.add_argument("--event", choices=("push", "schedule", "workflow_dispatch"),
                         default="workflow_dispatch", help="Push deployments may retain a recent validated snapshot")
     args = parser.parse_args()
     sources_path, output = Path(args.sources).resolve(), Path(args.output).resolve()
     scratch = Path(tempfile.mkdtemp(prefix="dailydigest-public-sources-"))
     with isolated_settings(scratch):
-        report = fill_abstracts(collect(public_specs(sources_path), args.days))
+        report = collect(public_specs(sources_path), args.days)
+        catchup = report.pop("catchup", None)
+        report = fill_abstracts(report)
     try:
         previous = None
         if args.previous and args.previous.is_file():
@@ -531,6 +648,8 @@ def main():
                 previous = None
         report = with_language_decisions(prepare_publication(report, previous, event=args.event))
         summary = publish(report, output, allow_carry_forward=args.event == "push")
+        if args.catchup_output and catchup is not None:
+            summary["catchup"] = publish_catchup(catchup, report, args.catchup_output)
     except ValueError as exc:
         print(json.dumps({"status": "rejected", "error": str(exc), "failures": {
             name: source.get("error") for name, source in report.get("sources", {}).items()

@@ -209,6 +209,20 @@ def validate_public_snapshot(path: Path) -> dict:
     return validator.validate_report(snapshot, allow_carry_forward=True)
 
 
+def catchup_snapshot(path: Path, snapshot: dict) -> dict | None:
+    """Older days that rebuild valid records with the published snapshot; optional."""
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("public_snapshot_validator", HERE / "collect_sources.py")
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    try:
+        catchup = validator.validate_catchup(json.loads(path.read_text()), snapshot)
+    except ValueError:
+        return None
+    return catchup if catchup["sources"] else None
+
+
 def relocate_runtime(output: Path, dependency_id: str) -> str:
     """Content-address transitive JS/WASM/package URLs without duplicating assets."""
     relative = f"runtime/{dependency_id}/node_modules/"
@@ -231,7 +245,7 @@ def public_source_summary(snapshot: dict) -> dict:
             'carried_forward_sources': sum(bool(row.get('carried_forward')) for row in healthy)}
 
 
-def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path, cache):
+def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path, cache, catchup=None):
     """Use exact browser CPU inference; reuse a compatible prior public cache.
 
     Missing Chromium or an interrupted optional precompute retains compatible
@@ -247,6 +261,7 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
     if snapshot is None:
         return {'published': 0, 'complete': False, 'warning': 'No public source snapshot; using local comparisons.'}
     previous = cache / 'public-embeddings/public-embeddings.json'
+    previous_catchup = cache / 'public-embeddings/public-catchup-embeddings.json'
 
     def infer(texts):
         job = cache / 'public-embedding-jobs' / uuid.uuid4().hex
@@ -271,20 +286,28 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
         return np.frombuffer(result.read_bytes(), dtype='<f4').reshape(-1, helper.DIMENSION)
 
     report = helper.publish_vectors(
-        output / 'assets', snapshot, signature, infer, previous=previous)
+        output / 'assets', snapshot, signature, infer, previous=[previous, previous_catchup])
     if not report['complete']:
         # Readers still get correct results, only slower; say so where a maintainer looks.
         print(f"::warning::Shared comparisons cover {report['published']} of {report['documents']} "
               f"public articles ({report['warning'] or 'no reason recorded'}). Readers compare the rest "
               "in their own browser, so first brews are slower until a later build completes them.",
               file=sys.stderr)
-    # Content-addressed binary first, manifest last; incomplete pairs fail closed.
-    manifest = json.loads((output / 'assets/public-embeddings.json').read_text())
-    previous.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(output / 'assets' / manifest['file'], previous.parent / manifest['file'])
-    temporary = previous.with_suffix('.json.part')
-    shutil.copyfile(output / 'assets/public-embeddings.json', temporary)
-    temporary.replace(previous)
+    if catchup is not None:
+        # Older days for returning readers; articles the main file holds are left out.
+        main_hashes = frozenset(json.loads((output / 'assets/public-embeddings.json').read_text())['hashes'])
+        report['catchup'] = helper.publish_vectors(
+            output / 'assets', catchup, signature, infer, previous=[previous, previous_catchup],
+            manifest_name='public-catchup-embeddings.json', exclude=main_hashes)
+    for kept in ([previous, previous_catchup] if catchup is not None else [previous]):
+        # Content-addressed binary first, manifest last; incomplete pairs fail closed.
+        published = output / 'assets' / kept.name
+        manifest = json.loads(published.read_text())
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(output / 'assets' / manifest['file'], kept.parent / manifest['file'])
+        temporary = kept.with_suffix('.json.part')
+        shutil.copyfile(published, temporary)
+        temporary.replace(kept)
     print(json.dumps({'public_embeddings': report}))
     return report
 
@@ -458,15 +481,19 @@ def build(output: Path) -> dict:
     model_path, model_id = relocate_models(output)
     semantic_model = semantic_model_files(output, cache)
     public_snapshot = cache / "public-sources.json"
-    snapshot = None
+    snapshot = catchup = None
     if public_snapshot.is_file():
         validate_public_snapshot(public_snapshot)
         shutil.copyfile(public_snapshot, assets / "public-sources.json")
         snapshot = json.loads(public_snapshot.read_text())
+        catchup = catchup_snapshot(cache / "public-sources-catchup.json", snapshot)
+        if catchup is not None:
+            (assets / "public-sources-catchup.json").write_text(json.dumps(catchup, ensure_ascii=False) + "\n")
     dependency_id = hashlib.sha256((PROTO / "package-lock.json").read_bytes()
                                    + (runtime / "pyodide-lock.json").read_bytes()).hexdigest()[:16]
     runtime_path = relocate_runtime(output, dependency_id)
-    public_embeddings = publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path, cache)
+    public_embeddings = publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path,
+                                                  cache, catchup)
     # GitHub Pages must serve the node_modules directory without Jekyll filtering.
     (output / ".nojekyll").write_text("")
     release_inputs = {"source_hashes": manifest,
@@ -478,7 +505,8 @@ def build(output: Path) -> dict:
         "dependencies": hashlib.sha256((assets / "dependencies.json").read_bytes()).hexdigest(),
         "semantic_model": semantic_model, "public_embeddings": {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(assets.glob('public-embeddings*')) if path.is_file()},
+            for path in sorted([*assets.glob('public-embeddings*'), *assets.glob('public-catchup-embeddings*')])
+            if path.is_file()},
         "browser_lock": hashlib.sha256((PROTO / "package-lock.json").read_bytes()).hexdigest()}
     build_id = hashlib.sha256(json.dumps(release_inputs, sort_keys=True).encode()).hexdigest()[:16]
     app_inputs = {key: value for key, value in release_inputs.items() if key != "public_embeddings"}
@@ -494,6 +522,8 @@ def build(output: Path) -> dict:
               "python_bytecode": python_bytecode,
               "public_embeddings": public_embeddings,
               "public_sources": public_source_summary(snapshot or {}),
+              "public_catchup": catchup and {"sources": len(catchup["sources"]), "items": sum(
+                  len(tail["items"]) for tail in catchup["sources"].values())},
               "private_data_included": False,
               "source_hashes": manifest, "pyodide": "0.28.3", "bytes": total,
               "gpu_model": {"publisher": "Xenova/bge-small-en-v1.5", "revision": GPU_MODEL_REVISION,

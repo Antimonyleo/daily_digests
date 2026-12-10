@@ -202,7 +202,30 @@ def install_httpx_transport():
     httpx.Client.send = send
 
 
-def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
+def _same_origin_json(url):
+    from js import location
+    from urllib.parse import urljoin, urlparse
+
+    target = urljoin(str(location.href), url)
+    parsed, current = urlparse(target), urlparse(str(location.href))
+    if (parsed.scheme, parsed.netloc) != (current.scheme, current.netloc):
+        raise RuntimeError("Public source snapshot must have the worker's origin")
+    with httpx.Client(follow_redirects=False, timeout=20) as client:
+        response = client.get(target, headers={"Cache-Control": "no-cache"})
+        response.raise_for_status()
+        return json.loads(response.content)
+
+
+def _use_catchup_comparisons():
+    try:
+        from js import browserUseCatchUpComparisons
+    except ImportError:
+        return
+    browserUseCatchUpComparisons()
+
+
+def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=None,
+                                   catchup_loader=None, on_catchup=None, now=None):
     """Use public metadata up to 48 hours old, then try direct fetching.
 
     The worker supplies a same-origin asset URL; no reader information is sent.
@@ -210,6 +233,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
     source normally so existing pipeline coverage gates remain authoritative.
     bioRxiv/medRxiv records replay the native adapter for the reader's window and
     fall back to a direct fetch when that replay could differ from native output.
+    A reader whose window starts before a preprint or listing record's loads the
+    catch-up file once, which holds the older days of the same collection.
     """
     from dailydigest.dedupe import register_language_decisions
     from dailydigest.ingest import biorxiv
@@ -218,25 +243,58 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
     from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.ingest.rss import RSSSource
     from dailydigest.models import Item
+    from dailydigest.snapshot_kinds import merge_catchup
 
     if loader is None:
         def loader():
-            from js import location
-            from urllib.parse import urljoin, urlparse
-
-            target = urljoin(str(location.href), snapshot_url)
-            parsed, current = urlparse(target), urlparse(str(location.href))
-            if (parsed.scheme, parsed.netloc) != (current.scheme, current.netloc):
-                raise RuntimeError("Public source snapshot must have the worker's origin")
-            with httpx.Client(follow_redirects=False, timeout=20) as client:
-                response = client.get(target, headers={"Cache-Control": "no-cache"})
-                response.raise_for_status()
-                return json.loads(response.content)
+            return _same_origin_json(snapshot_url)
+    if catchup_loader is None and catchup_url:
+        def catchup_loader():
+            return _same_origin_json(catchup_url)
+    on_catchup = on_catchup or _use_catchup_comparisons
 
     clock = now or (lambda: datetime.now(timezone.utc))
     cached = None
     cache_attempted_at = None
     refresh_error = None
+    catchup = {"for": None, "data": None, "error": None}
+
+    def register_decisions():
+        # Optional CI language decisions; another rule version or a malformed
+        # map is ignored entirely and the detector runs. Catch-up decisions
+        # join the main map only under the same rule.
+        main = cached.get("language_decisions")
+        extra = (catchup["data"] or {}).get("language_decisions") if catchup["for"] == cached.get("generated_at") else None
+        if (isinstance(main, dict) and isinstance(extra, dict)
+                and main.get("rule_version") == extra.get("rule_version")
+                and isinstance(main.get("allowed"), dict) and isinstance(extra.get("allowed"), dict)):
+            main = {**main, "allowed": {**main["allowed"], **extra["allowed"]}}
+        register_language_decisions(main)
+
+    def catchup_record(name, record):
+        """This record with its older days, or unchanged if they are unavailable."""
+        if catchup_loader is None:
+            return record
+        if catchup["for"] != cached.get("generated_at"):
+            # Once per main snapshot; a failure is not retried until it changes.
+            catchup.update({"for": cached.get("generated_at"), "data": None, "error": None})
+            try:
+                data = catchup_loader()
+                if (not isinstance(data, dict) or data.get("version") != 1
+                        or data.get("public_only") is not True or not isinstance(data.get("sources"), dict)):
+                    raise RuntimeError("Invalid catch-up snapshot")
+                catchup["data"] = data
+                register_decisions()
+                on_catchup()
+            except Exception as exc:
+                catchup["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        tail = (catchup["data"] or {}).get("sources", {}).get(name)
+        if tail is None:
+            return record
+        try:
+            return merge_catchup(record, tail)
+        except (ValueError, TypeError, KeyError):
+            return record
 
     def snapshot_items(spec, days):
         nonlocal cached, cache_attempted_at, refresh_error
@@ -254,9 +312,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
                         or not isinstance(refreshed.get("sources"), dict)):
                     raise RuntimeError("Invalid public source snapshot manifest")
                 cached, refresh_error = refreshed, None
-                # Optional CI language decisions; another rule version or a
-                # malformed map is ignored entirely and the detector runs.
-                register_language_decisions(refreshed.get("language_decisions"))
+                register_decisions()
             except Exception as exc:
                 refresh_error = f"{type(exc).__name__}: {exc}"[:500]
         if cached is None:
@@ -277,6 +333,11 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
         age = instant - fetched
         if age > timedelta(hours=48) or age < -timedelta(minutes=5):
             raise RuntimeError(f"Public source snapshot stale or future-dated for {spec.name}")
+        if spec.kind in {"biorxiv", "openalex_venues"}:
+            window = record.get("window") or {}
+            start = (instant.date() - timedelta(days=max(1, days))).isoformat()
+            if isinstance(window.get("from"), str) and window["from"] > start:
+                record = catchup_record(spec.name, record)
         requested_cap = None
         if spec.kind == "arxiv":
             # Native arXiv expands a result count, not a publication-date
@@ -321,9 +382,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
             raise RuntimeError(f"Public source snapshot window too short for {spec.name}")
         counts = [value for key, value in (coverage.get("dates") or {}).items() if start <= key <= end]
         entries = sum(value["entries"] for value in counts)
-        # Native fetch stops paging at its row cap. Never claim that outcome.
-        if entries >= biorxiv._MAX_ROWS:
-            raise RuntimeError(f"Public source snapshot window exceeds the native row cap for {spec.name}")
+        # A direct fetch stops at its row cap, oldest postings first, so a long
+        # window would lose the newest. The snapshot is complete: return all.
         selected = [item for item in items if item.published_at is not None
                     and start <= item.published_at.date().isoformat() <= end]
         withdrawals = [Item.model_validate(row["item"]) for row in record.get("withdrawals") or []
@@ -420,6 +480,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
                 return items
             except Exception as snapshot_error:
                 fallback = {"snapshot_error": str(snapshot_error)[:500], "transport": "direct"}
+                if catchup["error"]:
+                    fallback["catchup_error"] = catchup["error"]
                 if refresh_error:
                     fallback["snapshot_refresh_error"] = refresh_error
                 self.last_fetch_diagnostics = dict(fallback)

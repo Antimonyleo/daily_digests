@@ -357,17 +357,21 @@ def test_capped_collection_falls_back(monkeypatch, api):
     assert "truncated or capped" in _fallback(source, api)
 
 
-def test_window_reaching_the_native_row_cap_falls_back_to_native_truncation(monkeypatch, api):
+def test_window_past_the_native_row_cap_replays_every_posting(monkeypatch, api):
+    """A direct fetch stops at its row cap, oldest first, losing the newest postings."""
     report = collect_snapshot(monkeypatch, api)
-    monkeypatch.setattr(biorxiv, "_MAX_ROWS", 4)
     at = CI_NOW + timedelta(hours=9)
-    expected, direct = native(monkeypatch, at, spec(), 4)
+    complete, _ = native(monkeypatch, at, spec(), 4)
+    monkeypatch.setattr(biorxiv, "_MAX_ROWS", 4)
+    capped, direct = native(monkeypatch, at, spec(), 4)
     assert direct.last_fetch_diagnostics["queries"][0]["stop_reason"] == "item_cap"
+    assert len(capped) < len(complete)
     api.calls.clear()
     source = reader(monkeypatch, report, at)
-    assert dumps(source.fetch(spec(), days=4)) == dumps(expected)
-    assert "row cap" in _fallback(source, api)
-    assert source.last_fetch_diagnostics["queries"][0]["truncated"] is True
+    assert dumps(source.fetch(spec(), days=4)) == dumps(complete)
+    assert api.calls == []
+    assert source.last_fetch_diagnostics["transport"] == "public_snapshot"
+    assert source.last_fetch_diagnostics["queries"][0]["exhausted"] is True
 
 
 def test_undated_entries_cannot_be_replayed(monkeypatch, api):
@@ -443,3 +447,62 @@ def test_public_embeddings_cover_every_replayable_preprint_text(monkeypatch, api
     # ...including superseded revisions, while withdrawal notices are not embedded.
     assert len(texts) == 9
     assert not any(text.startswith("WITHDRAWN") for text in texts)
+
+
+def _older_postings(api):
+    """Two weeks of history: a revision across the 5-day boundary, an old withdrawal."""
+    rows = api.rows["biorxiv"]
+    older = [entry("2026.10.14.000020", "2026-10-14"), entry("2026.10.15.000021", "2026-10-15"),
+             entry("2026.10.16.000022", "2026-10-16", category="neuroscience"),
+             entry("2026.10.18.000021", "2026-10-18", "2", kind="withdrawn",
+                   title="WITHDRAWN: Preprint 2026.10.15.000021"),
+             entry("2026.10.19.000023", "2026-10-19")]
+    older[3]["doi"] = "10.1101/2026.10.15.000021"
+    revision = entry("2026.10.25.000020", "2026-10-25", "2")
+    revision["doi"] = "10.1101/2026.10.14.000020"
+    rows[:0] = older
+    rows.insert(len(rows) - 1, revision)
+
+
+def catchup_reader(monkeypatch, report, at, signals):
+    monkeypatch.setattr(biorxiv, "datetime", frozen(at))
+    main = {key: value for key, value in report.items() if key != "catchup"}
+    network.install_public_source_fallback(
+        SNAPSHOT_URL, loader=lambda: deepcopy(main),
+        catchup_loader=lambda: collector.with_language_decisions(deepcopy(report["catchup"])),
+        on_catchup=lambda: signals.append(True), now=lambda: at)
+    return BiorxivSource()
+
+
+@pytest.mark.parametrize("hours_later,days", [(0, 6), (0, 9), (0, 14), (9, 7), (9, 12)])
+def test_returning_reader_replays_older_postings_from_the_catch_up_file(monkeypatch, api, hours_later, days):
+    _older_postings(api)
+    report = collect_snapshot(monkeypatch, api)
+    recent = report["sources"]["biorxiv (recent)"]
+    assert recent["days"] == 5 and recent["window"]["from"] == "2026-10-21"
+    assert all(row["published_at"][:10] < "2026-10-21"
+               for row in report["catchup"]["sources"]["biorxiv (recent)"]["items"])
+    at = CI_NOW + timedelta(hours=hours_later)
+    expected, direct = native(monkeypatch, at, spec(), days)
+    api.calls.clear()
+    signals = []
+    source = catchup_reader(monkeypatch, report, at, signals)
+    assert dumps(source.fetch(spec(), days=days)) == dumps(expected)
+    assert dumps(source.last_fetch_withdrawals) == dumps(direct.last_fetch_withdrawals)
+    assert api.calls == [] and source.last_fetch_diagnostics["transport"] == "public_snapshot"
+    assert signals == [True]
+
+
+def test_catch_up_language_decisions_join_the_main_map(monkeypatch, api):
+    from dailydigest import dedupe
+
+    _older_postings(api)
+    report = collect_snapshot(monkeypatch, api)
+    signals = []
+    source = catchup_reader(monkeypatch, report, CI_NOW, signals)
+    source.fetch(spec(), days=4)
+    recent_only = len(dedupe._registered_language_decisions[0])
+    source.fetch(spec(), days=12)
+    extra = collector.with_language_decisions(report["catchup"])["language_decisions"]["allowed"]
+    assert extra and len(dedupe._registered_language_decisions[0]) == len(
+        {**report["language_decisions"]["allowed"], **extra}) > recent_only
