@@ -91,7 +91,7 @@ def test_quality_adjustments_clip_after_freshness_bonus(monkeypatch):
     from dailydigest.rank import ranker as ranker_mod
 
     row = _make_selectable_row("Fresh high-confidence paper")
-    monkeypatch.setattr(ranker_mod, "quality_adjusted_score", lambda _row, _base: 1.0)
+    monkeypatch.setattr(ranker_mod, "quality_adjusted_score", lambda _row, _base, **_: 1.0)
     monkeypatch.setattr(ranker_mod, "_freshness_penalty", lambda _row: -0.05)
 
     scores, features = _apply_quality_adjustments_with_features(
@@ -1218,7 +1218,7 @@ def test_public_scorer_no_signal_order_and_cold_start(monkeypatch, vote_count):
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([
         [{1: 0.9, 2: 0.6, 3: 0.2}[row.id]] for row in rows
     ], dtype=np.float32))
-    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base: base)
+    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base, **_: base)
     monkeypatch.setattr(ranker, "_freshness_penalty", lambda _row: 0.0)
     calls = []
     def no_exemplars(rows):
@@ -1285,7 +1285,7 @@ def test_public_scorer_invalid_preference_falls_back(monkeypatch, preference):
     monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "hybrid_knn")
     monkeypatch.setattr(ranker, "_vote_count", lambda: 30)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([[0.2], [0.9]]))
-    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base: base)
+    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base, **_: base)
     monkeypatch.setattr(ranker, "_freshness_penalty", lambda _row: 0.0)
     monkeypatch.setattr(votes, "knn_preference_scores", lambda rows: preference)
     scored, features = ranker.score_items_with_features(items, np.ones(1), [])
@@ -1302,7 +1302,7 @@ def test_preference_fusion_preserves_quality_and_explicit_penalties(monkeypatch)
     monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "hybrid_knn")
     monkeypatch.setattr(ranker, "_vote_count", lambda: 30)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([[0.9], [0.8], [0.7]]))
-    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base: base)
+    monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base, **_: base)
     monkeypatch.setattr(ranker, "_freshness_penalty", lambda _row: 0.0)
     monkeypatch.setattr(votes, "knn_preference_scores", lambda rows: np.array([0.1, 0.2, 0.9]))
     _scored, features = ranker.score_items_with_features(items, np.ones(1), ["avoided"])

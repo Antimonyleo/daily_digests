@@ -22,6 +22,7 @@ from ..store import ItemRow, item_metadata
 from .embedding_cache import embed_item_rows, item_text
 from .source_quality import (
     RANKER_VERSION,
+    _research_quality_weight,
     is_high_quality_journal_source,
     is_low_impact_research,
     is_preprint_source,
@@ -672,6 +673,7 @@ def _apply_quality_adjustments_with_features(
 ) -> tuple[list[float], ScoreFeatureMap]:
     texts = [_item_text(r) for r in items]
     terms_lc = [t.lower() for t in downweight_terms if t and t.strip()]
+    quality_weight = _research_quality_weight()
     result: list[float] = []
     features: ScoreFeatureMap = {}
     for idx, (row, base, learned, hybrid, _txt) in enumerate(zip(
@@ -683,7 +685,7 @@ def _apply_quality_adjustments_with_features(
         strict=True,
     )):
         reason_penalty = _reason_penalty_for(row, reason_penalty_map)
-        quality_score = quality_adjusted_score(row, float(base))
+        quality_score = quality_adjusted_score(row, float(base), quality_weight=quality_weight)
         score = quality_score - reason_penalty
         freshness_pen = _freshness_penalty(row)
         score -= freshness_pen  # negative value = bonus (score increases)

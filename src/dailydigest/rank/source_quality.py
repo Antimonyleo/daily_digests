@@ -612,6 +612,48 @@ def _row_text(row: Any) -> str:
     return f"{title} {abstract}".strip()
 
 
+@dataclass(frozen=True)
+class _TextSignals:
+    """Word and pattern matches in one title and abstract."""
+
+    empty: bool
+    skip_pattern: bool
+    method_or_result: bool
+    has_digit: bool
+    high_novelty_hits: int
+    moderate_novelty_hits: int
+    topic_word: str | None
+    promotional_hits: int
+    access_friction_hits: int
+
+
+@lru_cache(maxsize=1 << 15)
+def _text_signals(title: str, abstract: str) -> _TextSignals:
+    # The skip filter, novelty, genre and promotion checks each scanned the
+    # same text, and ranking repeats the skip filter; scan each paper once.
+    text = f"{title} {abstract}".strip()
+    text_lc = text.lower()
+    return _TextSignals(
+        empty=not text_lc,
+        skip_pattern=any(pattern.search(text) for pattern in SKIP_PATTERNS),
+        method_or_result=any(term in text_lc for term in METHOD_OR_RESULT_TERMS),
+        has_digit=any(ch.isdigit() for ch in text_lc),
+        high_novelty_hits=sum(1 for term in HIGH_NOVELTY_TERMS if term in text_lc),
+        moderate_novelty_hits=sum(1 for term in MODERATE_NOVELTY_TERMS if term in text_lc),
+        topic_word=next(
+            (label for label, pattern in _TOPIC_WORDS if pattern.search(text_lc)), None
+        ),
+        promotional_hits=sum(1 for term in PROMOTIONAL_TERMS if term in text_lc),
+        access_friction_hits=sum(1 for term in ACCESS_FRICTION_TERMS if term in text_lc),
+    )
+
+
+def _row_signals(row: Any) -> _TextSignals:
+    return _text_signals(
+        _safe_str(getattr(row, "title", "")), _safe_str(getattr(row, "abstract", ""))
+    )
+
+
 def _row_source(row: Any) -> str:
     return _safe_str(getattr(row, "source", ""))
 
@@ -786,12 +828,12 @@ def _infer_source_quality_by_name(source_lc: str, section_lc: str) -> SourceQual
 
 
 def novelty_score(row: Any) -> float:
-    text_lc = _row_text(row).lower()
-    if not text_lc:
+    signals = _row_signals(row)
+    if signals.empty:
         return 0.0
 
-    high_hits = sum(1 for term in HIGH_NOVELTY_TERMS if term in text_lc)
-    moderate_hits = sum(1 for term in MODERATE_NOVELTY_TERMS if term in text_lc)
+    high_hits = signals.high_novelty_hits
+    moderate_hits = signals.moderate_novelty_hits
 
     high_contrib = min(0.75, high_hits * 0.24)
     # Hype words ("breakthrough", "landmark", "practice-changing") overlap with
@@ -799,9 +841,7 @@ def novelty_score(row: Any) -> float:
     # the text also carries structured substance — a method/result signal or
     # numbers. Substance-free hype is halved so marketing copy cannot masquerade
     # as a high-novelty result.
-    has_substance = any(term in text_lc for term in METHOD_OR_RESULT_TERMS) or any(
-        ch.isdigit() for ch in text_lc
-    )
+    has_substance = signals.method_or_result or signals.has_digit
     if high_hits > 0 and not has_substance:
         high_contrib *= 0.5
     score = high_contrib + min(0.35, moderate_hits * 0.08)
@@ -817,13 +857,13 @@ def novelty_score(row: Any) -> float:
 
 
 def promotional_score(row: Any) -> float:
-    text_lc = _row_text(row).lower()
+    signals = _row_signals(row)
     source_quality = infer_source_quality(_quality_source(row), _row_section(row))
-    if not text_lc:
+    if signals.empty:
         return _clip(source_quality.promo_risk)
 
-    hits = sum(1 for term in PROMOTIONAL_TERMS if term in text_lc)
-    access_hits = sum(1 for term in ACCESS_FRICTION_TERMS if term in text_lc)
+    hits = signals.promotional_hits
+    access_hits = signals.access_friction_hits
     score = min(0.75, hits * 0.22) + min(0.35, access_hits * 0.14)
     score += source_quality.promo_risk
     return _clip(score)
@@ -1042,10 +1082,9 @@ def content_type(row: Any) -> str:
         for label, pattern in _GENRE_TITLE_PREFIX:
             if pattern.match(title):
                 return label
-    text_lc = _row_text(row).lower()
-    for label, pattern in _TOPIC_WORDS:
-        if pattern.search(text_lc):
-            return label
+    topic_word = _row_signals(row).topic_word
+    if topic_word:
+        return topic_word
     return "research" if _row_section(row).lower() == "research" else "article"
 
 
@@ -1060,7 +1099,7 @@ def should_skip_item(row: Any) -> bool:
     if not title:
         return True
     if section == "research":
-        text = _row_text(row)
+        signals = _row_signals(row)
         title_lc = title.lower()
         if title_lc in {
             "issue publication information",
@@ -1068,18 +1107,14 @@ def should_skip_item(row: Any) -> bool:
             "introducing our authors",
         }:
             return True
-        if any(pattern.search(text) for pattern in SKIP_PATTERNS):
+        if signals.skip_pattern:
             return True
         # News / News & Views / highlights / corrections / editorials that ride a
         # journal's prestige into the research section but are not primary research.
         if is_non_research_content(row):
             return True
-        text_lc = text.lower()
         is_commentary = content_type(row) in {"editorial", "commentary", "podcast"}
-        has_new_information = (
-            novelty_score(row) >= 0.24
-            or any(term in text_lc for term in METHOD_OR_RESULT_TERMS)
-        )
+        has_new_information = novelty_score(row) >= 0.24 or signals.method_or_result
         if is_commentary and not has_new_information:
             return True
     return False
@@ -1408,7 +1443,9 @@ def venue_relevance_credit(row: Any) -> float:
     return _venue_relevance_credit_coeff() * prestige_excess
 
 
-def quality_adjusted_score(row: Any, base_score: float) -> float:
+def quality_adjusted_score(
+    row: Any, base_score: float, *, quality_weight: float | None = None
+) -> float:
     """Blend topic fit with stable quality, novelty, and promo signals.
 
     Quality weighting (``research_quality_weight``, ``Q``) controls how much
@@ -1422,6 +1459,8 @@ def quality_adjusted_score(row: Any, base_score: float) -> float:
     selection downstream (``adaptive_size_bar``, the exceptional-preprint cutoff)
     operate on a stable, bounded scale. ``low_impact_relevance_floor`` is not
     among them: it gates on the raw ``topic_score`` snapshot, not this score.
+    A caller scoring many rows passes ``quality_weight`` once instead of
+    re-reading Settings for every paper.
     """
     section = _row_section(row).lower()
     source_quality = infer_source_quality(_quality_source(row), section)
@@ -1430,7 +1469,7 @@ def quality_adjusted_score(row: Any, base_score: float) -> float:
     base = float(base_score)
 
     if section == "research":
-        Q = _research_quality_weight()
+        Q = _research_quality_weight() if quality_weight is None else quality_weight
         bucket = source_bucket(row)
         # Eligibility and scoring must agree: explicit low-impact evidence and
         # preprint identity veto a journal prior, even if its name/configuration
