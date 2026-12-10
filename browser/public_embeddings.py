@@ -86,21 +86,16 @@ def text_hash(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def public_texts(snapshot, *, listings=None, max_documents=MAX_DOCUMENTS):
+def public_texts(snapshot, *, max_documents=MAX_DOCUMENTS):
     """Only select exact public item title+abstract text; never profile fields.
 
     The validated source snapshot already enforces its bounded date window.
-    ``listings`` are public venue listings readers fetch live themselves; only
-    their vectors are published. Newest records come first, and win if an
-    exceptionally large snapshot exceeds our cap.
+    Newest records come first, and win if an exceptionally large snapshot
+    exceeds our cap.
     """
-    candidates = []
-    for collection in (snapshot, listings):
-        if collection is None:
-            continue
-        if collection.get('public_only') is not True or not isinstance(collection.get('sources'), dict):
-            raise ValueError('Only a public source snapshot can be embedded')
-        candidates += _source_texts(collection['sources'].values())
+    if snapshot.get('public_only') is not True or not isinstance(snapshot.get('sources'), dict):
+        raise ValueError('Only a public source snapshot can be embedded')
+    candidates = _source_texts(snapshot['sources'].values())
     seen = {}
     for _published, text in sorted(candidates, reverse=True):
         seen.setdefault(text_hash(text), text)
@@ -163,12 +158,11 @@ def read_vectors(path, signature):
         return {}
 
 
-def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS,
-                    listings=None):
+def publish_vectors(output, snapshot, signature, infer, *, previous=None, max_documents=MAX_DOCUMENTS):
     """Compute only missing documents; a failed optional encoder leaves honest gaps."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    texts = public_texts(snapshot, listings=listings, max_documents=max_documents)
+    texts = public_texts(snapshot, max_documents=max_documents)
     available = read_vectors(previous, signature) if previous else {}
     selected = {text_hash(text): text for text in texts}
     available = {key: value for key, value in available.items() if key in selected}

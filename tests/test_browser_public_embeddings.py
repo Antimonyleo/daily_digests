@@ -92,25 +92,9 @@ def test_unrelated_dependency_update_keeps_the_shared_vectors(tmp_path):
     assert module.embedding_signature(model, *files) != signature
 
 
-def listings():
-    return {'public_only': True, 'sources': {
-        'ACS flagships (via OpenAlex)': {'status': 'ok', 'items': [
-            {'title': 'Live venue paper', 'abstract': 'Fetched by each reader', 'published_at': '2026-12-07T12:00:00+00:00'},
-            {'title': 'First', 'abstract': 'Abstract'}]},
-        'ChemRxiv (via OpenAlex)': {'status': 'error', 'items': [], 'error': 'TimeoutError'}}}
-
-
-def test_live_venue_listings_get_shared_vectors_without_joining_the_snapshot(tmp_path):
-    snapshot = public_snapshot()
-    texts = module.public_texts(snapshot, listings=listings())
-    assert sorted(texts) == ['First. Abstract', 'Live venue paper. Fetched by each reader', 'Second']
-    report = module.publish_vectors(tmp_path, snapshot, 'cpu-fixture', vectors, listings=listings())
-    assert report['documents'] == 3 and report['complete']
-    assert module.text_hash('Live venue paper. Fetched by each reader') in json.loads(
-        (tmp_path / 'public-embeddings.json').read_text())['hashes']
-    assert snapshot == public_snapshot()
+def test_only_a_public_snapshot_can_be_embedded():
     with pytest.raises(ValueError, match='public'):
-        module.public_texts(snapshot, listings={'public_only': False, 'sources': {}})
+        module.public_texts({'public_only': False, 'sources': {}})
 
 
 def test_interrupted_rebuild_computes_the_newest_articles_first(tmp_path, monkeypatch):
@@ -221,10 +205,6 @@ def test_build_reuses_vectors_without_launching_a_browser_and_stamps_worker(tmp_
     signature = module.embedding_signature(builder.PROTO / 'assets/models/bge-small',
         builder.HERE / 'compute.mjs', builder.PROTO / 'bge-tokenizer.mjs', builder.PROTO / 'package-lock.json')
     cache = tmp_path / 'cache'
-    assert builder.vector_listings(cache) is None
-    (cache / 'public-vector-texts.json').parent.mkdir(parents=True)
-    (cache / 'public-vector-texts.json').write_text('not json')
-    assert builder.vector_listings(cache) is None
     module.publish_vectors(cache / 'public-embeddings', public_snapshot(), signature, vectors)
     site = tmp_path / 'site'
     site.mkdir()

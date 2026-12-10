@@ -6,8 +6,7 @@ on:
     paths: [browser/**, src/**, templates/**, tests/**, pyproject.toml, .github/workflows/ci.yml, config/sources.yaml, prototypes/browser-compute/**, .github/workflows/browser-pages.yml, uv.lock]
   workflow_dispatch:
   schedule:
-    # Every 8 hours. Venue listings fetched live by readers drift from the
-    # shared vectors between builds, which slows first brews.
+    # Every 8 hours, as GitHub allows; it delays and sometimes skips these.
     - cron: '17 */8 * * *'
 
 permissions:
@@ -95,7 +94,7 @@ jobs:
           mkdir -p browser/.build-cache
           curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources.json https://antimonyleo.github.io/daily_digests/assets/public-sources.json || rm -f browser/.build-cache/previous-public-sources.json
       - name: Collect and validate public source metadata
-        run: uv run python browser/collect_sources.py --output browser/.build-cache/public-sources.json --previous browser/.build-cache/previous-public-sources.json --event "${{ github.event_name }}" --days 21 --vector-texts browser/.build-cache/public-vector-texts.json
+        run: uv run python browser/collect_sources.py --output browser/.build-cache/public-sources.json --previous browser/.build-cache/previous-public-sources.json --event "${{ github.event_name }}" --days 21
       - name: Restore compatible public comparison cache
         run: uv run python browser/fetch_public_embeddings.py
       - name: Build static application

@@ -215,6 +215,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
     from dailydigest.ingest import biorxiv
     from dailydigest.ingest.arxiv import ArxivSource
     from dailydigest.ingest.biorxiv import BiorxivSource
+    from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.ingest.rss import RSSSource
     from dailydigest.models import Item
 
@@ -266,6 +267,10 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
         for field in ("kind", "section", "url", "category", "server"):
             if record.get(field) != getattr(spec, field):
                 raise RuntimeError(f"Public source snapshot configuration mismatch for {spec.name}")
+        if spec.kind == "openalex_venues" and (
+                record.get("venue_ids") != list(spec.venue_ids or [])
+                or record.get("openalex_types") != spec.openalex_types):
+            raise RuntimeError(f"Public source snapshot configuration mismatch for {spec.name}")
         fetched = datetime.fromisoformat(record["fetched_at"])
         if fetched.tzinfo is None:
             raise RuntimeError("Public source snapshot timestamp has no timezone")
@@ -283,6 +288,11 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
             if cap(record["days"]) < requested_cap:
                 raise RuntimeError(f"Public source snapshot window too short for {spec.name}")
         items = [Item.model_validate(row) for row in record["items"]]
+        if spec.kind == "openalex_venues":
+            # Listing papers carry their journal's name, not the listing's.
+            if any(item.section != spec.section or not item.source for item in items):
+                raise RuntimeError(f"Public source snapshot item identity mismatch for {spec.name}")
+            return (*venue_replay(spec, days, record, items, instant), record)
         if any(item.source != spec.name or item.section != spec.section for item in items):
             raise RuntimeError(f"Public source snapshot item identity mismatch for {spec.name}")
         if spec.kind == "biorxiv":
@@ -337,6 +347,48 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
             "snapshot_covered_to": window.get("to"),
         }
         return out, withdrawals, {"queries": [query], "returned_count": len(out)}
+
+    def venue_replay(spec, days, record, items, instant):
+        """Native ``OpenAlexVenuesSource.fetch`` output for this window, or an error.
+
+        The snapshot is the listing's newest papers over a longer window, newest
+        first. The reader's window [today - days, today] is a filter of it, and
+        its newest ``MAX_ITEMS`` a prefix, provided the snapshot reaches back
+        past the papers the reader would keep. Papers indexed after the build
+        are absent until the next one (bounded by 48 h, as for every source).
+        """
+        coverage, window = record.get("coverage") or {}, record.get("window") or {}
+        cap = OpenAlexVenuesSource.MAX_ITEMS
+        end = instant.date()
+        start = end - timedelta(days=max(1, days))
+        if not isinstance(window.get("from"), str) or window["from"] > start.isoformat():
+            raise RuntimeError(f"Public source snapshot window too short for {spec.name}")
+        selected = [item for item in items
+                    if item.published_at is not None and start <= item.published_at.date() <= end]
+        if coverage.get("exhausted") is not True:
+            # A capped collection holds only the newest papers. It answers this
+            # window if the reader's own cap is reached before the oldest
+            # collected date, or the window starts after that date.
+            if coverage.get("stop_reason") != "item_cap" or not isinstance(coverage.get("oldest_publication_date"), str):
+                raise RuntimeError(f"Public source snapshot truncated for {spec.name}")
+            oldest = coverage["oldest_publication_date"]
+            if not (start.isoformat() > oldest or (
+                    len(selected) >= cap and selected[cap - 1].published_at.date().isoformat() > oldest)):
+                raise RuntimeError(f"Public source snapshot truncated for {spec.name}")
+        out = selected[:cap]
+        dates = [item.published_at.date().isoformat() for item in out]
+        truncated = len(selected) > cap
+        query = {
+            "query": "", "attempted": True, "request_count": 0, "request_count_includes_retries": False,
+            "fetched_count": len(selected), "returned_count": len(out), "unique_yield": len(out),
+            "total_available": len(selected) if coverage.get("exhausted") is True else None,
+            "item_cap": cap, "exhausted": not truncated, "truncated": truncated,
+            "stop_reason": "item_cap" if truncated else "exhausted", "failure": None,
+            "oldest_publication_date": min(dates) if dates else None,
+            "newest_publication_date": max(dates) if dates else None,
+            "snapshot_covered_to": window.get("to"),
+        }
+        return out, [], {"queries": [query], "returned_count": len(out)}
 
     def wrap(original):
         @wraps(original)
@@ -400,7 +452,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, now=None):
     # Reinstalling updates the URL/cache without stacking wrappers. Public
     # funding and event listings are read from the snapshot first, so a site
     # that withdraws CORS access does not break browser brews.
-    for source in (RSSSource, ArxivSource, BiorxivSource,
+    for source in (RSSSource, ArxivSource, BiorxivSource, OpenAlexVenuesSource,
                    *(source_class(kind) for kind in sorted(SNAPSHOT_PAGE_KINDS))):
         original = getattr(source.fetch, "_public_snapshot_original", source.fetch)
         source.fetch = wrap(original)

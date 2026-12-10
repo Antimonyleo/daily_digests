@@ -30,18 +30,15 @@ from dailydigest.snapshot_kinds import SNAPSHOT_PAGE_KINDS
 # read them either.
 PAGE_KINDS = set(SNAPSHOT_PAGE_KINDS)
 # Kinds whose configured, non-profile queries are reproduced from the snapshot.
-# Profile-driven, author-driven and OpenAlex venue sources stay live: venue
-# queries are profile-independent but routinely hit the 120-item cap, so the
-# native selection under a different window cannot be reproduced exactly.
-SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", *PAGE_KINDS}
-# Venue listings readers still fetch live, but whose comparison vectors can be
-# shared: the daily build fetches the same public listing and publishes one
-# vector per paper, never the papers themselves. Readers request
-# min_window_days (4); one more day and twice the reader's item cap keep a
-# reader on the next UTC day inside what was precomputed.
-VECTOR_ONLY_KINDS = {"openalex_venues"}
-VECTOR_ONLY_DAYS = 5
-VECTOR_ONLY_ITEMS = 240
+# Profile-driven and author-driven sources stay live.
+SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", "openalex_venues", *PAGE_KINDS}
+# OpenAlex journal listings (PNAS, ACS, ChemRxiv). Readers ask for the newest
+# 120 papers of their window (min_window_days, 4). The build collects the whole
+# 5-day window, uncapped, newest first, so a reader's window is a filter and a
+# prefix of it. Papers indexed after the build wait for the next one, as RSS
+# papers do; readers compare no listing paper in their own browser.
+VENUE_DAYS = 5
+VENUE_COLLECTION_ITEMS = 1000
 # Publication still requires these kinds; a preprint-server outage leaves its
 # record failed (readers fetch it directly) instead of blocking RSS/arXiv.
 REQUIRED_KINDS = {"rss", "arxiv"}
@@ -52,7 +49,7 @@ PREPRINT_DAYS = 5
 # Collect the whole window. Readers re-apply the native 2,000-row cap
 # themselves (falling back when it would apply), so CI must not truncate.
 PREPRINT_COLLECTION_ROWS = 8000
-IDENTITY_FIELDS = ("kind", "section", "url", "category", "server", "days")
+IDENTITY_FIELDS = ("kind", "section", "url", "category", "server", "days", "venue_ids", "openalex_types")
 
 
 @contextmanager
@@ -97,38 +94,19 @@ def public_specs(path):
             and not row.get("local_only")]
 
 
-def vector_only_specs(path):
-    from dailydigest.models import SourceSpec
-
-    config = yaml.safe_load(Path(path).read_text())
-    return [SourceSpec.model_validate({**row, "section": section})
-            for section, rows in config.items() for row in rows
-            if row.get("kind") in VECTOR_ONLY_KINDS and not row.get("profile_driven")
-            and not row.get("local_only")]
-
-
-def collect_vector_texts(specs, adapter=None, now=None):
-    """Titles and abstracts of live venue listings, for shared vectors only.
-
-    Best-effort: a failed listing is recorded and its papers are compared in
-    the reader's browser, as they were before.
-    """
-    if adapter is None:
-        from dailydigest.ingest.openalex import OpenAlexVenuesSource as adapter
-    now = now or (lambda: datetime.now(timezone.utc))
-    sources = {}
-    for spec in specs:
-        try:
-            reader = adapter()
-            reader.MAX_ITEMS = VECTOR_ONLY_ITEMS
-            items = [{"title": item.title, "abstract": item.abstract,
-                      "published_at": item.published_at.isoformat() if item.published_at else None}
-                     for item in reader.fetch(spec, days=VECTOR_ONLY_DAYS)]
-            sources[spec.name] = {"status": "ok", "items": items}
-        except Exception as exc:
-            sources[spec.name] = {"status": "error", "items": [],
-                                  "error": f"{type(exc).__name__}: {exc}"[:500]}
-    return {"version": 1, "generated_at": now().isoformat(), "public_only": True, "sources": sources}
+def _venue_record(adapter, spec, days):
+    """A whole journal listing window, newest first, with its completeness evidence."""
+    adapter.MAX_ITEMS = VENUE_COLLECTION_ITEMS
+    items = adapter.fetch(spec, days=days)
+    diagnostic = adapter.last_fetch_diagnostics["queries"][0]
+    window = dict(part.split(":", 1) for part in diagnostic["filter"].split(",") if ":" in part)
+    return {
+        "window": {"from": window["from_publication_date"], "to": window["to_publication_date"]},
+        "coverage": {key: diagnostic.get(key) for key in (
+            "exhausted", "truncated", "stop_reason", "fetched_count", "total_available",
+            "oldest_publication_date")} | {"item_cap": VENUE_COLLECTION_ITEMS},
+        "items": [item.model_dump(mode="json") for item in items],
+    }
 
 
 def _preprint_record(adapter, spec, days):
@@ -167,22 +145,29 @@ def collect(specs, days=21, adapters=None, now=None):
         from dailydigest.ingest.biorxiv import BiorxivSource
         from dailydigest.ingest.rss import RSSSource
 
-        adapters = {"rss": RSSSource, "arxiv": ArxivSource, "biorxiv": BiorxivSource}
+        from dailydigest.ingest.openalex import OpenAlexVenuesSource
+
+        adapters = {"rss": RSSSource, "arxiv": ArxivSource, "biorxiv": BiorxivSource,
+                    "openalex_venues": OpenAlexVenuesSource}
         for spec in specs:
             if spec.kind in PAGE_KINDS:
                 adapters.setdefault(spec.kind, lambda spec=spec: dispatch_source(spec))
     now = now or (lambda: datetime.now(timezone.utc))
 
     def fetch(spec):
-        window = PREPRINT_DAYS if spec.kind == "biorxiv" else days
+        window = {"biorxiv": PREPRINT_DAYS, "openalex_venues": VENUE_DAYS}.get(spec.kind, days)
         record = {"kind": spec.kind, "section": spec.section, "url": spec.url,
                   "category": spec.category, "days": window, "fetched_at": None}
         if spec.kind == "biorxiv":
             record["server"] = spec.server
+        if spec.kind == "openalex_venues":
+            record.update(venue_ids=list(spec.venue_ids or []), openalex_types=spec.openalex_types)
         try:
             adapter = adapters[spec.kind]()
             if spec.kind == "biorxiv":
                 fields = _preprint_record(adapter, spec, window)
+            elif spec.kind == "openalex_venues":
+                fields = _venue_record(adapter, spec, window)
             else:
                 fields = {"items": [item.model_dump(mode="json")
                                     for item in adapter.fetch(spec, days=window)]}
@@ -202,8 +187,9 @@ def collect(specs, days=21, adapters=None, now=None):
             time.sleep(3)
         name, record = fetch(spec)
         sources[name] = record
-    # Both preprint servers share one API host; keep them sequential.
-    for spec in (spec for spec in specs if spec.kind == "biorxiv"):
+    # Both preprint servers share one API host, as do the OpenAlex listings;
+    # keep each group sequential.
+    for spec in (spec for spec in specs if spec.kind in {"biorxiv", "openalex_venues"}):
         name, record = fetch(spec)
         sources[name] = record
     pages = [spec for spec in specs if spec.kind in PAGE_KINDS]
@@ -289,6 +275,40 @@ def _validate_preprint_record(name, record, items):
             raise ValueError(f"Preprint withdrawal identity mismatch: {name}")
 
 
+VENUE_STOPS = {"exhausted", "item_cap"}
+
+
+def _validate_venue_record(name, record, items):
+    """Reject a listing that could not be filtered into a reader's window exactly."""
+    from datetime import date
+
+    window, coverage = record.get("window"), record.get("coverage")
+    if (not isinstance(record.get("venue_ids"), list) or not record["venue_ids"]
+            or not all(isinstance(value, str) and value for value in record["venue_ids"])
+            or not isinstance(record.get("openalex_types"), str)):
+        raise ValueError(f"Invalid venue listing identity: {name}")
+    try:
+        start, end = date.fromisoformat(window["from"]), date.fromisoformat(window["to"])
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError(f"Invalid venue listing window: {name}") from exc
+    if (end - start).days != record["days"]:
+        raise ValueError(f"Venue listing window does not match its days: {name}")
+    if (not isinstance(coverage, dict) or type(coverage.get("exhausted")) is not bool
+            or type(coverage.get("truncated")) is not bool
+            or coverage["exhausted"] == coverage["truncated"]
+            or coverage.get("stop_reason") not in VENUE_STOPS
+            or not _count(coverage.get("item_cap")) or len(items) > coverage["item_cap"]):
+        raise ValueError(f"Invalid venue listing coverage: {name}")
+    dates = []
+    for item in items:
+        if (item.published_at is None or not item.source or item.section != record["section"]
+                or not start <= item.published_at.date() <= end):
+            raise ValueError(f"Venue listing item outside its window or identity: {name}")
+        dates.append(item.published_at.date())
+    if dates != sorted(dates, reverse=True):
+        raise ValueError(f"Venue listing is not newest first: {name}")
+
+
 def _validate_record(name, record, *, now):
     from dailydigest.models import Item, _VALID_SECTIONS
 
@@ -312,6 +332,10 @@ def _validate_record(name, record, *, now):
     if fetched.tzinfo is None or not -timedelta(minutes=5) <= now - fetched <= timedelta(hours=48):
         raise ValueError(f"Source timestamp expired or invalid: {name}")
     items = [Item.model_validate(row) for row in record["items"]]
+    if record["kind"] == "openalex_venues":
+        # Each paper carries its journal's name, not the listing's.
+        _validate_venue_record(name, record, items)
+        return True
     for item in items:
         if item.source != name or item.section != record["section"]:
             raise ValueError(f"Source item identity mismatch: {name}")
@@ -493,22 +517,11 @@ def main():
     parser.add_argument("--previous", type=Path, help="Previous public snapshot for validated partial carryforward")
     parser.add_argument("--event", choices=("push", "schedule", "workflow_dispatch"),
                         default="workflow_dispatch", help="Push deployments may retain a recent validated snapshot")
-    parser.add_argument("--vector-texts", type=Path,
-                        help="Also write live venue listings here, for shared comparison vectors only")
     args = parser.parse_args()
     sources_path, output = Path(args.sources).resolve(), Path(args.output).resolve()
-    vector_texts = args.vector_texts.resolve() if args.vector_texts else None
     scratch = Path(tempfile.mkdtemp(prefix="dailydigest-public-sources-"))
     with isolated_settings(scratch):
         report = fill_abstracts(collect(public_specs(sources_path), args.days))
-        listings = collect_vector_texts(vector_only_specs(sources_path)) if vector_texts else None
-    if listings is not None:
-        vector_texts.parent.mkdir(parents=True, exist_ok=True)
-        vector_texts.write_text(json.dumps(listings, ensure_ascii=False) + "\n")
-        for name, record in listings["sources"].items():
-            if record["status"] != "ok":
-                print(f"::warning::No shared comparisons for {name} this build ({record['error']}); "
-                      "readers compare its papers in their own browser.", file=sys.stderr)
     try:
         previous = None
         if args.previous and args.previous.is_file():
@@ -541,10 +554,7 @@ def main():
     print(json.dumps({"output": str(output), **summary, "failures": failures,
                       "freshness_warning": freshness_warning,
                       "publication": report.get("publication"),
-                      "abstract_fill": report.get("abstract_fill"),
-                      "vector_only": None if listings is None else {
-                          name: len(record["items"]) if record["status"] == "ok" else record["error"]
-                          for name, record in listings["sources"].items()}}))
+                      "abstract_fill": report.get("abstract_fill")}))
     return 0
 
 

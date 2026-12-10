@@ -231,16 +231,6 @@ def public_source_summary(snapshot: dict) -> dict:
             'carried_forward_sources': sum(bool(row.get('carried_forward')) for row in healthy)}
 
 
-def vector_listings(cache: Path) -> dict | None:
-    """Live venue listings collected for shared vectors; absent or unreadable means none."""
-    try:
-        listings = json.loads((cache / 'public-vector-texts.json').read_text())
-    except (OSError, ValueError):
-        return None
-    return listings if isinstance(listings, dict) and listings.get('public_only') is True \
-        and isinstance(listings.get('sources'), dict) else None
-
-
 def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_path, cache):
     """Use exact browser CPU inference; reuse a compatible prior public cache.
 
@@ -281,7 +271,7 @@ def publish_public_embeddings(output, snapshot, model_root, model_path, runtime_
         return np.frombuffer(result.read_bytes(), dtype='<f4').reshape(-1, helper.DIMENSION)
 
     report = helper.publish_vectors(
-        output / 'assets', snapshot, signature, infer, previous=previous, listings=vector_listings(cache))
+        output / 'assets', snapshot, signature, infer, previous=previous)
     if not report['complete']:
         # Readers still get correct results, only slower; say so where a maintainer looks.
         print(f"::warning::Shared comparisons cover {report['published']} of {report['documents']} "

@@ -191,9 +191,10 @@ def _restore_snapshot_wrapped_adapters(monkeypatch):
     from dailydigest.ingest.arxiv import ArxivSource
     from dailydigest.ingest.biorxiv import BiorxivSource
     from dailydigest.ingest import event_pages, national_funding
+    from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.ingest.rss import RSSSource
 
-    for adapter in (RSSSource, ArxivSource, BiorxivSource, national_funding.UKRIFundingSource,
+    for adapter in (RSSSource, ArxivSource, BiorxivSource, OpenAlexVenuesSource, national_funding.UKRIFundingSource,
                     national_funding.SNSFFundingSource, event_pages.ISSCREventsSource,
                     event_pages.KeystoneEventsSource, event_pages.CSHLEventsSource,
                     event_pages.WellcomeConnectingScienceSource, event_pages.CRSEventsSource,

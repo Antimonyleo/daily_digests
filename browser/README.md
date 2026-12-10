@@ -169,7 +169,12 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
 * Existing interface: setup, digest, saved reading, ratings/reasons, known items,
   the digest date picker, progress/reconnect/cancellation, display controls and Pip.
 * Public feed collection: GitHub Actions gathers configured non-profile-driven
-  RSS/arXiv metadata every 8 hours. Matching successful records remain usable for
+  RSS/arXiv metadata and the OpenAlex journal listings (PNAS, ACS, ChemRxiv)
+  every 8 hours. A listing holds its whole 5-day window, newest first; a reader's
+  shorter window is filtered from it and equals a direct fetch, and anything it
+  cannot answer exactly (a longer catch-up window, a capped collection that does
+  not reach far enough, a changed journal list) is fetched directly. Papers
+  indexed after a build appear with the next one. Matching successful records remain usable for
   48 hours, with a freshness warning after 24 hours. Expired or failed records
   remain genuine source failures. Scheduled and manual refreshes require fresh
   coverage of every section and provider kind. A partially failed push can retain
