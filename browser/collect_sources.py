@@ -54,6 +54,12 @@ PREPRINT_COLLECTION_ROWS = 8000
 # catch-up file that only a reader returning after a longer gap downloads.
 CATCHUP_DAYS = 14
 CATCHUP_KINDS = {"biorxiv", "openalex_venues"}
+# Journal feeds list only their newest entries: Wiley's busiest go back about a
+# week, and a new Cell Reports issue replaces the last one. A research paper that
+# leaves its feed stays in the snapshot until CATCHUP_DAYS old, as it stays in
+# the local app's database: in the main file for RETAINED_MAIN_DAYS, then in the
+# catch-up file.
+RETAINED_MAIN_DAYS = 5
 IDENTITY_FIELDS = ("kind", "section", "url", "category", "server", "days", "venue_ids", "openalex_types")
 
 
@@ -269,6 +275,72 @@ def split_catchup(record, days):
     if withdrawals is not None:
         recent["withdrawals"] = withdrawals
     return recent, tail
+
+
+def _snapshot_record(snapshot, name):
+    sources = snapshot.get("sources") if isinstance(snapshot, dict) else None
+    old = sources.get(name) if isinstance(sources, dict) else None
+    if not isinstance(old, dict) or old.get("kind") != "rss" or not isinstance(old.get("items"), list):
+        return None
+    return old
+
+
+def _earlier_rows(previous, previous_catchup, name, record):
+    """Rows the last build held for this feed, if it was the same feed.
+
+    A catch-up tail names no feed; it counts only beside a matching main record.
+    """
+    old = _snapshot_record(previous, name)
+    if (old is None or old.get("status") != "ok"
+            or any(old.get(field) != record.get(field) for field in ("section", "url", "category"))):
+        return []
+    tail = _snapshot_record(previous_catchup, name)
+    return [*old["items"], *(tail["items"] if tail else [])]
+
+
+def retain_dropped_papers(report, catchup, previous, previous_catchup=None, *, now=None):
+    """Keep research papers that left their feed since the last build.
+
+    A paper dated within CATCHUP_DAYS joins its feed's record (the newest
+    RETAINED_MAIN_DAYS) or its catch-up tail (older days). Undated, malformed
+    or out-of-window rows are dropped. Returns the number of papers kept.
+    """
+    from dailydigest.models import Item
+
+    now = now or datetime.now(timezone.utc)
+    today = now.date()
+    oldest = (today - timedelta(days=CATCHUP_DAYS)).isoformat()
+    recent_from = (today - timedelta(days=RETAINED_MAIN_DAYS)).isoformat()
+    kept = 0
+    for name, record in report.get("sources", {}).items():
+        if record.get("kind") != "rss" or record.get("section") != "research" or record.get("status") != "ok":
+            continue
+        seen = {row.get("external_id") for row in record["items"]}
+        recent, older = [], []
+        for row in _earlier_rows(previous, previous_catchup, name, record):
+            if not isinstance(row, dict) or row.get("external_id") in seen:
+                continue
+            day = _row_date(row, "published_at")
+            if day is None or not oldest <= day <= today.isoformat():
+                continue
+            try:
+                item = Item.model_validate(row)
+            except ValueError:
+                continue
+            if item.source != name or item.section != record["section"]:
+                continue
+            seen.add(row["external_id"])
+            (recent if day >= recent_from else older).append(row)
+        # Readers whose window starts before ``from`` merge the catch-up tail.
+        record["window"] = {"from": recent_from, "to": today.isoformat()}
+        record["items"] = [*record["items"], *recent]
+        if older:
+            start = len(record["items"])
+            catchup[name] = {"kind": "rss", "status": "ok", "fetched_at": record["fetched_at"],
+                             "days": record["days"], "window": {"from": oldest, "to": today.isoformat()},
+                             "items": older, "positions": list(range(start, start + len(older)))}
+        kept += len(recent) + len(older)
+    return kept
 
 
 def validate_catchup(catchup, report, *, now=None):
@@ -622,12 +694,23 @@ def publish_catchup(catchup, report, output, *, now=None):
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def _read_json(path):
+    if not path or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (ValueError, OSError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", default="config/sources.yaml")
     parser.add_argument("--output", required=True)
     parser.add_argument("--days", type=int, default=21, choices=range(1, 91))
     parser.add_argument("--previous", type=Path, help="Previous public snapshot for validated partial carryforward")
+    parser.add_argument("--previous-catchup", type=Path,
+                        help="Previous catch-up file, for research papers that left their feed")
     parser.add_argument("--catchup-output", type=Path,
                         help="Where to write the older preprint and journal-listing days")
     parser.add_argument("--event", choices=("push", "schedule", "workflow_dispatch"),
@@ -640,12 +723,11 @@ def main():
         catchup = report.pop("catchup", None)
         report = fill_abstracts(report)
     try:
-        previous = None
-        if args.previous and args.previous.is_file():
-            try:
-                previous = json.loads(args.previous.read_text())
-            except (ValueError, OSError):
-                previous = None
+        previous, previous_catchup = (_read_json(path) for path in (args.previous, args.previous_catchup))
+        if catchup is not None:
+            # After the abstract fill: kept papers were filled when first seen.
+            report["retained_papers"] = retain_dropped_papers(
+                report, catchup["sources"], previous, previous_catchup)
         report = with_language_decisions(prepare_publication(report, previous, event=args.event))
         summary = publish(report, output, allow_carry_forward=args.event == "push")
         if args.catchup_output and catchup is not None:
@@ -673,7 +755,8 @@ def main():
     print(json.dumps({"output": str(output), **summary, "failures": failures,
                       "freshness_warning": freshness_warning,
                       "publication": report.get("publication"),
-                      "abstract_fill": report.get("abstract_fill")}))
+                      "abstract_fill": report.get("abstract_fill"),
+                      "retained_papers": report.get("retained_papers")}))
     return 0
 
 

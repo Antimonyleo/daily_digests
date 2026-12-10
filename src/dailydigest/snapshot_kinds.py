@@ -34,8 +34,12 @@ def merge_catchup(record, tail):
             or tail.get("fetched_at") != record.get("fetched_at") or record.get("carried_forward")
             or not isinstance(tail.get("items"), list)):
         raise ValueError("Catch-up record does not belong to this collection")
-    merged = {**record, "days": tail["days"], "window": tail["window"], "coverage": tail["coverage"],
+    # Feeds keep their record's (absent) coverage; listings carry their own.
+    coverage = record.get("coverage") if record["kind"] == "rss" else tail["coverage"]
+    merged = {**record, "days": tail["days"], "window": tail["window"], "coverage": coverage,
               "items": _merge_rows(record["items"], tail["items"], tail.get("positions"))}
+    if coverage is None:
+        merged.pop("coverage")
     if record["kind"] == "biorxiv":
         if not isinstance(tail.get("withdrawals"), list):
             raise ValueError("Catch-up record does not belong to this collection")

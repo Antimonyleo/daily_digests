@@ -180,7 +180,10 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
   row cap. Anything else the files cannot answer exactly (a window over 14 days,
   a capped collection that does not reach far enough, a changed journal list, a
   missing catch-up file) is fetched directly. Papers indexed after a build
-  appear with the next one. Matching successful records remain usable for
+  appear with the next one. Journal feeds list only their newest entries, so a
+  research paper that leaves its feed stays in the snapshot until it is 14 days
+  old, as it stays in the local app's database: in the main file for 5 days,
+  then in the catch-up file. Matching successful records remain usable for
   48 hours, with a freshness warning after 24 hours. Expired or failed records
   remain genuine source failures. Scheduled and manual refreshes require fresh
   coverage of every section and provider kind. A partially failed push can retain

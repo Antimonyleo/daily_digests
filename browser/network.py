@@ -333,7 +333,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         age = instant - fetched
         if age > timedelta(hours=48) or age < -timedelta(minutes=5):
             raise RuntimeError(f"Public source snapshot stale or future-dated for {spec.name}")
-        if spec.kind in {"biorxiv", "openalex_venues"}:
+        if spec.kind in {"biorxiv", "openalex_venues", "rss"}:
+            # A feed's window covers the research papers kept after leaving it.
             window = record.get("window") or {}
             start = (instant.date() - timedelta(days=max(1, days))).isoformat()
             if isinstance(window.get("from"), str) and window["from"] > start:

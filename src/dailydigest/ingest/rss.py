@@ -21,6 +21,9 @@ from ..article_figure import feed_figure
 from ._retry import transient_http_error
 
 logger = logging.getLogger(__name__)
+# A bound on one malformed or enormous feed, not on a journal's listing: Wiley's
+# busiest feeds carry 220-270 entries, and a cut at 200 dropped their oldest days.
+MAX_FEED_ENTRIES = 500
 _MAX_FEED_BYTES = 16 * 1024 * 1024
 
 
@@ -344,7 +347,7 @@ class RSSSource:
                         getattr(feed, "bozo_exception", "?"),
                         len(feed.entries))
         out: list[Item] = []
-        for entry in feed.entries[:200]:
+        for entry in feed.entries[:MAX_FEED_ENTRIES]:
             url = canonicalize_url(entry.get("link", ""))
             if not url:
                 continue
