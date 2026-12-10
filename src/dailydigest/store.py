@@ -1201,6 +1201,11 @@ def upsert_items(items: Iterable[Item]) -> int:
     init_db()
     seen_keys: set[tuple[str, str]] = set()
     inserted = 0
+    # One prepared core statement for every row: building an ORM insert per
+    # paper spent most of a first brew's save time compiling SQL.
+    insert_item = sqlite_insert(ItemRow.__table__).on_conflict_do_nothing(
+        index_elements=["source", "external_id"]
+    )
     with session_scope() as s:
         for it in items:
             key = (it.source, it.external_id)
@@ -1210,22 +1215,17 @@ def upsert_items(items: Iterable[Item]) -> int:
             metadata_json = json.dumps(
                 it.metadata or {}, sort_keys=True, separators=(",", ":"), default=str
             )
-            stmt = (
-                sqlite_insert(ItemRow)
-                .values(
-                    source=it.source,
-                    section=it.section,
-                    external_id=it.external_id,
-                    url=it.url,
-                    title=it.title,
-                    abstract=it.abstract,
-                    authors=it.authors,
-                    published_at=it.published_at,
-                    metadata_json=metadata_json,
-                )
-                .on_conflict_do_nothing(index_elements=["source", "external_id"])
-            )
-            result = s.execute(stmt)
+            result = s.execute(insert_item, {
+                "source": it.source,
+                "section": it.section,
+                "external_id": it.external_id,
+                "url": it.url,
+                "title": it.title,
+                "abstract": it.abstract,
+                "authors": it.authors,
+                "published_at": it.published_at,
+                "metadata_json": metadata_json,
+            })
             if result.rowcount:
                 inserted += 1
                 if it.section not in {"opportunities", "events"}:

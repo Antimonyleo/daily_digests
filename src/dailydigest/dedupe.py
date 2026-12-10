@@ -982,6 +982,7 @@ def _extract_doi(*values: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=1 << 15)
 def _extract_pmid(url: str, external_id: str, source: str) -> str | None:
     match = _PMID_URL_RE.search(url)
     if match:
@@ -991,6 +992,7 @@ def _extract_pmid(url: str, external_id: str, source: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=1 << 15)
 def _extract_arxiv_id(url: str, external_id: str, source: str) -> str | None:
     values: list[str] = []
     parsed = urlparse(unquote(url or ""))
@@ -1010,6 +1012,7 @@ def _extract_arxiv_id(url: str, external_id: str, source: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=1 << 15)
 def _normalized_url(url: str) -> str:
     canon = canonicalize_url(url)
     if not canon:

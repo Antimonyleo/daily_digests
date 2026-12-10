@@ -442,7 +442,12 @@ _QUOTED_PASSAGE = re.compile(
 
 def _self_described_opinion(row: Any) -> str | None:
     """Recognize an author's explicit sentence, never incidental/quoted words."""
-    abstract = _safe_str(getattr(row, "abstract", "")).strip()
+    return _opinion_sentence(_safe_str(getattr(row, "abstract", "")).strip())
+
+
+@lru_cache(maxsize=1 << 15)
+def _opinion_sentence(abstract: str) -> str | None:
+    # Several filters ask this of every abstract in a brew; read each once.
     unquoted = _QUOTED_PASSAGE.sub(" ", abstract)
     match = _OPINION_SELF_DESCRIPTION.search(unquoted)
     return match.group("description") if match else None

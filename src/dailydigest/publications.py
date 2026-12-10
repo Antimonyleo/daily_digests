@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 from urllib.parse import parse_qs, unquote, urlsplit
 
 
@@ -37,10 +38,20 @@ def _metadata(row) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+# DOI and URL readers run for every paper several times per brew; they are
+# pure functions of one string, so each distinct string is read once.
+STRING_CACHE_SIZE = 1 << 15
+
+
 def normalize_doi(value) -> str | None:
     """Normalize an identifier, not a DOI-like substring inside arbitrary text."""
     if not isinstance(value, str):
         return None
+    return _normalize_doi(value)
+
+
+@lru_cache(maxsize=STRING_CACHE_SIZE)
+def _normalize_doi(value: str) -> str | None:
     value = unquote(value.strip())
     if value.lower().startswith(('http://', 'https://')):
         try:
@@ -61,8 +72,15 @@ def normalize_doi(value) -> str | None:
 
 def article_doi(value) -> str | None:
     """Read a record's own DOI from an identifier or a publisher's article URL."""
+    if not isinstance(value, str):
+        return None
+    return _article_doi(value)
+
+
+@lru_cache(maxsize=STRING_CACHE_SIZE)
+def _article_doi(value: str) -> str | None:
     direct = normalize_doi(value)
-    if direct or not isinstance(value, str) or not value.lower().startswith(('https://', 'http://')):
+    if direct or not value.lower().startswith(('https://', 'http://')):
         return direct
     try:
         parsed = urlsplit(value)
