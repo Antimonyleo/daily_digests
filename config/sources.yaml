@@ -313,9 +313,11 @@ industry:
     quality_tier: trusted-news
     promo_risk: 0.05
     paywalled: true
-  - name: FierceBiotech
+  # FierceBiotech (and Fierce Pharma) answer every non-browser client with a
+  # Cloudflare challenge (403), so GEN covers the same biotech industry news.
+  - name: GEN (Genetic Engineering News)
     kind: rss
-    url: https://www.fiercebiotech.com/rss/xml
+    url: https://www.genengnews.com/feed/
     quality_tier: trusted-news
     promo_risk: 0.05
   - name: STAT News

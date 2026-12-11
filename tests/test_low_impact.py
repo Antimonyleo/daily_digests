@@ -167,7 +167,7 @@ def test_paywalled_source_is_penalized_in_industry():
     # Two industry items, identical text/relevance; one from a paywalled venue.
     free = SimpleNamespace(
         title="FDA clears new biotech therapy", abstract="clinical trial results",
-        section="industry", source="FierceBiotech", id=1,
+        section="industry", source="GEN (Genetic Engineering News)", id=1,
     )
     paywalled = SimpleNamespace(
         title="FDA clears new biotech therapy", abstract="clinical trial results",

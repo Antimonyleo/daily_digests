@@ -247,6 +247,7 @@ CREDIBLE_NEWS_PATTERNS = (
     "stat news",
     "endpoints",
     "fiercebiotech",
+    "genetic engineering",
     "biopharma dive",
     "bbc",
     "al jazeera",
