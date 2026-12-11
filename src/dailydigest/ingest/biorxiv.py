@@ -21,9 +21,9 @@ from ._retry import transient_http_error
 
 logger = logging.getLogger(__name__)
 
-# bioRxiv posts ~500 preprints/day, so a 500-row ceiling silently truncated a
+# bioRxiv posts ~250 preprints/day, so a 500-row ceiling silently truncated a
 # normal two-day window (observed: "hit pagination cap (510/525)"). The API
-# pages 100 at a time, so this is ~20 requests worst case.
+# lists a window oldest first, so a longer window starts at its newest 2000.
 _MAX_ROWS = 2000
 
 
@@ -169,14 +169,22 @@ class BiorxivSource:
                     total = None
                 if total is not None:
                     diagnostic["total_available"] = total
+                if cursor == 0 and total is not None and total > max_rows:
+                    # Keep the newest postings: skip ahead instead of stopping early.
+                    cursor = total - max_rows
+                    diagnostic.update(truncated=True, stop_reason="item_cap")
+                    logger.warning("biorxiv %s: %d postings exceed the %d-row cap; keeping the newest",
+                                   server, total, max_rows)
+                    continue
                 if not collection:
                     known_total = diagnostic["total_available"]
                     if known_total is not None and known_total > cursor:
                         diagnostic.update(stop_reason="failure", failure="inconsistent_empty_page", truncated=True)
                         raise RuntimeError(f"{spec.name} returned an unexpectedly empty bioRxiv page")
-                    diagnostic.update(exhausted=known_total is not None,
-                                      truncated=known_total is None,
-                                      stop_reason="exhausted" if known_total is not None else "unknown_total")
+                    if diagnostic["stop_reason"] != "item_cap":
+                        diagnostic.update(exhausted=known_total is not None,
+                                          truncated=known_total is None,
+                                          stop_reason="exhausted" if known_total is not None else "unknown_total")
                     break
                 diagnostic["fetched_count"] += len(collection)
                 for entry in collection:
@@ -271,14 +279,12 @@ class BiorxivSource:
                     break  # treat as single-page; data is captured, just can't paginate
                 cursor += len(collection)
                 if cursor >= total:
-                    diagnostic.update(exhausted=True, stop_reason="exhausted")
+                    if diagnostic["stop_reason"] != "item_cap":
+                        diagnostic.update(exhausted=True, stop_reason="exhausted")
                     break
-                if cursor >= max_rows:
+                if diagnostic["fetched_count"] >= max_rows:
+                    # The window grew while paging; stay within the cap.
                     diagnostic.update(truncated=True, stop_reason="item_cap")
-                    logger.warning(
-                        "biorxiv %s hit pagination cap (%d/%d); some items may be dropped",
-                        server, cursor, total,
-                    )
                     break
         self.last_fetch_versions = list(out)
         out = current_versions(out, self.last_fetch_withdrawals)

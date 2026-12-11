@@ -383,8 +383,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
             raise RuntimeError(f"Public source snapshot window too short for {spec.name}")
         counts = [value for key, value in (coverage.get("dates") or {}).items() if start <= key <= end]
         entries = sum(value["entries"] for value in counts)
-        # A direct fetch stops at its row cap, oldest postings first, so a long
-        # window would lose the newest. The snapshot is complete: return all.
+        # A direct fetch keeps only the newest postings up to its row cap, so a
+        # long window would lose the oldest. The snapshot is complete: return all.
         selected = [item for item in items if item.published_at is not None
                     and start <= item.published_at.date().isoformat() <= end]
         withdrawals = [Item.model_validate(row["item"]) for row in record.get("withdrawals") or []

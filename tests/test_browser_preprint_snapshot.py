@@ -190,6 +190,21 @@ def test_collection_cap_is_recorded_as_truncated_not_complete(monkeypatch, api):
     assert not row["coverage"]["exhausted"]
 
 
+def test_native_fetch_past_its_row_cap_keeps_the_newest_postings(monkeypatch, api):
+    """The API lists a window oldest first; a capped fetch skips ahead to its newest rows."""
+    rows = api.rows["biorxiv"]  # all 10 fall inside the 6-day window, oldest first
+    monkeypatch.setattr(biorxiv, "_MAX_ROWS", 4)
+    capped, direct = native(monkeypatch, CI_NOW + timedelta(hours=9), spec(), 6)
+    # Learn the total, then page from row 6 (3 rows a page) to the end.
+    assert [url.rsplit("/", 1)[1] for url in api.calls] == ["0", "6", "9"]
+    newest = {row["date"] for row in rows[-4:] if row["title"]}
+    assert {item.published_at.date().isoformat() for item in capped} == newest == {
+        "2026-10-24", "2026-10-25", "2026-10-26"}
+    diagnostic = direct.last_fetch_diagnostics["queries"][0]
+    assert diagnostic["stop_reason"] == "item_cap" and diagnostic["truncated"] and not diagnostic["exhausted"]
+    assert diagnostic["fetched_count"] == 4 and diagnostic["total_available"] == len(rows)
+
+
 def test_out_of_window_api_dates_fail_the_record_instead_of_publishing(monkeypatch, api):
     api.rows["biorxiv"].append({**entry("2026.09.01.000009", "2026-09-01")})
     original = api.__call__
@@ -358,7 +373,7 @@ def test_capped_collection_falls_back(monkeypatch, api):
 
 
 def test_window_past_the_native_row_cap_replays_every_posting(monkeypatch, api):
-    """A direct fetch stops at its row cap, oldest first, losing the newest postings."""
+    """A direct fetch keeps only its newest postings up to its row cap; the snapshot keeps all."""
     report = collect_snapshot(monkeypatch, api)
     at = CI_NOW + timedelta(hours=9)
     complete, _ = native(monkeypatch, at, spec(), 4)
