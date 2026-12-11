@@ -276,3 +276,79 @@ def test_local_fill_is_skipped_on_the_website_and_survives_a_failed_lookup(monke
     monkeypatch.setattr(pipeline.sys, 'platform', 'emscripten')
     science, _, index = _local_fill(monkeypatch)
     assert index.calls == [] and science.abstract == CITATION
+
+
+class FakeClock:
+    """Stands in for abstract_fill.time: each request takes 50 ms, sleeps advance the clock."""
+
+    def __init__(self):
+        self.now, self.sleeps = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def too_many_requests(url):
+    import httpx
+
+    request = httpx.Request('GET', url)
+    return httpx.HTTPStatusError('429', request=request, response=httpx.Response(429, request=request))
+
+
+def test_crossref_requests_are_spaced_under_its_public_rate_limit(monkeypatch):
+    from dailydigest import abstract_fill
+
+    clock = FakeClock()
+    monkeypatch.setattr(abstract_fill, 'time', clock)
+    sent = []
+    index = FakeIndex([work(f'10.1056/nejmoa000{i}', abstract=None) for i in range(4)])
+
+    def timed(url, params=None):
+        if url != OPENALEX_WORKS:
+            sent.append(clock.now)
+        clock.now += 0.05
+        return index(url, params)
+
+    fill_missing_abstracts([toc_item(f'10.1056/nejmoa000{i}') for i in range(4)], timed)
+    assert len(sent) == 4
+    assert all(later - earlier >= abstract_fill.CROSSREF_INTERVAL - 1e-9 for earlier, later in zip(sent, sent[1:], strict=False))
+
+
+def test_a_crossref_429_ends_crossref_lookups_for_the_run():
+    index = FakeIndex([work(f'10.1056/nejmoa000{i}', abstract=None) for i in range(4)])
+
+    def limited(url, params=None):
+        if url != OPENALEX_WORKS:
+            index.calls.append((url, params))
+            raise too_many_requests(url)
+        return index(url, params)
+
+    items = [toc_item(f'10.1056/nejmoa000{i}') for i in range(4)]
+    before = json.loads(json.dumps(items))
+    summary = fill_missing_abstracts(items, limited)
+    assert [url for url, _ in index.calls if url != OPENALEX_WORKS] == [CROSSREF_WORKS + '10.1056%2Fnejmoa0000']
+    assert summary['rate_limited'] == 1 and summary['failed_requests'] == 1 and summary['filled'] == 0
+    assert [item['abstract'] for item in items] == [item['abstract'] for item in before]
+
+
+def test_an_openalex_429_ends_its_batches_but_still_asks_crossref(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    dois = [f'10.1126/science.r{i:03d}' for i in range(60)]
+    index = FakeIndex(crossref={dois[0]: {'DOI': dois[0], 'abstract': ABSTRACT}})
+
+    def limited(url, params=None):
+        if url == OPENALEX_WORKS:
+            index.calls.append((url, params))
+            raise too_many_requests(url)
+        return index(url, params)
+
+    items = [toc_item(doi) for doi in dois]
+    summary = fill_missing_abstracts(items, limited)
+    assert sum(url == OPENALEX_WORKS for url, _ in index.calls) == 1
+    assert summary['rate_limited'] == 1 and items[0]['abstract'] == ABSTRACT

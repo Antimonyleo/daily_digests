@@ -30,6 +30,10 @@ _MAX_DOIS = 400
 _MAX_CROSSREF = 40
 _MAX_COPY_DOIS = 4000
 _MAX_BYTES = 8 * 1024 * 1024
+# Crossref's public pool allows 5 single-DOI requests a second, one at a time.
+# Requests are sequential and spaced to stay under it; a 429 from either index
+# ends that index's lookups for this run.
+CROSSREF_INTERVAL = 0.25
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -106,6 +110,10 @@ def http_get_json(timeout: float = 20.0) -> Callable[[str, dict | None], dict]:
     return get
 
 
+def _rate_limited(error: Exception) -> bool:
+    return getattr(getattr(error, "response", None), "status_code", None) == 429
+
+
 def _openalex_works(dois: list[str], get_json, select: str, deadline: float, stats: dict,
                     checked: set | None = None):
     """Yield (doi, work) for each indexed DOI, fifty per request, counting requests.
@@ -124,8 +132,11 @@ def _openalex_works(dois: list[str], get_json, select: str, deadline: float, sta
                                               "per-page": str(_BATCH), "select": select}).get("results")
             if not isinstance(works, list):
                 raise ValueError("OpenAlex response has no results")
-        except Exception:
+        except Exception as error:
             stats["failed_requests"] += 1
+            if _rate_limited(error):
+                stats["rate_limited"] = stats.get("rate_limited", 0) + 1
+                return
             continue
         if checked is not None:
             checked.update(chunk)
@@ -168,16 +179,23 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
             facts["best_oa_location"] = location
         found[doi] = facts
     crossref = [doi for doi in wanted if not found.get(doi, {}).get("abstract")][:_MAX_CROSSREF]
+    sent = None
     for doi in crossref:
+        if sent is not None and (pause := sent + CROSSREF_INTERVAL - time.monotonic()) > 0:
+            time.sleep(pause)
         if time.monotonic() >= deadline:
             break
+        sent = time.monotonic()
         stats["requests"] += 1
         try:
             record = get_json(CROSSREF_WORKS + quote(doi, safe=""), None).get("message")
             if not isinstance(record, dict) or normalize_doi(record.get("DOI")) != doi:
                 raise ValueError("Crossref DOI identity mismatch")
-        except Exception:
+        except Exception as error:
             stats["failed_requests"] += 1
+            if _rate_limited(error):
+                stats["rate_limited"] = stats.get("rate_limited", 0) + 1
+                break
             continue
         if abstract := _crossref_abstract(record.get("abstract")):
             found.setdefault(doi, {}).update(abstract=abstract, source="Crossref")
@@ -215,7 +233,7 @@ def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds
                 answers, stats = run(wanted, get_json, deadline_seconds=deadline_seconds, checked=checked)
                 target.update(answers)
                 for key, count in stats.items():
-                    summary[key] += count
+                    summary[key] = summary.get(key, 0) + count
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"[:300]
         return summary
