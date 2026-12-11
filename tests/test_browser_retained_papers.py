@@ -186,3 +186,41 @@ def test_cli_keeps_leavers_from_both_previous_files(tmp_path, monkeypatch, capsy
     assert keys(main["sources"][FEED.name]["items"]) == ["new", "recent"]
     tail = json.loads((tmp_path / "catchup.json").read_text())["sources"][FEED.name]
     assert keys(tail["items"]) == ["older"]
+
+
+def test_cli_carries_a_failed_feed_forward_with_its_catch_up_days(tmp_path, monkeypatch, capsys):
+    now = datetime.now(timezone.utc)
+    other = SourceSpec(name="eLife", kind="rss", url="https://example.test/elife")
+    then = now - timedelta(hours=3)
+    window = lambda days: {"from": (then.date() - timedelta(days=days)).isoformat(), "to": then.date().isoformat()}  # noqa: E731
+    current = snapshot({FEED.name: {**record([], at=now), "items": [{**paper("new", 0), "published_at": now.isoformat()}]},
+                        other.name: {"kind": "rss", "section": "research", "url": other.url, "category": None,
+                                     "days": 21, "fetched_at": None, "status": "error", "items": [],
+                                     "attempted_at": now.isoformat(), "error": "RuntimeError: 406"}}, now)
+    current["catchup"] = {"version": 1, "generated_at": now.isoformat(), "days": 14, "public_only": True, "sources": {}}
+    elife = lambda key, days: {**paper(key, 0, source=other.name), "url": f"https://example.test/e/{key}",  # noqa: E731
+                               "published_at": (then - timedelta(days=days)).isoformat()}
+    previous = snapshot({FEED.name: record([], at=then),
+                         other.name: {**record([elife("recent", 1)], at=then, url=other.url), "window": window(5)}}, then)
+    previous_catchup = {"version": 1, "public_only": True, "sources": {other.name: {
+        "kind": "rss", "status": "ok", "fetched_at": then.isoformat(), "days": 14, "window": window(14),
+        "items": [elife("older", 9)], "positions": [1]}}}
+    for name, data in (("previous.json", previous), ("previous-catchup.json", previous_catchup)):
+        (tmp_path / name).write_text(json.dumps(data))
+    monkeypatch.setattr(collector, "collect", lambda *args: current)
+    monkeypatch.setattr(collector, "public_specs", lambda *args: [])
+    monkeypatch.setattr(collector, "isolated_settings", lambda *args: nullcontext())
+    monkeypatch.setattr(collector, "fill_abstracts", lambda report: report)
+    monkeypatch.setattr(collector.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [
+        "collect_sources", "--output", str(tmp_path / "public.json"), "--event", "schedule",
+        "--previous", str(tmp_path / "previous.json"),
+        "--previous-catchup", str(tmp_path / "previous-catchup.json"),
+        "--catchup-output", str(tmp_path / "catchup.json")])
+    assert collector.main() == 0
+    main = json.loads((tmp_path / "public.json").read_text())
+    assert main["sources"][other.name]["carried_forward"] is True
+    tails = json.loads((tmp_path / "catchup.json").read_text())["sources"]
+    assert tails[other.name] == previous_catchup["sources"][other.name]
+    merged = collector.merge_catchup(main["sources"][other.name], tails[other.name])
+    assert keys(merged["items"]) == ["recent", "older"]

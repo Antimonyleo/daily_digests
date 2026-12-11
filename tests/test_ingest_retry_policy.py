@@ -64,3 +64,57 @@ def test_transient_network_failure_can_recover(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _client(respond))
     assert rss._http_get_bytes.retry_with(wait=wait_none(), sleep=lambda _: None)("https://fixture.invalid/feed") == b"feed"
     assert len(calls) == 2
+
+
+def _stalled_biorxiv(monkeypatch, stalls, status=200):
+    """bioRxiv API whose first ``stalls`` requests time out, with real retry timing removed."""
+    from dailydigest.ingest import biorxiv
+
+    calls, pauses = [], []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) <= stalls:
+            raise httpx.ReadTimeout("fixture timeout", request=request)
+        return httpx.Response(status, json={"messages": [{"total": 0}], "collection": []})
+
+    monkeypatch.setattr(httpx, "Client", _client(respond))
+    monkeypatch.setattr(biorxiv, "_get_json", biorxiv._get_json.retry_with(wait=wait_none(), sleep=lambda _: None))
+    monkeypatch.setattr(biorxiv.time, "sleep", pauses.append)
+    return biorxiv, calls, pauses
+
+
+def _biorxiv_fetch(biorxiv, patient):
+    from dailydigest.models import SourceSpec
+
+    adapter = biorxiv.BiorxivSource()
+    adapter.patient = patient
+    return adapter.fetch(SourceSpec(name="bioRxiv (recent)", kind="biorxiv", server="biorxiv"), days=5)
+
+
+def test_public_collector_waits_out_a_biorxiv_stall(monkeypatch):
+    biorxiv, calls, pauses = _stalled_biorxiv(monkeypatch, stalls=4)
+    assert _biorxiv_fetch(biorxiv, patient=True) == []
+    assert len(calls) == 5 and pauses == [biorxiv.PATIENT_PAUSES[0]]
+
+
+def test_reader_brew_keeps_the_short_biorxiv_budget(monkeypatch):
+    biorxiv, calls, pauses = _stalled_biorxiv(monkeypatch, stalls=4)
+    with pytest.raises(RuntimeError, match="RetryError"):
+        _biorxiv_fetch(biorxiv, patient=False)
+    assert len(calls) == 3 and pauses == []
+
+
+def test_patient_biorxiv_still_gives_up_on_a_long_outage(monkeypatch):
+    biorxiv, calls, pauses = _stalled_biorxiv(monkeypatch, stalls=100)
+    with pytest.raises(RuntimeError, match="RetryError"):
+        _biorxiv_fetch(biorxiv, patient=True)
+    assert len(calls) == 3 * (len(biorxiv.PATIENT_PAUSES) + 1)
+    assert pauses == list(biorxiv.PATIENT_PAUSES)
+
+
+def test_patient_biorxiv_does_not_wait_on_a_refusal(monkeypatch):
+    biorxiv, calls, pauses = _stalled_biorxiv(monkeypatch, stalls=0, status=403)
+    with pytest.raises(RuntimeError, match="403"):
+        _biorxiv_fetch(biorxiv, patient=True)
+    assert len(calls) == 1 and pauses == []

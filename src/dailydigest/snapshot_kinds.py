@@ -31,7 +31,7 @@ def _merge_rows(recent, older, positions):
 def merge_catchup(record, tail):
     """The long record a returning reader replays, rebuilt from both files."""
     if (not isinstance(tail, dict) or tail.get("kind") != record.get("kind")
-            or tail.get("fetched_at") != record.get("fetched_at") or record.get("carried_forward")
+            or tail.get("fetched_at") != record.get("fetched_at")
             or not isinstance(tail.get("items"), list)):
         raise ValueError("Catch-up record does not belong to this collection")
     # Feeds keep their record's (absent) coverage; listings carry their own.

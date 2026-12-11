@@ -324,5 +324,39 @@ def test_catch_up_file_is_published_only_for_records_from_its_collection(monkeyp
 
     assert json.loads(output.read_text())["sources"].keys() == {"ACS flagships (via OpenAlex)"}
     retained = deepcopy(report)
-    retained["sources"]["ACS flagships (via OpenAlex)"]["carried_forward"] = True
+    retained["sources"]["ACS flagships (via OpenAlex)"].update(
+        carried_forward=True, fetched_at=(CI_NOW - timedelta(hours=8)).isoformat())
     assert collector.publish_catchup(catchup, retained, output, now=CI_NOW) == {"sources": 0, "items": 0}
+
+
+@pytest.mark.parametrize("same_collection", [True, False])
+def test_carried_forward_listing_keeps_the_catch_up_days_collected_with_it(
+        monkeypatch, long_api, tmp_path, same_collection):
+    import json
+
+    good = collect_snapshot(monkeypatch, long_api)
+    previous_catchup = good.pop("catchup")
+    if not same_collection:
+        previous_catchup["sources"]["ACS flagships (via OpenAlex)"]["fetched_at"] = (
+            CI_NOW - timedelta(hours=8)).isoformat()
+    later = CI_NOW + timedelta(hours=8)
+    expected = native(monkeypatch, later, 10)
+    monkeypatch.setattr(openalex, "_get_json", lambda *args: (_ for _ in ()).throw(TimeoutError("slow")))
+    failed = collector.collect([spec()], now=lambda: later)
+    catchup = failed.pop("catchup")
+    assert catchup["sources"] == {}
+    report = collector.carry_forward(failed, good, now=later)
+    collector.carry_forward_catchup(catchup["sources"], report, previous_catchup)
+    output = tmp_path / "public-sources-catchup.json"
+    summary = collector.publish_catchup(catchup, report, output, now=later)
+    assert summary["sources"] == (1 if same_collection else 0)
+
+    monkeypatch.setattr(openalex, "_get_json", long_api)
+    long_api.calls.clear()
+    replayed, diagnostics, downloads, _ = catchup_reader(
+        monkeypatch, report, later, 10, catchup=json.loads(output.read_text()))
+    assert dumps(replayed) == dumps(expected) and len(downloads) == 1
+    if same_collection:
+        assert diagnostics["transport"] == "public_snapshot" and long_api.calls == []
+    else:
+        assert diagnostics["transport"] == "direct" and long_api.calls

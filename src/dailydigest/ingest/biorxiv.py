@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
 from tenacity import (
+    RetryError,
     retry,
     retry_if_exception,
     stop_after_attempt,
@@ -35,6 +37,22 @@ def _get_json(client: httpx.Client, url: str) -> dict:
     resp = client.get(url)
     resp.raise_for_status()
     return resp.json()
+
+
+# The API sometimes stalls for minutes (ReadTimeout on every quick retry). The
+# unattended public collector waits these out; a reader's brew does not. A
+# full outage then costs about 5 minutes per server, inside the build's limit.
+PATIENT_PAUSES = (60.0,)
+PATIENT_TIMEOUT = 40.0
+
+
+def _get_json_patiently(client: httpx.Client, url: str, pauses) -> dict:
+    for pause in pauses:
+        try:
+            return _get_json(client, url)
+        except RetryError:  # transient failures only; refusals raise directly
+            time.sleep(pause)
+    return _get_json(client, url)
 
 
 def request_window(days: int, today=None) -> tuple[str, str]:
@@ -92,6 +110,8 @@ class BiorxivSource:
         self.last_fetch_entry_dates: dict[str | None, dict[str, int]] = {}
         # None keeps the native module cap; the public collector raises it.
         self.max_rows: int | None = None
+        # The public collector sets this to wait out API stalls.
+        self.patient = False
 
     def _count_entry(self, entry: dict, outcome: str) -> None:
         counts = self.last_fetch_entry_dates.setdefault(
@@ -121,12 +141,14 @@ class BiorxivSource:
         self.last_fetch_diagnostics = {"queries": [diagnostic], "returned_count": 0}
         out: list[Item] = []
         cursor = 0
-        with httpx.Client(timeout=20.0, follow_redirects=True, headers={"User-Agent": "dailydigest/0.1"}) as client:
+        pauses = PATIENT_PAUSES if self.patient else ()
+        timeout = PATIENT_TIMEOUT if self.patient else 20.0
+        with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "dailydigest/0.1"}) as client:
             while True:
                 url = f"{self.BASE}/{server}/{frm}/{to}/{cursor}"
                 diagnostic["request_count"] += 1
                 try:
-                    data = _get_json(client, url)
+                    data = _get_json_patiently(client, url, pauses)
                 except Exception as e:
                     diagnostic.update(stop_reason="failure", failure=type(e).__name__, truncated=True)
                     name = getattr(spec, "name", "BiorxivSource")

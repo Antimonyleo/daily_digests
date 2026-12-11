@@ -128,6 +128,7 @@ def _preprint_record(adapter, spec, days):
     entry counts per posting date let readers detect the native row cap.
     """
     adapter.max_rows = PREPRINT_COLLECTION_ROWS
+    adapter.patient = True
     adapter.fetch(spec, days=days)
     diagnostic = adapter.last_fetch_diagnostics["queries"][0]
     window_from, window_to = diagnostic["query"].split(":", 1)[1].split("/")
@@ -623,6 +624,20 @@ def carry_forward(report, previous, *, now=None):
     return merged
 
 
+def carry_forward_catchup(catchup, report, previous_catchup):
+    """Give each carried-forward record the older days collected with it.
+
+    A tail belongs to its record by fetched_at; validate_catchup checks the pair.
+    """
+    tails = previous_catchup.get("sources") if isinstance(previous_catchup, dict) else None
+    if not isinstance(tails, dict):
+        return
+    for name, record in report["sources"].items():
+        tail = tails.get(name)
+        if record.get("carried_forward") and isinstance(tail, dict) and tail.get("fetched_at") == record.get("fetched_at"):
+            catchup[name] = deepcopy(tail)
+
+
 def prepare_publication(report, previous=None, *, event="schedule", now=None):
     """Keep refreshes strict; partial push outages may retain the previous site.
 
@@ -729,6 +744,8 @@ def main():
             report["retained_papers"] = retain_dropped_papers(
                 report, catchup["sources"], previous, previous_catchup)
         report = with_language_decisions(prepare_publication(report, previous, event=args.event))
+        if catchup is not None:
+            carry_forward_catchup(catchup["sources"], report, previous_catchup)
         summary = publish(report, output, allow_carry_forward=args.event == "push")
         if args.catchup_output and catchup is not None:
             summary["catchup"] = publish_catchup(catchup, report, args.catchup_output)
