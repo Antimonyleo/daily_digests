@@ -96,6 +96,21 @@ def test_recurring_issue_is_scoped_to_strict_refreshes_and_its_own_permissions()
     assert 'needs.build.result' in report['env']['DAILYDIGEST_REFRESH_RESULT']
 
 
+def test_scheduled_runs_keep_the_schedules_enabled_with_only_that_permission():
+    root = Path(__file__).resolve().parents[1] / '.github/workflows'
+    workflow = yaml.load((root / 'browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
+    job = workflow['jobs']['keep-schedule']
+    assert job['permissions'] == {'actions': 'write'}
+    assert "github.event_name == 'schedule'" in job['if'] and "refs/heads/main" in job['if']
+    assert 'needs' not in job  # a failed build must not stop the keep-alive
+    [step] = job['steps']
+    assert step['continue-on-error'] == 'true' and 'uses' not in step
+    scheduled = {name for name in ('browser-pages.yml', 'source-audit.yml')
+                 if 'schedule' in yaml.load((root / name).read_text(), Loader=yaml.BaseLoader)['on']}
+    assert scheduled == {'browser-pages.yml', 'source-audit.yml'}
+    assert all('workflows/${workflow}/enable' in step['run'] and name in step['run'] for name in scheduled)
+
+
 def test_public_comparison_cache_is_restored_before_static_build():
     workflow = yaml.load((Path(__file__).resolve().parents[1]/'.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
     steps = workflow['jobs']['build']['steps']

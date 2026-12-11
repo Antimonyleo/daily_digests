@@ -170,7 +170,8 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
   the digest date picker, progress/reconnect/cancellation, display controls and Pip.
 * Public feed collection: GitHub Actions gathers configured non-profile-driven
   RSS/arXiv metadata and the OpenAlex journal listings (PNAS, ACS, ChemRxiv)
-  every 8 hours. bioRxiv, medRxiv and the listings are collected over 14 days.
+  every 8 hours; each scheduled run re-enables the scheduled workflows, which
+  GitHub would otherwise disable after 60 days without commits. bioRxiv, medRxiv and the listings are collected over 14 days.
   The main snapshot keeps their last 5 days, which covers first and daily brews.
   Days 6–14, with their shared vectors, go to `public-sources-catchup.json` and
   `public-catchup-embeddings.json`. Only a reader returning after a longer gap
