@@ -182,3 +182,59 @@ def test_paired_replay_handles_serving_picker_without_explicit_frozen_source_fac
     assert result['candidate']['marine']['unjudged'] == 5
     assert result['candidate']['marine']['off_task'] == 0
     assert result['release_approved'] is False
+
+
+def test_trial_preserves_failed_attempt_and_never_overwrites_output(tmp_path, monkeypatch):
+    from dailydigest.rank import source_budget_evaluation as trial
+
+    path = tmp_path / "input.json"
+    corpus, _, _ = decisions_for_trace_validation()
+    path.write_text(json.dumps({"schema_version": 1, **corpus}))
+    output = tmp_path / "attempt"
+    args = ["--fixture", str(path), "--model-cache", str(tmp_path),
+            "--state", str(tmp_path / "state"), "--output-dir", str(output)]
+
+    def failed(*a, **kw):
+        assert (output / "plan.json").exists()
+        raise RuntimeError("intentionally stopped")
+
+    monkeypatch.setattr(trial, "replay_source_budget_trial", failed)
+    with pytest.raises(RuntimeError, match="intentionally stopped"):
+        trial.main(args)
+    log = output / "attempts.jsonl"
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [e["status"] for e in entries] == ["started", "failed"]
+    assert len({e["attempt_id"] for e in entries}) == 1
+    assert not (output / "report.json").exists()
+    with pytest.raises(FileExistsError):
+        trial.main(args)
+
+
+def test_verifier_recomputes_both_arms_and_rejects_tampering(tmp_path, monkeypatch):
+    from dailydigest.rank import source_budget_evaluation as trial
+    from dailydigest.rank.verify_source_budget import verify_trial
+
+    corpus, before, after = decisions_for_trace_validation()
+    fixture = tmp_path / "input.json"
+    fixture.write_text(json.dumps({"schema_version": 1, **corpus}))
+    output = tmp_path / "trial"
+    report = evaluate_source_budget_trial(corpus, before, after)
+    monkeypatch.setattr(trial, "replay_source_budget_trial", lambda *a, **kw: (before, after, report))
+    trial.main(["--fixture", str(fixture), "--model-cache", str(tmp_path),
+                "--state", str(tmp_path / "state"), "--output-dir", str(output)])
+    log = [json.loads(line) for line in (output / "attempts.jsonl").read_text().splitlines()]
+    assert [e["status"] for e in log] == ["started", "verified"]
+    result = verify_trial(fixture, output)
+    assert result["unchanged_profiles"] == 1 and not result["release_approved"]
+    assert result["baseline"]["marine"]["unjudged"] == 1
+    path = output / "report.json"
+    raw = json.loads(path.read_text())
+    raw["candidate"]["marine"]["unjudged"] = 0
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="candidate"):
+        verify_trial(fixture, output)
+    raw["candidate"]["marine"]["unjudged"] = 1
+    raw["candidate_first_session"]["profiles"]["marine"]["screen_target"] = "met_on_provisional_labels"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="candidate"):
+        verify_trial(fixture, output)

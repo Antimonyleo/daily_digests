@@ -17,7 +17,8 @@ INPUT_MODES = ('provided', 'context', 'intent', 'anchors', 'examples')
 
 
 def _check_example_overlap(entry: dict, examples: list[str]) -> None:
-    from ..dedupe import _extract_doi, canonicalize_url
+    from types import SimpleNamespace
+    from ..dedupe import candidate_identity_keys, canonicalize_url
     from ..publications import article_doi, normalize_doi
 
     def normalized(text):
@@ -33,13 +34,16 @@ def _check_example_overlap(entry: dict, examples: list[str]) -> None:
         for token in identifiers:
             # Preserve a literal suffix and also recognize prose delimiters.
             dois.update((normalize_doi(token), normalize_doi(token.rstrip('.,;:]}'))))
+        keys = {f'doi:{doi}' for doi in dois if doi}
+        for url in urls:
+            keys.update(candidate_identity_keys(SimpleNamespace(url=url)))
         for item in entry['pool']:
             title = normalized(item.get('title', ''))
-            item_doi = _extract_doi(str(item.get('metadata', {}).get('doi', '')),
-                                    item.get('url', ''), item.get('external_id', ''))
+            # Declared journal and preprint versions belong to one study family.
+            family = candidate_identity_keys(SimpleNamespace(**item))
             if ((title and (title == title_text or f'{title}.' == title_text
                             or title_text.startswith(title + '. ')))
-                    or (item_doi and item_doi in dois)
+                    or keys.intersection(family)
                     or canonicalize_url(item.get('url', '')) in urls):
                 raise ValueError('Representative examples overlap the evaluated candidate pool')
 
@@ -87,9 +91,18 @@ def prepare_profile(entry: dict, mode: str) -> dict:
     return profile
 
 
+def validate_decision_flags(decisions: list[dict]) -> None:
+    if any(type(row.get(flag)) is not bool for row in decisions for flag in ('selected', 'eligible')):
+        raise ValueError('Selection and eligibility must be boolean')
+
+
 def evaluate_first_slate(corpus: dict, decisions: list[dict]) -> dict:
     """Measure the first five in actual selection order, with full denominators."""
     expected = {(p['id'], item['url']) for p in corpus['profiles'] for item in p['pool']}
+    if (len({p['id'] for p in corpus['profiles']}) != len(corpus['profiles'])
+            or len(expected) != sum(len(p['pool']) for p in corpus['profiles'])):
+        raise ValueError('Profile IDs and within-profile URLs must be unique')
+    validate_decision_flags(decisions)
     observed = {(row['profile_id'], row['url']) for row in decisions}
     if observed != expected or len(observed) != len(decisions):
         raise ValueError('Decision population must match the complete captured pool')

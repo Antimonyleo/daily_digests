@@ -243,7 +243,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
     from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.ingest.rss import RSSSource
     from dailydigest.models import Item
-    from dailydigest.snapshot_kinds import merge_catchup
+    from dailydigest.snapshot_kinds import merge_catchup, validate_preprint_record, validate_venue_stop
 
     if loader is None:
         def loader():
@@ -272,9 +272,12 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         register_language_decisions(main)
 
     def catchup_record(name, record):
-        """This record with its older days, or unchanged if they are unavailable."""
+        """Merge older days or annotate the recent record with the failure."""
+        if record["kind"] == "rss" and record.get("catchup_items") == 0:
+            # There were no older leavers for this feed. No download needed.
+            return {**record, "window": {**record["window"], "from": record["catchup_from"]}}
         if catchup_loader is None:
-            return record
+            return {**record, "catchup_error": "Catch-up file unavailable"}
         if catchup["for"] != cached.get("generated_at"):
             # Once per main snapshot; a failure is not retried until it changes.
             catchup.update({"for": cached.get("generated_at"), "data": None, "error": None})
@@ -290,11 +293,17 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
                 catchup["error"] = f"{type(exc).__name__}: {exc}"[:300]
         tail = (catchup["data"] or {}).get("sources", {}).get(name)
         if tail is None:
-            return record
+            return {**record, "catchup_error": catchup["error"] or "Missing catch-up record"}
         try:
-            return merge_catchup(record, tail)
-        except (ValueError, TypeError, KeyError):
-            return record
+            merged = merge_catchup(record, tail)
+            if record["kind"] == "rss":
+                for row in tail["items"]:
+                    item = Item.model_validate(row)
+                    if item.section != record["section"] or item.source != name:
+                        raise ValueError("Mismatched catch-up item")
+            return merged
+        except (ValueError, TypeError, KeyError) as exc:
+            return {**record, "catchup_error": f"Invalid catch-up record: {exc}"[:300]}
 
     def snapshot_items(spec, days):
         nonlocal cached, cache_attempted_at, refresh_error
@@ -333,12 +342,23 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         age = instant - fetched
         if age > timedelta(hours=48) or age < -timedelta(minutes=5):
             raise RuntimeError(f"Public source snapshot stale or future-dated for {spec.name}")
+        diagnostics = {}
         if spec.kind in {"biorxiv", "openalex_venues", "rss"}:
             # A feed's window covers the research papers kept after leaving it.
             window = record.get("window") or {}
             start = (instant.date() - timedelta(days=max(1, days))).isoformat()
             if isinstance(window.get("from"), str) and window["from"] > start:
                 record = catchup_record(spec.name, record)
+            if spec.kind == "rss" and window.get("from"):
+                available = record["window"]["from"]
+                span = (datetime.fromisoformat(record["window"]["to"]) -
+                        datetime.fromisoformat(available)).days
+                record = {**record, "days": span}
+                if available > start:
+                    diagnostics = {
+                        "truncated": True, "requested_from": start, "available_from": available,
+                        "catchup_error": record.get("catchup_error") or "Requested days exceed retention",
+                    }
         requested_cap = None
         if spec.kind == "arxiv":
             # Native arXiv expands a result count, not a publication-date
@@ -361,7 +381,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
             return (*preprint_replay(spec, days, record, items, instant), record)
         # RSS deliberately ignores days in the native adapter. Preserve its
         # current feed and dates; ranking handles the reader's recency window.
-        return items[:requested_cap] if requested_cap is not None else items, [], {}, record
+        return items[:requested_cap] if requested_cap is not None else items, [], diagnostics, record
 
     def preprint_replay(spec, days, record, items, instant):
         """Native ``BiorxivSource.fetch`` output for this window, or an error.
@@ -378,6 +398,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         undated = coverage.get("undated") or {}
         if undated.get("entries", 0):
             raise RuntimeError(f"Public source snapshot has undated entries for {spec.name}")
+        notices = validate_preprint_record(spec.name, record, items)
         start, end = biorxiv.request_window(days, today=instant.date())
         if not isinstance(window.get("from"), str) or window["from"] > start:
             raise RuntimeError(f"Public source snapshot window too short for {spec.name}")
@@ -387,10 +408,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         # long window would lose the oldest. The snapshot is complete: return all.
         selected = [item for item in items if item.published_at is not None
                     and start <= item.published_at.date().isoformat() <= end]
-        withdrawals = [Item.model_validate(row["item"]) for row in record.get("withdrawals") or []
-                       if row.get("date") and start <= row["date"] <= end]
-        if any(notice.source != spec.name for notice in withdrawals):
-            raise RuntimeError(f"Public source snapshot item identity mismatch for {spec.name}")
+        withdrawals = [notice for day, notice in notices if day and start <= day <= end]
         out = biorxiv.current_versions(selected, withdrawals)
         dates = [item.published_at.date().isoformat() for item in out]
         server = (spec.server or "biorxiv").lower()
@@ -419,6 +437,7 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
         are absent until the next one (bounded by 48 h, as for every source).
         """
         coverage, window = record.get("coverage") or {}, record.get("window") or {}
+        validate_venue_stop(coverage)
         cap = OpenAlexVenuesSource.MAX_ITEMS
         end = instant.date()
         start = end - timedelta(days=max(1, days))

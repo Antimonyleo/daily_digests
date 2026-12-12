@@ -521,3 +521,62 @@ def test_catch_up_language_decisions_join_the_main_map(monkeypatch, api):
     extra = collector.with_language_decisions(report["catchup"])["language_decisions"]["allowed"]
     assert extra and len(dedupe._registered_language_decisions[0]) == len(
         {**report["language_decisions"]["allowed"], **extra}) > recent_only
+
+
+def test_capped_fetch_keeps_observed_notices(monkeypatch):
+    fake = FakeDetailsAPI(
+        {
+            "biorxiv": [
+                entry("notice", "2026-10-21", kind="withdrawn", title="WITHDRAWN: old"),
+                entry("later", "2026-10-23"),
+                entry("latest", "2026-10-24"),
+            ]
+        },
+        page=1,
+    )
+    monkeypatch.setattr(biorxiv, "_get_json", fake)
+    monkeypatch.setattr(biorxiv, "_MAX_ROWS", 2)
+    items, source = native(monkeypatch, CI_NOW, spec(), 6)
+    assert len(items) == 2
+    assert [item.external_id for item in source.last_fetch_withdrawals] == ["10.1101/notice"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "wrong date"])
+def test_damaged_notice_fails_publication_and_replay(monkeypatch, api, damage):
+    report = collect_snapshot(monkeypatch, api)
+    notices = report["sources"][spec().name]["withdrawals"]
+    if damage == "missing":
+        notices.clear()
+    elif damage == "duplicate":
+        notices.append(deepcopy(notices[0]))
+    else:
+        notices[0]["date"] = "2026-10-22"
+    with pytest.raises(ValueError, match="withdrawal"):
+        collector.validate_report(report, now=CI_NOW)
+    source = reader(monkeypatch, report, CI_NOW)
+    items = source.fetch(spec(), days=5)
+    assert "withdrawal" in _fallback(source, api)
+    assert "10.1101/2026.10.22.000005" not in {i.external_id for i in items}
+
+
+def test_offset_overlap_keeps_a_single_untitled_notice(monkeypatch, api):
+    api.rows["biorxiv"] = [
+        entry("one", "2026-10-20"),
+        entry("notice", "2026-10-21", kind="withdrawn", title=""),
+        entry("three", "2026-10-22"),
+    ]
+    monkeypatch.setattr(biorxiv, "_MAX_ROWS", 2)
+    items, source = native(monkeypatch, CI_NOW, spec(), 6)
+    assert [item.external_id for item in items] == ["10.1101/three"]
+    assert [item.external_id for item in source.last_fetch_withdrawals] == ["10.1101/notice"]
+    assert source.last_fetch_diagnostics["queries"][0]["skipped_withdrawn"] == 1
+
+
+def test_unresolved_withdrawal_fails_only_the_affected_collection(monkeypatch, api):
+    for entry_data in api.rows["biorxiv"]:
+        if entry_data["type"] == "withdrawn":
+            entry_data["doi"] = ""
+    report = collect_snapshot(monkeypatch, api)
+    failed = report["sources"][spec().name]
+    assert failed["status"] == "error" and "Unresolved preprint withdrawals: 1" in failed["error"]
+    assert report["sources"][spec("medrxiv").name]["status"] == "ok"

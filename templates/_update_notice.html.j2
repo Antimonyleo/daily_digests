@@ -65,8 +65,17 @@
     return response.json();
   });
   let rechecks = 0;
+  const needsAttention = state => ["recovery_needed", "restart_needed"].includes(state.phase);
   const render = state => {
     if (installing) return;
+    if (needsAttention(state)) {
+      title.textContent = state.phase === "recovery_needed" ? "Update recovery required" : "Restart required";
+      list.replaceChildren();
+      message.textContent = state.message;
+      actions.hidden = true;
+      root.hidden = false;
+      return;
+    }
     if (!state.available) {
       // The first check runs in the background; look again once it is done.
       if (state.checking && rechecks < 5) { rechecks += 1; setTimeout(() => fetchStatus().then(render).catch(() => {}), 3000); }
@@ -112,7 +121,12 @@
   const waitForRestart = (deadline) => {
     setTimeout(() => {
       fetchStatus().then(state => {
-        if (state.current && !newer(target, state.current)) {
+        if (needsAttention(state)) {
+          installing = false;
+          render(state);
+          return;
+        }
+        if (state.current && !newer(target, state.current) && state.phase === "idle") {
           message.textContent = "Updated. Reloading…";
           location.reload();
           return;
@@ -160,6 +174,6 @@
       message.textContent = "The update couldn't start. Try again in a moment.";
     });
   });
-  fetchStatus().then(state => { welcome(state); if (root.hidden) render(state); }).catch(() => {});
+  fetchStatus().then(state => { if (!needsAttention(state)) welcome(state); if (root.hidden) render(state); }).catch(() => {});
 })();
 </script>

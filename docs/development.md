@@ -10,7 +10,7 @@
   checks pass. Merged branches are deleted automatically.
 
 Review dependencies monthly, and promptly when a security alert arrives. Every
-Pages run, including the twice-daily refresh, fails on a moderate or higher npm
+Pages run, including the refresh scheduled every eight hours, fails on a moderate or higher npm
 advisory. Prepare one scoped batch on a temporary maintenance branch, check native and
 browser compatibility, run the relevant checks below, then integrate into `main`.
 Major runtime upgrades may need separate batches; do not combine unrelated
@@ -27,6 +27,12 @@ The nine old dependency proposals (#2–#10) were closed without merging. Their
 commits and diffs remain available through those PRs and a verified local Git
 bundle in `.full-review/branch-consolidation-2026-10-29/`. No dependency versions
 were changed by this consolidation.
+
+## Offline ranking studies
+
+Use the [paired trial and reader study guide](ranking-studies.md) to freeze a
+comparison, verify the counts, check a publisher listing and prepare a blinded
+form. Keep raw decisions and submitted ratings out of version control.
 
 ## Checks and releases
 

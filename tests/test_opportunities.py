@@ -511,3 +511,17 @@ def test_expired_announcement_without_a_deadline_is_not_actionable():
     result = assess_opportunity(metadata, _reader("university"), today=date(2026, 11, 3))
     assert not result.actionable and "expired" in result.reason
     assert assess_opportunity(metadata, _reader("university"), today=date(2026, 10, 30)).actionable
+
+
+@pytest.mark.parametrize("country", ["United States (US)", "Unknown location", "United States", "Canada"])
+def test_unknown_country_is_not_proof_of_foreign_status(country):
+    from dailydigest.opportunities import assess_opportunity, funding_regions
+
+    reader = _reader("university", country)
+    metadata = {"status": "open", "official": True, "eligibility_description": "U.S. only."}
+    result = assess_opportunity(metadata, reader)
+    assert result.actionable is (country != "Canada")
+    if country == "Unknown location":
+        assert funding_regions(country) is None and result.eligibility == "unknown"
+    elif country != "Canada":
+        assert funding_regions(country) == {"us"}

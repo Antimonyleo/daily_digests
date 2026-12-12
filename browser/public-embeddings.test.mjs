@@ -173,3 +173,13 @@ test('a half-precision manifest naming a single-precision file falls back to loc
   const {cache,calls}=fixture({dtype:'float16-le',bytes:bytes.length,sha256:sha(bytes)},bytes);
   assert.deepEqual(await cache.embed(['Public paper one']),[vector(2)]);assert.deepEqual(calls,[['Public paper one']]);
 });
+
+test('the portable decoder agrees with native binary16 for every encoding', {
+  skip: typeof DataView.prototype.getFloat16 !== 'function',
+}, () => {
+  const bytes = new DataView(new ArrayBuffer(2));
+  for (let bits = 0; bits <= 0xffff; bits++) {
+    bytes.setUint16(0, bits, true);
+    assert.equal(float16(bytes, 0), bytes.getFloat16(0, true));
+  }
+});

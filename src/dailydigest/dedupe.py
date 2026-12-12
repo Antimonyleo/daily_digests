@@ -911,6 +911,12 @@ def _candidate_representative_score(it: Any) -> float:
     )
 
 
+def withdrawal_keys(item: Any) -> set[str]:
+    """Identify only this record, excluding similar titles and published siblings."""
+    return {key for key in candidate_identity_keys(item, include_publication_links=False)
+            if key.startswith(("doi:", "pmid:", "arxiv:", "url:"))}
+
+
 def candidate_identity_keys(it: Any, *, include_publication_links: bool = True) -> list[str]:
     """Return durable cross-source identity keys for an item-like object."""
     url = str(getattr(it, "url", "") or "")

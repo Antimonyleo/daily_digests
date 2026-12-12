@@ -91,6 +91,34 @@ def _validate_slate(snapshot: dict, slate: dict[str, list[int]]) -> dict[int, di
     return candidates
 
 
+def _pool_feedback(snapshot, events, cutoff):
+    """A numeric row ID can be reused after an unshown paper is pruned."""
+    identities = {int(c["item_id"]): c.get("metadata") or {} for c in snapshot["candidates"]}
+
+    def matches(event):
+        candidate = identities.get(int(event["item_id"]))
+        if candidate is None:
+            return False
+        # Legacy captures or events without a provable identity stay unknown.
+        return all(candidate.get(key) and event.get(key) == candidate[key]
+                   for key in ("source", "external_id"))
+
+    return feedback_as_of((event for event in events if matches(event)), cutoff)
+
+
+def _selector_inputs(snapshot):
+    """Expose pre-selection inputs only, independent of the recorded outcome."""
+    settings = ("schema_version", "decision_at", "decision_local_date", "reading_mode",
+                "section_budgets", "catch_up", "exploration_slots", "reading_order_policy",
+                "complete_candidate_pool", "scorer_version", "selection_settings")
+    fields = ("item_id", "family_id", "section", "eligible", "input_position",
+              "ranking_score", "features", "metadata", "selection_facts")
+    view = {key: snapshot[key] for key in settings if key in snapshot}
+    view["candidates"] = [{key: row[key] for key in fields if key in row}
+                          for row in snapshot["candidates"]]
+    return deepcopy(view)
+
+
 def validate_replay(snapshot: dict, selector: Callable | None = None,
                     events: Iterable[dict] = ()) -> dict:
     """Compare an independent frozen-input selector with the recorded slate."""
@@ -98,7 +126,7 @@ def validate_replay(snapshot: dict, selector: Callable | None = None,
         return {"status": "incomplete", "reason": "independent selector and complete pool required"}
     expected = recorded_slate(snapshot)
     try:
-        actual = selector(deepcopy(snapshot), feedback_as_of(events, snapshot["decision_at"]))
+        actual = selector(_selector_inputs(snapshot), _pool_feedback(snapshot, events, snapshot["decision_at"]))
     except IncompleteReplay as exc:
         return {"status": "incomplete", "reason": str(exc)}
     _validate_slate(snapshot, actual)
@@ -154,7 +182,7 @@ def evaluate_replay(snapshot: dict, events: Iterable[dict], *, outcome_as_of: st
     slate = recorded_slate(snapshot) if slate is None else slate
     candidates = _validate_slate(snapshot, slate)
     policy_validation = _selection_policy_validation(snapshot, slate)
-    labels = feedback_as_of(events, outcome_as_of)
+    labels = _pool_feedback(snapshot, events, outcome_as_of)
     families = {iid: str(c.get("family_id") or f"item:{iid}") for iid, c in candidates.items()}
     sections = {}
     for section, budget in snapshot["section_budgets"].items():

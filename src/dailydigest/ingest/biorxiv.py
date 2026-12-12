@@ -17,6 +17,7 @@ from tenacity import (
 
 from ..dedupe import _canonical_doi
 from ..models import Item, SourceSpec
+from ..publications import normalize_doi
 from ._retry import transient_http_error
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,34 @@ class BiorxivSource:
         }
         self.last_fetch_diagnostics = {"queries": [diagnostic], "returned_count": 0}
         out: list[Item] = []
+        observed = set()
+
+        def record_withdrawal(entry):
+            # Even a page used only to locate the newest rows can invalidate a
+            # cached claim. Keep the notice immediately, before the next request.
+            title = (entry.get("title") or "").strip()
+            if (str(entry.get("type") or "").strip().lower() != "withdrawn"
+                    and not title.upper().startswith("WITHDRAWN")):
+                return False
+            doi = normalize_doi(entry.get("doi"))
+            day = entry_date(entry)
+            if doi and (day, doi) in observed:
+                return True
+            observed.add((day, doi))
+            diagnostic["skipped_withdrawn"] += 1
+            self._count_entry(entry, "withdrawn")
+            if not doi:
+                diagnostic["unresolved_withdrawals"] = diagnostic.get("unresolved_withdrawals", 0) + 1
+                return True
+            self.last_fetch_withdrawal_dates.append(day)
+            self.last_fetch_withdrawals.append(Item(
+                source=spec.name, section=spec.section, external_id=doi,
+                url=f"https://doi.org/{doi}", title=title or "Withdrawn preprint",
+                metadata={"doi": doi, "is_retracted": True, "preprint_type": "withdrawn",
+                          "preprint_version": str(entry.get("version") or "")},
+            ))
+            return True
+
         cursor = 0
         pauses = PATIENT_PAUSES if self.patient else ()
         timeout = PATIENT_TIMEOUT if self.patient else 20.0
@@ -169,7 +198,9 @@ class BiorxivSource:
                     total = None
                 if total is not None:
                     diagnostic["total_available"] = total
-                if cursor == 0 and total is not None and total > max_rows:
+                if cursor == 0 and collection and total is not None and total > max_rows:
+                    for entry in collection:
+                        record_withdrawal(entry)
                     # Keep the newest postings: skip ahead instead of stopping early.
                     cursor = total - max_rows
                     diagnostic.update(truncated=True, stop_reason="item_cap")
@@ -190,31 +221,12 @@ class BiorxivSource:
                 for entry in collection:
                     doi = entry.get("doi") or ""
                     title = (entry.get("title") or "").strip()
+                    entry_type = str(entry.get("type") or "").strip().lower()
+                    if record_withdrawal(entry):
+                        continue
                     if not title:
                         diagnostic["skipped_invalid"] += 1
                         self._count_entry(entry, "invalid")
-                        continue
-                    # bioRxiv marks retracted/withdrawn work in-band and keeps
-                    # serving it in the daily feed. Keep notices separate from
-                    # live supply so ingestion can invalidate cached copies even
-                    # when the remaining research coverage cannot support a brew.
-                    entry_type = str(entry.get("type") or "").strip().lower()
-                    if entry_type == "withdrawn" or title.upper().startswith("WITHDRAWN"):
-                        diagnostic["skipped_withdrawn"] += 1
-                        self._count_entry(entry, "withdrawn")
-                        canonical_doi = _canonical_doi(doi)
-                        if canonical_doi:
-                            self.last_fetch_withdrawal_dates.append(entry_date(entry))
-                            self.last_fetch_withdrawals.append(Item(
-                                source=spec.name, section=spec.section,
-                                external_id=canonical_doi, url=f"https://doi.org/{canonical_doi}",
-                                title=title, metadata={
-                                    "doi": canonical_doi, "is_retracted": True,
-                                    "preprint_type": "withdrawn",
-                                    "preprint_version": str(entry.get("version") or ""),
-                                },
-                            ))
-                        logger.info("biorxiv: skipping withdrawn preprint %s", doi or title[:60])
                         continue
                     link = f"https://doi.org/{doi}" if doi else entry.get("link", "")
                     if not link:
@@ -286,6 +298,10 @@ class BiorxivSource:
                     # The window grew while paging; stay within the cap.
                     diagnostic.update(truncated=True, stop_reason="item_cap")
                     break
+        if diagnostic.get("unresolved_withdrawals"):
+            diagnostic.update(stop_reason="failure", failure="unresolved_withdrawal",
+                              exhausted=False, truncated=True)
+            raise RuntimeError(f"Unresolved preprint withdrawals: {diagnostic['unresolved_withdrawals']}")
         self.last_fetch_versions = list(out)
         out = current_versions(out, self.last_fetch_withdrawals)
         diagnostic.update(returned_count=len(out), unique_yield=len(out))

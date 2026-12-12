@@ -23,6 +23,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --frozen --group dev
       - run: uv run --no-sync ruff check --select F,B src tests
+      - run: uv run --no-sync ruff check --select F,B browser/*.py scripts/*.py prototypes/browser-compute/prepare.py
       - name: Unit tests and packaged asset paths
         run: uv run --no-sync pytest -rs
 

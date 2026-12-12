@@ -5,8 +5,8 @@ repository) and sends nothing about the reader. Applying an update replaces
 program files only: the reader's files in ``data/``, ``.env`` files and the
 virtual environment are never changed. A copy of the reader's database and
 profiles is first added in ``data/update-backups/``, every replaced or removed
-program file is backed up in ``.update-backups/``, and any failure restores the
-previous files before the running server is touched.
+program file is backed up in ``.update-backups/``, and a failed rollback keeps the
+running server blocked until the installation is repaired.
 """
 
 from __future__ import annotations
@@ -282,6 +282,19 @@ def stale_files(root: Path, files: dict[PurePosixPath, bytes],
                   and not relative.name.startswith(".dd-update-"))
 
 
+class RecoveryRequired(RuntimeError):
+    """Updated files or dependencies could not be restored safely."""
+
+
+def _save_original(target: Path, backup: Path, relative: PurePosixPath) -> None:
+    # Never let restore_files mistake a partial copy for the original.
+    saved = backup.joinpath("files", *relative.parts)
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    pending = backup / "copy.pending"
+    shutil.copy2(target, pending)
+    pending.replace(saved)
+
+
 def replace_files(root: Path, files: dict[PurePosixPath, bytes], backup: Path,
                   remove: list[PurePosixPath] = (),
                   on_disk: dict[str, str] | None = None) -> list[Path]:
@@ -293,9 +306,7 @@ def replace_files(root: Path, files: dict[PurePosixPath, bytes], backup: Path,
             target = root.joinpath(*relative.parts)
             if _is_protected(relative) or not target.is_file():
                 continue
-            saved = backup.joinpath("files", *relative.parts)
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, saved)
+            _save_original(target, backup, relative)
             with (backup / "removed.txt").open("a", encoding="utf-8") as removed:
                 removed.write(relative.as_posix() + "\n")
             target.unlink()
@@ -307,9 +318,7 @@ def replace_files(root: Path, files: dict[PurePosixPath, bytes], backup: Path,
                     else target.is_file() and target.read_bytes() == content):
                 continue
             if target.exists():
-                saved = backup.joinpath("files", *relative.parts)
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, saved)
+                _save_original(target, backup, relative)
             else:
                 with (backup / "created.txt").open("a", encoding="utf-8") as created:
                     created.write(relative.as_posix() + "\n")
@@ -324,7 +333,10 @@ def replace_files(root: Path, files: dict[PurePosixPath, bytes], backup: Path,
             os.replace(temp, target)
             written.append(target)
     except Exception:
-        restore_files(root, backup)
+        try:
+            restore_files(root, backup)
+        except Exception as exc:
+            raise RecoveryRequired(str(exc)) from exc
         raise
     return written
 
@@ -342,6 +354,36 @@ def restore_files(root: Path, backup: Path) -> None:
         for line in created.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 root.joinpath(*PurePosixPath(line.strip()).parts).unlink(missing_ok=True)
+
+
+def _automatic_backup(path: Path) -> bool:
+    name, _, version = path.name.partition("-from-")
+    return (not path.is_symlink() and path.is_dir()
+            and bool(re.fullmatch(r"\d{8}T\d{6}", name))
+            and (path.name == name or version == "unknown" or bool(version_key(version))))
+
+
+def _complete_reader_backup(path: Path, database: Path) -> bool:
+    manifest = path / "manifest.json"
+    if manifest.is_symlink():
+        return False
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        files = data["files"]
+        if (data["format_version"] != 1 or data["complete"] is not True
+                or files[f"data/{database.name}"]["source"] != str(database.resolve())):
+            return False
+        for name, info in files.items():
+            file = path / name
+            if (file.resolve() != file or not file.is_relative_to(path) or not file.is_file()
+                    or file.stat().st_size != info["bytes"]):
+                return False
+            with file.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != info["sha256"]:
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def backup_reader_data(name: str, settings: Any = None) -> Path | None:
@@ -363,8 +405,8 @@ def backup_reader_data(name: str, settings: Any = None) -> Path | None:
         return None
     data_dir = database.parent.resolve()
     folder = data_dir / DATA_BACKUP_DIR
-    for stale in sorted(path for path in folder.glob("*") if path.is_dir())[:-(KEEP_BACKUPS - 1) or None]:
-        shutil.rmtree(stale, ignore_errors=True)
+    if folder.is_symlink():
+        raise ValueError("Update backup directory must not be a symlink")
     included = {data_dir / name for name in _SIDECARS}
 
     def extra(path: str) -> list[Path]:
@@ -375,10 +417,19 @@ def backup_reader_data(name: str, settings: Any = None) -> Path | None:
 
     # Separate folders, so two profiles with the same file name never collide.
     folder.mkdir(mode=0o700, exist_ok=True)
-    return create_backup(data_dir, folder / name, database_name=database.name,
-                         profile_paths=extra(settings.profile_path),
-                         config_paths=extra(settings.opportunity_profile_path),
-                         allow_subfolder=True)
+    copied = create_backup(data_dir, folder / name, database_name=database.name,
+                           profile_paths=extra(settings.profile_path),
+                           config_paths=extra(settings.opportunity_profile_path),
+                           allow_subfolder=True)
+    # Only a verified SQLite copy with its final manifest can replace a backup.
+    if not _complete_reader_backup(copied, database):
+        raise ValueError("Could not verify the completed update backup")
+    if _automatic_backup(copied):
+        older = sorted(path for path in folder.iterdir()
+                       if path < copied and _automatic_backup(path) and _complete_reader_backup(path, database))
+        for stale in older[:max(0, len(older) + 1 - KEEP_BACKUPS)]:
+            shutil.rmtree(stale, ignore_errors=True)
+    return copied
 
 
 def last_update_summary(root: Path, version: str) -> dict[str, Any] | None:
@@ -397,8 +448,8 @@ def last_update_summary(root: Path, version: str) -> dict[str, Any] | None:
 
 
 def _prune_backups(root: Path) -> None:
-    folders = sorted((path for path in (root / BACKUP_DIR).glob("*") if path.is_dir()),
-                     key=lambda path: path.name)
+    folders = sorted(path for path in (root / BACKUP_DIR).glob("*")
+                     if _automatic_backup(path) and (path / "update.json").is_file())
     for stale in folders[:-KEEP_BACKUPS]:
         shutil.rmtree(stale, ignore_errors=True)
 
@@ -423,7 +474,10 @@ class Updater:
         self.checked_at: datetime | None = None
         self.check_error = ""
         self.checking = False
-        self.phase = "idle"  # idle | downloading | installing | restarting | failed
+        self.phase = "idle"
+        # The callback owns the cross-process file lock. Keep it alive even
+        # after the worker thread exits when a manual repair is necessary.
+        self._held_locks: Callable[[], None] | None = None
         self.message = ""
 
     # -- checking ---------------------------------------------------------
@@ -549,6 +603,14 @@ class Updater:
             except Exception:
                 self._rollback(mode, backup, previous_head)
                 raise
+        except RecoveryRequired as exc:
+            self._held_locks = on_failure
+            logger.exception("Update rollback failed. Recovery files in %s", backup)
+            recovery = f"Restore Git revision {previous_head}." if mode == "git" else "Restore the previous files."
+            self._set(RECOVERY_NEEDED, f"Rollback failed. Brewing is paused. {recovery} "
+                      f"Repair dependencies before restarting DailyDigest. Recovery folder is {backup}. "
+                      f"{str(exc)[:200]}")
+            return
         except Exception as exc:  # noqa: BLE001
             logger.warning("Update failed: %s", exc)
             self._set("failed", f"The update didn't finish, and nothing was changed. {exc}"[:500])
@@ -561,6 +623,7 @@ class Updater:
         except OSError as exc:
             logger.warning("Could not record the update summary: %s", exc)
         _prune_backups(root)
+        self._held_locks = on_failure
         self._set("restarting", "Restarting DailyDigest…")
         time.sleep(1.0)  # Let the browser read the restarting state first.
         try:
@@ -576,7 +639,7 @@ class Updater:
     def _copy_reader_data(self, backup: Path, summary: dict[str, Any]) -> None:
         """Copy the reader's data before any program file changes."""
         self._set("downloading", "Copying your data before updating…")
-        backup.mkdir(parents=True, exist_ok=True)
+        backup.mkdir(parents=True, exist_ok=False)
         try:
             copied = self._backup_data(backup.name)
         except Exception as exc:  # noqa: BLE001
@@ -594,7 +657,7 @@ class Updater:
                 restore_files(self.root, backup)
             _sync_environment(self.root, run=self._run)
         except Exception as exc:  # noqa: BLE001
-            logger.error("Restoring the previous version needs attention: %s", exc)
+            raise RecoveryRequired(str(exc)) from exc
 
 
 def _http_get(url: str, limit: int) -> bytes:
@@ -615,6 +678,7 @@ def _http_get(url: str, limit: int) -> bytes:
 
 # Phase after an update whose automatic restart failed.
 RESTART_NEEDED = "restart_needed"
+RECOVERY_NEEDED = "recovery_needed"
 
 
 def restart_server(host: str, port: int) -> None:

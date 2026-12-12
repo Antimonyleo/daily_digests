@@ -7,6 +7,7 @@ dailydigest-reader-response*.json
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
 .env
 .env.*
 !.env.example
@@ -15,6 +16,10 @@ dailydigest-reader-response*.json
 ..settings-transaction*
 .lavish
 .agents
+.agent-log
+.update-backups
+config/profile.yaml
+config/data
 .claude
 .codex
 AGENTS.md

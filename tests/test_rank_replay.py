@@ -8,6 +8,10 @@ from dailydigest.rank.replay import (
 )
 
 
+def identity(iid):
+    return {"source": "Journal", "external_id": f"paper-{iid}"}
+
+
 def snapshot():
     return {
         "schema_version": 1, "run_id": "run-1", "digest_id": "2026-10-01",
@@ -15,20 +19,20 @@ def snapshot():
         "complete_candidate_pool": True, "section_budgets": {"research": 2},
         "candidates": [
             {"item_id": 1, "family_id": "a", "section": "research", "eligible": True,
-             "selected": True, "position": 1, "metadata": {"title": "frozen"}},
+             "selected": True, "position": 1, "metadata": {"title": "frozen", **identity(1)}},
             {"item_id": 2, "family_id": "b", "section": "research", "eligible": True,
-             "selected": True, "position": 2},
+             "selected": True, "position": 2, "metadata": identity(2)},
             {"item_id": 3, "family_id": "c", "section": "research", "eligible": True,
-             "selected": False, "position": None},
+             "selected": False, "position": None, "metadata": identity(3)},
         ],
     }
 
 
 def events():
     return [
-        {"id": 1, "item_id": 1, "value": 1, "grade": 100, "recorded_at": "2026-10-01T13:00:00Z"},
-        {"id": 2, "item_id": 3, "value": -1, "grade": 10, "recorded_at": "2026-10-01T13:00:00Z"},
-        {"id": 3, "item_id": 1, "value": -1, "grade": 10, "recorded_at": "2026-10-02T13:00:00Z"},
+        {**identity(1), "id": 1, "item_id": 1, "value": 1, "grade": 100, "recorded_at": "2026-10-01T13:00:00Z"},
+        {**identity(3), "id": 2, "item_id": 3, "value": -1, "grade": 10, "recorded_at": "2026-10-01T13:00:00Z"},
+        {**identity(1), "id": 3, "item_id": 1, "value": -1, "grade": 10, "recorded_at": "2026-10-02T13:00:00Z"},
     ]
 
 
@@ -91,7 +95,7 @@ def test_paired_reports_require_same_run_and_expose_unknowns():
 def test_must_read_denominator_counts_available_families_once():
     snap = snapshot()
     snap["candidates"][2]["family_id"] = "a"
-    labels = events()[:1] + [{"id": 9, "item_id": 3, "value": 1, "grade": 100,
+    labels = events()[:1] + [{**identity(3), "id": 9, "item_id": 3, "value": 1, "grade": 100,
                              "recorded_at": "2026-10-01T13:00:00Z"}]
     metrics = evaluate_replay(snap, labels, outcome_as_of="2026-10-02T00:00:00Z")["sections"]["research"]
     assert metrics["must_read_available"] == 1
@@ -214,3 +218,98 @@ def test_replay_cli_reports_real_selection_parity_and_missing_run(monkeypatch):
     missing = CliRunner().invoke(app, ["replay-run", "old-run"])
     assert missing.exit_code == 2
     assert "no immutable snapshot" in missing.output
+
+
+def test_replay_is_blind_to_recorded_answers():
+    snap = snapshot()
+
+    snap["feedback_at_end"] = {"new": "labels"}
+    snap["candidates"][0]["label"] = "R1"
+
+    def copy_answers(view, feedback):
+        assert "feedback_at_end" not in view
+        assert all({"selected", "position", "label"}.isdisjoint(c) for c in view["candidates"])
+        if any(c.get("selected") for c in view["candidates"]):
+            return recorded_slate(view)
+        return {"research": []}
+
+    result = validate_replay(snap, copy_answers)
+    assert result["status"] != "matched"
+
+
+def test_pruned_candidate_cannot_inherit_other_papers_vote():
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from dailydigest import store
+    from tests.test_preprint_refresh import paper
+    from tests.test_ranking_snapshots import _snapshot
+
+    now = datetime.now(timezone.utc)
+    store.upsert_items(
+        [
+            paper(external_id="shown"),
+            paper(external_id="unshown", url="https://example.org/unshown", metadata={}),
+        ]
+    )
+    with store.session_scope() as session:
+        rows = session.scalars(select(store.ItemRow).order_by(store.ItemRow.id)).all()
+        shown, omitted = [r.id for r in rows]
+        rows[-1].fetched_at = now - timedelta(days=31)
+    snap = _snapshot(shown)
+    snap["candidates"][0]["metadata"].update(source="bioRxiv", external_id="shown")
+    snap["decision_at"] = (now - timedelta(days=29)).isoformat()
+    snap["digest_id"] = snap["decision_at"][:10]
+    snap["candidates"].append(
+        dict(
+            snap["candidates"][0],
+            item_id=omitted,
+            metadata={
+                "source": "bioRxiv",
+                "external_id": "unshown",
+                "url": "https://example.org/unshown",
+            },
+            family_id="omitted",
+            selected=False,
+            position=None,
+        )
+    )
+    store.publish_digest(
+        snap["digest_id"],
+        [("R1", shown, 0.8)],
+        [],
+        [],
+        run_id=snap["run_id"],
+        ranking_snapshot=snap,
+    )
+    store.prune(30)
+    store.upsert_items([paper(external_id="unrelated", url="https://example.org/new", metadata={})])
+    with store.session_scope() as session:
+        new = session.scalar(
+            select(store.ItemRow.id).where(store.ItemRow.external_id == "unrelated")
+        )
+        session.add(store.FeedbackEventRow(item_id=new, value=1, grade=100, recorded_at=now))
+    metrics = evaluate_replay(
+        store.load_ranking_snapshot(snap["run_id"]),
+        store.load_feedback_events(),
+        outcome_as_of=now + timedelta(seconds=2),
+    )["sections"]["research"]
+    assert metrics["pool_judged"] == 0
+    assert metrics["must_read_available"] == 0
+    with store.session_scope() as session:
+        session.add(store.FeedbackEventRow(item_id=shown, value=1, grade=100, recorded_at=now))
+    positive = evaluate_replay(
+        store.load_ranking_snapshot(snap["run_id"]), store.load_feedback_events(),
+        outcome_as_of=now + timedelta(seconds=2),
+    )["sections"]["research"]
+    assert positive["pool_judged"] == positive["must_read_recovered"] == 1
+
+
+@pytest.mark.parametrize("missing", ["candidate", "event", "both"])
+def test_legacy_votes_with_unprovable_identity_stay_unknown(missing):
+    snap, event = snapshot(), events()[0]
+    if missing in {"candidate", "both"}:
+        del snap["candidates"][0]["metadata"]["external_id"]
+    if missing in {"event", "both"}:
+        del event["external_id"]
+    metrics = evaluate_replay(snap, [event], outcome_as_of="2026-10-02T00:00:00Z")
+    assert metrics["sections"]["research"]["pool_judged"] == 0

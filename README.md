@@ -6,7 +6,8 @@ A private research reading desk: discover relevant papers and news, save what ma
 
 - Personalized papers and optional funding, events, industry, and news.
 - Local extractive summaries, recommendation explanations, and saved reading.
-- Your interests, ratings, and history stay on your device. Optional online summary providers receive selected article metadata and a short profile only when configured.
+- Your profile, ratings, and reading history are stored locally. Setup may send edited topics to PubMed for spelling checks. Brewing sends search terms to sources such as PubMed and OpenAlex.
+- Optional online summary providers receive selected article metadata and a short profile only when configured.
 
 ## Choose how to use it
 

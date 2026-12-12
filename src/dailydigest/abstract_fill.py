@@ -136,6 +136,7 @@ def _openalex_works(dois: list[str], get_json, select: str, deadline: float, sta
             stats["failed_requests"] += 1
             if _rate_limited(error):
                 stats["rate_limited"] = stats.get("rate_limited", 0) + 1
+                stats["openalex_rate_limited"] = 1
                 return
             continue
         if checked is not None:
@@ -146,27 +147,32 @@ def _openalex_works(dois: list[str], get_json, select: str, deadline: float, sta
 
 
 def lookup_open_copies(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
-                       deadline_seconds: float = 90.0, checked: set | None = None) -> tuple[dict[str, dict], dict]:
+                       deadline_seconds: float = 90.0, checked: set | None = None,
+                       deadline: float | None = None) -> tuple[dict[str, dict], dict]:
     """Return {doi: open location} from OpenAlex alone, and request counts."""
     from .publications import open_access_location
 
+    if deadline is None:
+        deadline = time.monotonic() + deadline_seconds
     wanted = list(dict.fromkeys(dois))[:_MAX_COPY_DOIS]
     stats = {"requests": 0, "failed_requests": 0}
     found: dict[str, dict] = {}
     for doi, work in _openalex_works(wanted, get_json, "doi,best_oa_location",
-                                     time.monotonic() + deadline_seconds, stats, checked):
+                                     deadline, stats, checked):
         if location := open_access_location(work.get("best_oa_location")):
             found[doi] = location
     return found, stats
 
 
 def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
-           deadline_seconds: float = 90.0, checked: set | None = None) -> tuple[dict[str, dict], dict]:
+           deadline_seconds: float = 90.0, checked: set | None = None,
+           deadline: float | None = None) -> tuple[dict[str, dict], dict]:
     """Return {doi: {abstract, source, work_type, best_oa_location}} and counts."""
     from .publications import normalize_doi, open_access_location
 
     wanted = list(dict.fromkeys(dois))[:_MAX_DOIS]
-    deadline = time.monotonic() + deadline_seconds
+    if deadline is None:
+        deadline = time.monotonic() + deadline_seconds
     found: dict[str, dict] = {}
     stats = {"requests": 0, "failed_requests": 0}
     for doi, work in _openalex_works(wanted, get_json, "doi,type,abstract_inverted_index,best_oa_location",
@@ -182,6 +188,8 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
     sent = None
     for doi in crossref:
         if sent is not None and (pause := sent + CROSSREF_INTERVAL - time.monotonic()) > 0:
+            if sent + CROSSREF_INTERVAL >= deadline:
+                break
             time.sleep(pause)
         if time.monotonic() >= deadline:
             break
@@ -228,9 +236,12 @@ def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds
     locations: dict[str, dict] = {}
     try:
         get_json = get_json or http_get_json()
+        deadline = time.monotonic() + deadline_seconds
         for run, wanted, target in ((lookup, pending, found), (lookup_open_copies, copies, locations)):
+            if time.monotonic() >= deadline or summary.get("openalex_rate_limited"):
+                break
             if wanted:
-                answers, stats = run(wanted, get_json, deadline_seconds=deadline_seconds, checked=checked)
+                answers, stats = run(wanted, get_json, deadline=deadline, checked=checked)
                 target.update(answers)
                 for key, count in stats.items():
                     summary[key] = summary.get(key, 0) + count

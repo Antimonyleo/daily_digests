@@ -28,7 +28,6 @@ from .config import (
 )
 from .dedupe import (
     cap_near_duplicates,
-    candidate_identity_keys,
     dedupe_by_url,
     dedupe_ranking_candidates,
     filter_english,
@@ -464,19 +463,18 @@ def ingest_all(
     # Restore configured order before dedupe. That keeps source precedence and
     # outputs deterministic even though independent providers fetched in parallel.
     withdrawn_notices = [notice for _, _, _, notices in fetched_by_index.values() for notice in notices]
-    withdrawn_keys = {
-        key for notice in withdrawn_notices
-        if notice.section == "research" and notice.metadata.get("is_retracted") is True
-        for key in candidate_identity_keys(notice, include_publication_links=False)
-        if key.startswith(("doi:", "pmid:", "arxiv:", "url:"))
-    }
+    from .dedupe import withdrawal_keys
+    from .store import observed_withdrawal_keys, stored_withdrawal_keys
+
+    withdrawn_keys = stored_withdrawal_keys() | observed_withdrawal_keys(withdrawn_notices)
     for index in range(len(specs)):
         spec, fetched, stat, withdrawals = fetched_by_index[index]
         if withdrawn_keys:
-            live = [item for item in fetched if item.section != "research" or not withdrawn_keys.intersection(
-                candidate_identity_keys(item, include_publication_links=False))]
+            live = [item for item in fetched if item.section != "research" or withdrawn_keys.isdisjoint(
+                withdrawal_keys(item))]
             if len(live) != len(fetched):
                 stat.diagnostics["withdrawn_items_excluded"] = len(fetched) - len(live)
+                stat.items = len(live)
             fetched = live
         if withdrawals:
             stat.diagnostics["withdrawals_observed"] = len(withdrawals)

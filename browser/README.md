@@ -188,8 +188,11 @@ It accepts `DAILYDIGEST_CPU_SITE` and `DAILYDIGEST_CPU_REPORT`.
   48 hours, with a freshness warning after 24 hours, together with the catch-up
   days collected with them. The build waits out short bioRxiv API stalls that a
   reader's brew would not. Expired or failed records
-  remain genuine source failures. Scheduled and manual refreshes require fresh
-  coverage of every section and provider kind. A partially failed push can retain
+  remain genuine source failures. If the older RSS file is unavailable, recent
+  papers remain readable and the source shows limited results. Scheduled and
+  manual refreshes require fresh successes for at least half the sources.
+  Valid records up to 48 hours old can cover required sections and provider
+  kinds during a temporary outage. A partially failed push can retain
   the whole previous validated snapshot within 48 hours, preserving original
   timestamps and showing an earlier-snapshot warning. All-error collections fail.
   Profile-driven sources still run on the visitor's device. No personal profile,

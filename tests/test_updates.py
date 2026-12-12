@@ -67,12 +67,14 @@ def _release_files(version: str = "2026.11.02") -> dict[str, bytes]:
 
 
 class _Run:
-    def __init__(self, fail_sync: bool = False):
+    def __init__(self, fail_sync: int = 0):
         self.fail_sync, self.calls = fail_sync, []
 
     def __call__(self, command, **kwargs):
         self.calls.append(command)
-        failed = self.fail_sync and "sync" in command
+        failed = self.fail_sync > 0 and "sync" in command
+        if failed:
+            self.fail_sync -= 1
         return SimpleNamespace(returncode=1 if failed else 0, stdout="", stderr="resolver failed" if failed else "")
 
 
@@ -195,7 +197,7 @@ def test_failed_install_restores_every_file_and_keeps_running(tmp_path, monkeypa
     root = _install(tmp_path)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     restarts, failures = [], []
-    updater = _updater(root, _notes("2026.11.02"), _archive(_release_files()), _Run(fail_sync=True), restarts)
+    updater = _updater(root, _notes("2026.11.02"), _archive(_release_files()), _Run(fail_sync=1), restarts)
     updater.check_now()
 
     updater._apply("archive", "2026.11.02", ("127.0.0.1", 8765), lambda: failures.append(True))
@@ -437,3 +439,131 @@ def test_data_copy_includes_profiles_under_any_name_or_folder(tmp_path):
         updates.backup_reader_data(name, settings)
     assert sorted(path.name for path in (data / updates.DATA_BACKUP_DIR).iterdir()) == [
         "20261102T090000", "20261103T090000", "20261104T090000"]
+
+
+def test_backup_rotation_waits_for_success(tmp_path, monkeypatch):
+    from dailydigest import backup
+
+    data = _install(tmp_path) / "data"
+    settings = SimpleNamespace(
+        db_path=data / "digest.db",
+        profile_path=data / "profile.yaml",
+        opportunity_profile_path=data / "opportunities.yaml",
+    )
+    for i in range(3):
+        updates.backup_reader_data(f"2026120{i + 1}T090000", settings)
+
+    def disk_full(*args):
+        raise OSError("simulated disk full during sidecar copy")
+
+    monkeypatch.setattr(backup, "_copy_private", disk_full)
+    counts = []
+    for i in range(3):
+        with pytest.raises(OSError, match="simulated"):
+            updates.backup_reader_data(f"2026120{i + 4}T090000", settings)
+        counts.append(len(list((data / updates.DATA_BACKUP_DIR).glob("*/manifest.json"))))
+    assert counts == [3, 3, 3]
+
+
+def test_failed_restore_does_not_promise_unchanged_install(tmp_path, monkeypatch):
+    root = _install(tmp_path)
+    monkeypatch.setattr(updates, "_find_uv", lambda: "uv")
+
+    def fail_restore(*args):
+        raise OSError("simulated restore failure")
+
+    monkeypatch.setattr(updates, "restore_files", fail_restore)
+    updater = _updater(
+        root, _notes("2026.11.02"), _archive(_release_files()), _Run(fail_sync=1)
+    )
+    updater.check_now()
+    unlocks = []
+    updater._apply("archive", "2026.11.02", ("127.0.0.1", 8765), lambda: unlocks.append(True))
+    state = updater.status(busy=False)
+    contents = (root / "src/dailydigest/web.py").read_text().strip()
+    assert contents == "old = False"
+    assert state["phase"] == "recovery_needed" and not state["can_apply"]
+    assert updates.BACKUP_DIR in state["message"] and not unlocks
+
+
+def test_failed_dependency_rollback_retains_the_process_lock(tmp_path, monkeypatch):
+    import gc
+    from dailydigest.job_lock import ComputeBusyError, acquire_compute_lock
+
+    root = _install(tmp_path)
+    monkeypatch.setattr(updates, "_find_uv", lambda: "uv")
+    updater = _updater(root, _notes("2026.11.02"), _archive(_release_files()), _Run(fail_sync=2))
+    updater.check_now()
+    database = str(root / "data/digest.db")
+    lock = acquire_compute_lock(database)
+    updater._apply("archive", "2026.11.02", ("127.0.0.1", 8765), lock.release)
+    del lock
+    gc.collect()
+    state = updater.status(busy=False)
+    assert (root / "src/dailydigest/web.py").read_text() == "old = True\n"
+    assert state["phase"] == updates.RECOVERY_NEEDED and not state["can_apply"]
+    with pytest.raises(ComputeBusyError):
+        acquire_compute_lock(database)
+
+
+def test_incomplete_and_unrelated_folders_never_displace_backups(tmp_path):
+    data = _install(tmp_path) / "data"
+    settings = SimpleNamespace(db_path=data / "digest.db", profile_path=data / "profile.yaml",
+                               opportunity_profile_path=data / "opportunities.yaml")
+    folder = data / updates.DATA_BACKUP_DIR
+    for name in ("notes", "20261001T090000", "20261003T090000"):
+        (folder / name).mkdir(parents=True)
+    (folder / "20261003T090000/manifest.json").write_text('{"complete": true}')
+    for day in range(1, 5):
+        updates.backup_reader_data(f"2026110{day}T090000-from-2026.10.27", settings)
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "20261001T090000", "20261003T090000", "20261102T090000-from-2026.10.27",
+        "20261103T090000-from-2026.10.27", "20261104T090000-from-2026.10.27", "notes"]
+
+
+def test_partial_program_backup_cannot_replace_the_original(tmp_path, monkeypatch):
+    root = _install(tmp_path)
+    backup = root / updates.BACKUP_DIR / "partial"
+    relative = PurePosixPath("src/dailydigest/web.py")
+
+    def partial_copy(source, destination):
+        destination.write_bytes(b"partial")
+        raise OSError("interrupted copy")
+
+    monkeypatch.setattr(updates.shutil, "copy2", partial_copy)
+    with pytest.raises(OSError, match="interrupted copy"):
+        updates.replace_files(root, {relative: b"new"}, backup)
+    assert (root / relative).read_text() == "old = True\n"
+
+
+@pytest.mark.parametrize("failure", ["manifest", "verification"])
+def test_unverified_backup_cannot_displace_a_recovery_copy(tmp_path, monkeypatch, failure):
+    from dailydigest import backup
+
+    data = _install(tmp_path) / "data"
+    settings = SimpleNamespace(db_path=data / "digest.db", profile_path=data / "profile.yaml",
+                               opportunity_profile_path=data / "opportunities.yaml")
+    originals = [updates.backup_reader_data(f"2026110{day}T090000", settings)
+                 for day in range(1, 4)]
+    if failure == "manifest":
+        replace = Path.replace
+
+        def interrupted(path, target):
+            if path.name == "manifest.json.tmp":
+                raise OSError("manifest interrupted")
+            return replace(path, target)
+
+        monkeypatch.setattr(Path, "replace", interrupted)
+    else:
+        create = backup.create_backup
+
+        def corrupted(*args, **kwargs):
+            path = create(*args, **kwargs)
+            profile = path / "data/profile.yaml"
+            profile.write_bytes(b"?" * profile.stat().st_size)
+            return path
+
+        monkeypatch.setattr(backup, "create_backup", corrupted)
+    with pytest.raises((ValueError, OSError), match="verify|manifest interrupted"):
+        updates.backup_reader_data("20261104T090000", settings)
+    assert all((path / "manifest.json").is_file() for path in originals)

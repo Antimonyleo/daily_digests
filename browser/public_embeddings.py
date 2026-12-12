@@ -124,8 +124,9 @@ def _checked_matrix(vectors, count):
 
 
 # Published vectors are half precision: half the download for every reader.
-# Replaying saved brews with them changed no pick and no order; topic scores
-# move by at most 2e-4. Single precision is still read, so a build can reuse
+# In previously replayed brews, picks and order held and score changes stayed
+# within 2e-4. Rounding can still change eligibility near a threshold.
+# Single precision is still read, so a build can reuse
 # a cache published before the change.
 FORMATS = {'float16-le': ('<f2', 'f16'), 'float32-le': ('<f4', 'f32')}
 PUBLISHED_DTYPE = 'float16-le'

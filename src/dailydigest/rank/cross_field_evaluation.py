@@ -21,7 +21,7 @@ from pathlib import Path
 import time
 
 from .cold_start_evaluation import (
-    INPUT_MODES, evaluate_first_slate, prepare_profile, review_packet,
+    INPUT_MODES, evaluate_first_slate, prepare_profile, review_packet, validate_decision_flags,
 )
 
 
@@ -32,7 +32,13 @@ def load_fixture(path: str | Path) -> dict:
     profiles = {p["id"]: p for p in corpus["profiles"]}
     if len(profiles) != len(corpus["profiles"]):
         raise ValueError("Duplicate profile")
-    ids, paper_splits = set(), {}
+    from types import SimpleNamespace
+    from ..dedupe import candidate_identity_keys
+
+    pool = {(p['id'], item['url']): item for p in profiles.values() for item in p['pool']}
+    if len(pool) != sum(len(p['pool']) for p in profiles.values()):
+        raise ValueError("Duplicate candidate within profile")
+    ids, judgments, paper_splits = set(), set(), {}
     for case in corpus["cases"]:
         if case["id"] in ids:
             raise ValueError("Duplicate case")
@@ -41,15 +47,23 @@ def load_fixture(path: str | Path) -> dict:
             raise ValueError("Unknown alignment label")
         if case["split"] not in {"dev", "heldout"}:
             raise ValueError("Unknown split")
-        profile = profiles[case["profile_id"]]
-        if case["url"] not in {item["url"] for item in profile["pool"]}:
+        pair = case["profile_id"], case["url"]
+        if pair not in pool:
             raise ValueError("Judgment outside captured pool")
         if not case.get("reviewer") or not case.get("review_status") or not case.get("rationale"):
             raise ValueError("Judgment requires review provenance and rationale")
-        identity = str(case.get("doi") or case["url"]).casefold()
-        if identity in paper_splits and paper_splits[identity] != case["split"]:
-            raise ValueError("Same paper leaks across splits")
-        paper_splits[identity] = case["split"]
+        # Publication links join versions. Fuzzy title matches do not establish identity.
+        keys = candidate_identity_keys(SimpleNamespace(**pool[pair]))
+        if case.get("doi"):
+            keys.extend(candidate_identity_keys(SimpleNamespace(url="", metadata={"doi": case["doi"]})))
+            keys.append("doi:" + str(case["doi"]).strip().casefold())
+        for key in keys:
+            if key.startswith(("doi:", "pmid:", "arxiv:", "url:")):
+                if paper_splits.setdefault(key, case["split"]) != case["split"]:
+                    raise ValueError("Same paper leaks across splits")
+        if pair in judgments:
+            raise ValueError('Duplicate judgment for a profile and URL')
+        judgments.add(pair)
     return corpus
 
 
@@ -59,6 +73,7 @@ def evaluate_alignment(corpus: dict, decisions: list[dict]) -> dict:
     Decisions must account for every judged pair. Unknown annotations are reported
     separately, rather than silently counted as negatives or positives.
     """
+    validate_decision_flags(decisions)
     by_pair = {}
     for row in decisions:
         key = row["profile_id"], row["url"]
@@ -328,7 +343,8 @@ def replay_offline(corpus: dict, *, state: Path, model_cache: Path,
                                       "eligible": item.url in eligible,
                                       "selected": item.url in selected,
                                       "selected_position": positions.get(item.url),
-                                      "stages": {"after_quality_gate": item.url in quality_urls,
+                                      "stages": {"after_identity_dedupe": row is not None,
+                                                 "after_quality_gate": item.url in quality_urls,
                                                  "after_topic_gate": item.url in topic_urls,
                                                  "after_within_day_dedupe": item.url in eligible},
                                       "selection_trace": selection_trace,

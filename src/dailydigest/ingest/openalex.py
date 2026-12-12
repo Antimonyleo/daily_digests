@@ -534,7 +534,7 @@ class OpenAlexSource:
             seen_cursors.add(next_cursor)
             params = {**params, "cursor": next_cursor}
 
-        if overlapping_pages and diagnostic["exhausted"]:
+        if overlapping_pages:
             # Offsets can shift between requests. Seeing a work twice prevents
             # the provider's page count from proving that every work was seen.
             diagnostic.update(exhausted=False, truncated=True, stop_reason="page_overlap")

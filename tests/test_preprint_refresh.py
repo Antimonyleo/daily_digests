@@ -94,7 +94,8 @@ def test_withdrawal_notices_reach_cached_identity_siblings_without_entering_live
     assert source.last_fetch_withdrawals == []
 
 
-def test_observed_withdrawals_survive_a_later_provider_failure(monkeypatch):
+@pytest.mark.parametrize("max_rows", [None, 1])
+def test_observed_withdrawals_survive_a_later_provider_failure(monkeypatch, max_rows):
     payload = {"messages": [{"total": 2}], "collection": [{
         "doi": "10.1101/fixture", "title": "WITHDRAWN: Molecular assembly", "type": "withdrawn",
     }]}
@@ -106,6 +107,7 @@ def test_observed_withdrawals_survive_a_later_provider_failure(monkeypatch):
 
     monkeypatch.setattr(biorxiv, "_get_json", fetch)
     source = biorxiv.BiorxivSource()
+    source.max_rows = max_rows
     with pytest.raises(RuntimeError, match="fetch failed"):
         source.fetch(SourceSpec(name="bioRxiv", kind="biorxiv", section="research"))
     assert len(source.last_fetch_withdrawals) == 1

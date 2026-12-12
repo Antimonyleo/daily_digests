@@ -13,8 +13,11 @@ ENV UV_LINK_MODE=copy \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# App source.
-COPY . .
+# Only the packaged application and public defaults belong in the image.
+COPY README.md LICENSE ./
+COPY src/dailydigest/ ./src/dailydigest/
+COPY templates/ ./templates/
+COPY config/sources.yaml config/profile.example.yaml ./config/
 RUN uv sync --frozen --no-dev
 
 # Bake the embedding model into the image so the first brew is instant and works

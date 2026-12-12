@@ -9,7 +9,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime, timezone
 import hashlib
+from importlib import metadata
+import platform
+import sys
+import uuid
 import json
 from pathlib import Path
 import time
@@ -158,27 +163,57 @@ def replay_source_budget_trial(corpus, *, state, model_cache):
     return baseline, candidate, report
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture', type=Path, required=True)
     parser.add_argument('--model-cache', type=Path, required=True)
     parser.add_argument('--state', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    attempt = uuid.uuid4().hex
+
+    def record(status, **details):
+        event = dict(status=status, attempt_id=attempt, at=datetime.now(timezone.utc).isoformat(),
+                     **details)
+        with (output / 'attempts.jsonl').open('a', encoding='utf-8') as log:
+            log.write(json.dumps(event) + '\n')
+
+    record('started', argv=sys.argv[1:] if argv is None else list(argv))
+    try:
+        result = _run(args, output, attempt)
+    except BaseException as error:
+        record('failed', error=type(error).__name__)
+        raise
+    record('verified', sha256=result['sha256'])
+
+
+def _run(args, output, attempt):
+    from .verify_source_budget import verify_trial
+
     fixture = args.fixture.resolve()
     corpus = load_fixture(fixture)
     source_root = Path(__file__).resolve().parent
     source_paths = [source_root / name for name in (
-        'ranker.py', 'source_budget_evaluation.py', 'cross_field_evaluation.py',
+        'ranker.py', 'source_budget_evaluation.py', 'verify_source_budget.py', 'cross_field_evaluation.py',
         'cold_start_evaluation.py', 'source_quality.py', 'snapshot.py', 'profile.py',
         'embed.py', 'embedding_cache.py', 'contribution_claims.py')]
     source_paths.extend(source_root.parent / name for name in (
         'pipeline.py', 'dedupe.py', 'config.py', 'models.py'))
     from .cross_field_evaluation import _source_configuration
 
-    provenance = {'profile_input': 'provided',
+    lock = source_root.parents[2] / 'uv.lock'
+    packages = {}
+    for name in ('numpy', 'onnxruntime', 'fastembed', 'pydantic', 'sqlalchemy'):
+        try:
+            packages[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            packages[name] = None
+    runtime = {'python': platform.python_version(), 'packages': packages,
+               'uv_lock_sha256': hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else None,
+               'random_seed': None, 'exploration_slots': 0}
+    provenance = {'profile_input': 'provided', 'attempt_id': attempt, 'runtime': runtime,
                   'fixture_sha256': hashlib.sha256(fixture.read_bytes()).hexdigest(),
                   'code_sha256': {str(path.relative_to(source_root.parent)): hashlib.sha256(
                       path.read_bytes()).hexdigest() for path in source_paths},
@@ -191,6 +226,9 @@ def main():
     for name, decisions in [('baseline', baseline), ('candidate', candidate)]:
         (output / f'{name}.json').write_text(json.dumps({**provenance, 'decisions': decisions}, indent=2) + '\n')
     (output / 'report.json').write_text(json.dumps({**report, **provenance}, indent=2) + '\n')
+    result = verify_trial(fixture, output)
+    (output / 'verification.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result
 
 
 if __name__ == '__main__':

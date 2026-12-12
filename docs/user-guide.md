@@ -235,8 +235,8 @@ You don't need to download anything again or use a terminal to update.
 - **Website (including the installed app):** the site loads its latest version
   each time you open it. If a new version comes out while it is open, a notice
   says what changed; select **Update now**. Updating waits until a running brew
-  finishes, and asks you to save unsaved Settings first. The twice-daily refresh
-  of public source data is not an update and shows no notice.
+  finishes, and asks you to save unsaved Settings first. Public source data refreshes
+  every eight hours without showing a software update notice.
 - **On your computer (ZIP download or Git copy):** while DailyDigest is open, it
   checks twice a day for a newer version. A notice at the top of the page lists
   what changed; select **Update now**. DailyDigest downloads the new version,
@@ -245,9 +245,11 @@ You don't need to download anything again or use a terminal to update.
   changed. Before anything is replaced, a copy of your database and profile
   files is added in `data/update-backups/<time>`, beside the rest of your private
   data; replaced or removed program files are saved in `.update-backups/`. The
-  last three of each are kept. If anything fails, the
-  previous version is restored and keeps running. Program files a new release
-  no longer ships are removed. If you edited a program file, such as
+  last three completed copies are kept. If installation fails, DailyDigest
+  tries to restore the previous version. If restoration fails, brewing stays
+  paused in the running app. Keep the recovery folder shown in the notice.
+  Restore the previous files and dependencies before restarting.
+  Program files a new release no longer ships are removed. If you edited a program file, such as
   `config/sources.yaml`, the update replaces it, keeps your copy in the backup
   and says so after restarting. A Git copy updates only when its files have not
   been edited; otherwise the notice explains how to update by hand. The check

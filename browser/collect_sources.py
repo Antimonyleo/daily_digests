@@ -21,7 +21,9 @@ import time
 import yaml
 
 # Import-free, so settings stay unloaded until isolated_settings() runs.
-from dailydigest.snapshot_kinds import SNAPSHOT_PAGE_KINDS, merge_catchup
+from dailydigest.snapshot_kinds import (
+    SNAPSHOT_PAGE_KINDS, merge_catchup, validate_preprint_record, validate_venue_stop,
+)
 
 # Public funding and event listings (``dailydigest.snapshot_kinds``). They are
 # identical for every reader, so the daily collection carries them whether or
@@ -142,8 +144,10 @@ def _preprint_record(adapter, spec, days):
         "server": spec.server,
         "window": {"from": window_from, "to": window_to},
         "coverage": {key: diagnostic[key] for key in (
-            "total_available", "fetched_count", "exhausted", "truncated", "stop_reason")}
-        | {"row_cap": adapter.max_rows, "dates": dict(sorted(dates.items())), "undated": undated},
+            "total_available", "exhausted", "truncated", "stop_reason")}
+        # Include notices observed outside the live row cap.
+        | {"fetched_count": sum(bucket["entries"] for bucket in adapter.last_fetch_entry_dates.values()),
+           "row_cap": adapter.max_rows, "dates": dict(sorted(dates.items())), "undated": undated},
         "items": [item.model_dump(mode="json") for item in adapter.last_fetch_versions],
         "withdrawals": [{"date": date, "item": item.model_dump(mode="json")} for date, item in zip(
             adapter.last_fetch_withdrawal_dates, adapter.last_fetch_withdrawals, strict=True)],
@@ -261,6 +265,7 @@ def split_catchup(record, days):
         fetched = sum(value["entries"] for value in [*coverage["dates"].values(), coverage["undated"]])
         coverage.update(fetched_count=fetched, total_available=fetched)
     else:
+        validate_venue_stop(coverage)
         withdrawals = None
         dates = [_row_date(row, "published_at") for row in items]
         capped = coverage["stop_reason"] == "item_cap"
@@ -296,6 +301,8 @@ def _earlier_rows(previous, previous_catchup, name, record):
             or any(old.get(field) != record.get(field) for field in ("section", "url", "category"))):
         return []
     tail = _snapshot_record(previous_catchup, name)
+    if tail and tail.get("fetched_at", old["fetched_at"]) != old["fetched_at"]:
+        tail = None
     return [*old["items"], *(tail["items"] if tail else [])]
 
 
@@ -334,11 +341,13 @@ def retain_dropped_papers(report, catchup, previous, previous_catchup=None, *, n
             (recent if day >= recent_from else older).append(row)
         # Readers whose window starts before ``from`` merge the catch-up tail.
         record["window"] = {"from": recent_from, "to": today.isoformat()}
+        record["catchup_items"] = len(older)
+        record["catchup_from"] = oldest
         record["items"] = [*record["items"], *recent]
         if older:
             start = len(record["items"])
             catchup[name] = {"kind": "rss", "status": "ok", "fetched_at": record["fetched_at"],
-                             "days": record["days"], "window": {"from": oldest, "to": today.isoformat()},
+                             "days": CATCHUP_DAYS, "window": {"from": oldest, "to": today.isoformat()},
                              "items": older, "positions": list(range(start, start + len(older)))}
         kept += len(recent) + len(older)
     return kept
@@ -388,67 +397,6 @@ def fill_abstracts(report, get_json=None):
     return report
 
 
-def _count(value):
-    return type(value) is int and value >= 0
-
-
-def _validate_preprint_record(name, record, items):
-    """Reject preprint evidence that could not reproduce the native adapter."""
-    from datetime import date
-    from dailydigest.models import Item
-
-    server, window, coverage = record.get("server"), record.get("window"), record.get("coverage")
-    if not isinstance(server, str) or not server:
-        raise ValueError(f"Invalid preprint server: {name}")
-    try:
-        start, end = date.fromisoformat(window["from"]), date.fromisoformat(window["to"])
-    except (TypeError, ValueError, KeyError) as exc:
-        raise ValueError(f"Invalid preprint window: {name}") from exc
-    if (end - start).days != record["days"]:
-        raise ValueError(f"Preprint window does not match its days: {name}")
-    if (not isinstance(coverage, dict) or type(coverage.get("exhausted")) is not bool
-            or type(coverage.get("truncated")) is not bool
-            or not _count(coverage.get("fetched_count")) or not _count(coverage.get("row_cap"))
-            or not (coverage.get("total_available") is None or _count(coverage["total_available"]))
-            or not isinstance(coverage.get("dates"), dict) or not isinstance(coverage.get("undated"), dict)):
-        raise ValueError(f"Invalid preprint coverage: {name}")
-    buckets = {**coverage["dates"], None: coverage["undated"]}
-    valid_entries = 0
-    for key, counts in buckets.items():
-        if key is not None:
-            try:
-                day = date.fromisoformat(key)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Invalid preprint coverage date: {name}") from exc
-            if not start <= day <= end:
-                raise ValueError(f"Preprint coverage outside its window: {name}")
-        if (not isinstance(counts, dict) or set(counts) != {"entries", "withdrawn", "invalid"}
-                or not all(_count(value) for value in counts.values())
-                or counts["withdrawn"] + counts["invalid"] > counts["entries"]):
-            raise ValueError(f"Invalid preprint coverage counts: {name}")
-        valid_entries += counts["entries"] - counts["withdrawn"] - counts["invalid"]
-    if sum(counts["entries"] for counts in buckets.values()) != coverage["fetched_count"]:
-        raise ValueError(f"Preprint coverage counts disagree with fetched entries: {name}")
-    if valid_entries != len(items):
-        raise ValueError(f"Preprint items disagree with coverage counts: {name}")
-    for item in items:
-        if item.published_at is not None and not start <= item.published_at.date() <= end:
-            raise ValueError(f"Preprint item outside its window: {name}")
-    withdrawals = record.get("withdrawals")
-    if not isinstance(withdrawals, list):
-        raise ValueError(f"Invalid preprint withdrawals: {name}")
-    for row in withdrawals:
-        if not isinstance(row, dict) or not (row.get("date") is None or row.get("date") in coverage["dates"]):
-            raise ValueError(f"Invalid preprint withdrawal date: {name}")
-        notice = Item.model_validate(row.get("item"))
-        if (notice.source != name or notice.section != record["section"]
-                or notice.metadata.get("is_retracted") is not True):
-            raise ValueError(f"Preprint withdrawal identity mismatch: {name}")
-
-
-VENUE_STOPS = {"exhausted", "item_cap"}
-
-
 def _validate_venue_record(name, record, items):
     """Reject a listing that could not be filtered into a reader's window exactly."""
     from datetime import date
@@ -464,12 +412,10 @@ def _validate_venue_record(name, record, items):
         raise ValueError(f"Invalid venue listing window: {name}") from exc
     if (end - start).days != record["days"]:
         raise ValueError(f"Venue listing window does not match its days: {name}")
-    if (not isinstance(coverage, dict) or type(coverage.get("exhausted")) is not bool
-            or type(coverage.get("truncated")) is not bool
-            or coverage["exhausted"] == coverage["truncated"]
-            or coverage.get("stop_reason") not in VENUE_STOPS
-            or not _count(coverage.get("item_cap")) or len(items) > coverage["item_cap"]):
+    if (not isinstance(coverage, dict) or type(coverage.get("item_cap")) is not int
+            or len(items) > coverage["item_cap"]):
         raise ValueError(f"Invalid venue listing coverage: {name}")
+    validate_venue_stop(coverage)
     dates = []
     for item in items:
         if (item.published_at is None or not item.source or item.section != record["section"]
@@ -511,7 +457,7 @@ def _validate_record(name, record, *, now):
         if item.source != name or item.section != record["section"]:
             raise ValueError(f"Source item identity mismatch: {name}")
     if record["kind"] == "biorxiv":
-        _validate_preprint_record(name, record, items)
+        validate_preprint_record(name, record, items)
     return True
 
 

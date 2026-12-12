@@ -20,7 +20,7 @@ def _snapshot():
             "selected": iid == 2, "position": 0 if iid == 2 else None,
             "input_position": iid - 1, "ranking_score": 1 - iid / 10,
             "features": {"topic_score": 0.01 if iid == 1 else 0.9},
-            "metadata": {"source": f"Journal {iid}", "title": f"Distinct paper {iid}",
+            "metadata": {"source": f"Journal {iid}", "external_id": str(iid), "title": f"Distinct paper {iid}",
                          "abstract": "", "metadata_json": "{}"},
             "selection_facts": {
                 "source_bucket": "low_impact_journal" if iid == 1 else "published_journal",
@@ -33,7 +33,7 @@ def _snapshot():
 
 def _evaluate(snapshot, slate=None):
     return evaluate_replay(snapshot, [
-        {"id": 1, "item_id": 1, "value": 1, "grade": 100,
+        {"id": 1, "item_id": 1, "source": "Journal 1", "external_id": "1", "value": 1, "grade": 100,
          "recorded_at": "2026-10-01T13:00:00Z"},
     ], slate=slate, outcome_as_of="2026-10-02T00:00:00Z")
 

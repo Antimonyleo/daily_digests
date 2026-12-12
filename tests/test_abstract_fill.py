@@ -352,3 +352,40 @@ def test_an_openalex_429_ends_its_batches_but_still_asks_crossref(monkeypatch):
     summary = fill_missing_abstracts(items, limited)
     assert sum(url == OPENALEX_WORKS for url, _ in index.calls) == 1
     assert summary['rate_limited'] == 1 and items[0]['abstract'] == ABSTRACT
+
+
+def test_429_is_shared_between_abstract_and_copy_passes():
+    calls = []
+
+    def limited(url, params=None):
+        if url == OPENALEX_WORKS:
+            calls.append(params["select"])
+            raise too_many_requests(url)
+        return {"message": {"DOI": "10.1126/fixture.1", "abstract": ABSTRACT}}
+
+    items = [toc_item("10.1126/fixture.1"), toc_item("10.1126/fixture.2", abstract=ABSTRACT)]
+    stats = fill_missing_abstracts(items, limited, open_copies=True)
+    assert items[0]["abstract"] == ABSTRACT
+    assert len(calls) == 1
+    assert stats["rate_limited"] == 1
+
+
+@pytest.mark.parametrize("elapsed, expected_openalex_calls", [(0.5, 2), (1.0, 1)])
+def test_copy_pass_shares_time_budget_but_not_crossref_limit(monkeypatch, elapsed, expected_openalex_calls):
+    from dailydigest import abstract_fill
+
+    clock = FakeClock()
+    monkeypatch.setattr(abstract_fill, "time", clock)
+    calls = []
+
+    def fetch(url, params=None):
+        if url == OPENALEX_WORKS:
+            calls.append(params["select"])
+            return {"results": []}
+        clock.now += elapsed
+        raise too_many_requests(url)
+
+    items = [toc_item("10.1126/fixture.1"), toc_item("10.1126/fixture.2", abstract=ABSTRACT)]
+    stats = fill_missing_abstracts(items, fetch, deadline_seconds=1.0, open_copies=True)
+    assert len(calls) == expected_openalex_calls
+    assert stats["rate_limited"] == 1

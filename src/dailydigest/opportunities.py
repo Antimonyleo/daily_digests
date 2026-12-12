@@ -136,7 +136,7 @@ _HORIZON_ASSOCIATED = (
     "turkey", "türkiye", "ukraine", "united kingdom", "uk", "great britain", "england",
     "scotland", "wales", "northern ireland",
 )
-_US_NAMES = ("us", "u.s.", "usa", "u.s.a.", "united states", "united states of america", "america")
+_US_NAMES = ("us", "u.s.", "usa", "u.s.a.", "united states", "united states (us)", "united states of america", "america")
 
 _REGION_MARKERS: dict[str, tuple[str, ...]] = {
     "north america": ("united states", "u.s.", "usa", "canada", "mexico"),
@@ -334,8 +334,8 @@ def assess_opportunity(
 
     if not serves_reader(metadata.get("applicant_regions"), funding_regions(profile.country)):
         return OpportunityAssessment(False, "unlikely", "open to applicants in other countries")
-    country = profile.country.casefold()
-    is_us = country_code(country) == "us"
+    country = country_code(profile.country)
+    is_us = country == "us"
     eligibility_text = str(metadata.get("eligibility_description") or "").casefold()
     # Only short affirmative clauses justify exclusion. Negated, qualified,
     # or more complex eligibility prose needs review, not substring inference.
@@ -346,7 +346,7 @@ def assess_opportunity(
         r"(?:domestic only|u\.s\. only|united states only)\s*(?:[.;]|$)",
         eligibility_text,
     )
-    if not is_us and domestic_only:
+    if country is not None and not is_us and domestic_only:
         return OpportunityAssessment(False, "unlikely", "country is outside eligibility")
 
     tags = [

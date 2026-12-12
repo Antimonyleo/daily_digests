@@ -46,6 +46,8 @@ environment = Environment(loader=FileSystemLoader(web._TEMPLATE_DIR), autoescape
 for name in environment.list_templates():
     environment.get_template(name)
 assert config.load_sources()
+from dailydigest.rank.reader_study import render_study
+assert 'lang="en"' in render_study({'cases': []}, language='en')
 print('Packaged assets loaded outside repository')
 '''], cwd=working, env=env, capture_output=True, text=True, timeout=45)
     assert result.returncode == 0, result.stdout + result.stderr

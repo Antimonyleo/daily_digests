@@ -52,4 +52,18 @@ for i,row in enumerate(rows):
 xml.append('</channel></rss>')
 (OUT/'research-feed.xml').write_text(''.join(xml))
 (OUT/'fixture-ids.json').write_text(json.dumps({'research_ids':ids[:3],'calendar_id':ids[3],'digest_id':now.date().isoformat(),'papers':len(rows)}))
+# Exercise both translations using the same fictional papers and study ID.
+from dailydigest.rank.reader_study import prepare_study, render_study
+
+study_pool = [{'url': f'https://example.invalid/study/{i}', 'title': f'Example paper {i}',
+               'abstract': 'An example abstract for offline review. ' * 24} for i in range(3)]
+study_corpus = {'profiles': [{'id': 'physics', 'intent': 'Understand material properties.',
+                              'profile': {'keywords': ['physics']}, 'pool': study_pool}], 'cases': []}
+study_arm = [{'profile_id': 'physics', 'url': paper['url'], 'eligible': True,
+              'selected': i < 2, 'selected_position': i + 1 if i < 2 else None}
+             for i, paper in enumerate(study_pool)]
+packet, _ = prepare_study(study_corpus, {'baseline': study_arm})
+for language in ('en', 'zh'):
+    (OUT / f'study-{language}.html').write_text(render_study(packet, language=language), encoding='utf-8')
+
 print(json.dumps({'papers':len(rows),'ids':ids}))

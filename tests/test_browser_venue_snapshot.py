@@ -360,3 +360,25 @@ def test_carried_forward_listing_keeps_the_catch_up_days_collected_with_it(
         assert diagnostics["transport"] == "public_snapshot" and long_api.calls == []
     else:
         assert diagnostics["transport"] == "direct" and long_api.calls
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_venue_overlap_must_not_be_relabelled_complete(monkeypatch, capped):
+    if capped:
+        monkeypatch.setattr(collector, "VENUE_COLLECTION_ITEMS", 201)
+    works = listing([204 if capped else 201])
+    api = FakeWorksAPI(works)
+
+    def shifted(url, params, headers):
+        result = api(url, params, headers)
+        if int(params["page"]) == 2:
+            result["results"][0] = works[199]
+        return result
+
+    monkeypatch.setattr(openalex, "_get_json", shifted)
+    monkeypatch.setattr(openalex, "_repair_acs_title", lambda title, *a, **kw: title)
+    report = collect_snapshot(monkeypatch, api)
+    name = spec().name
+    row = report["sources"][name]
+    assert row["status"] == "error" and "page_overlap" in row["error"]
+    assert name not in report["catchup"]["sources"]

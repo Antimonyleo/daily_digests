@@ -77,6 +77,13 @@ class BookmarkChange:
     refresh_required: bool = False
 
 
+class ResearchWithdrawalRow(Base):
+    """Strong identifiers survive item pruning and notices seen before a paper."""
+
+    __tablename__ = "research_withdrawals"
+    identity_key = Column(String, primary_key=True)
+
+
 class ItemRow(Base):
     __tablename__ = "items"
 
@@ -1160,27 +1167,38 @@ def _preprint_version(metadata: dict) -> int:
     return int(value) if value.isascii() and value.isdecimal() else 0
 
 
+def observed_withdrawal_keys(notices: Iterable[Item]) -> set[str]:
+    from .dedupe import withdrawal_keys
+
+    return {key for notice in notices
+            if notice.section == "research" and notice.metadata.get("is_retracted") is True
+            for key in withdrawal_keys(notice)}
+
+
+def stored_withdrawal_keys() -> set[str]:
+    init_db()
+    with session_scope() as session:
+        return set(session.scalars(select(ResearchWithdrawalRow.identity_key)))
+
+
 def mark_research_withdrawn(notices: Iterable[Item]) -> int:
     """Apply observed withdrawals to cached strong-identity matches, retaining history.
 
     Notices never create recommendable rows or count toward live research supply.
     A DOI links the withdrawn preprint itself, not its separately published DOI.
     """
-    from .dedupe import candidate_identity_keys
+    from .dedupe import withdrawal_keys
 
-    keys = {
-        key for notice in notices
-        if notice.section == "research" and notice.metadata.get("is_retracted") is True
-        for key in candidate_identity_keys(notice, include_publication_links=False)
-        if key.startswith(("doi:", "pmid:", "arxiv:", "url:"))
-    }
+    keys = observed_withdrawal_keys(notices)
     if not keys:
         return 0
     init_db()
     changed = 0
     with session_scope() as session:
+        session.execute(sqlite_insert(ResearchWithdrawalRow).on_conflict_do_nothing(),
+                        [{"identity_key": key} for key in sorted(keys)])
         for row in session.scalars(select(ItemRow).where(ItemRow.section == "research")):
-            if not keys.intersection(candidate_identity_keys(row, include_publication_links=False)):
+            if keys.isdisjoint(withdrawal_keys(row)):
                 continue
             metadata = item_metadata(row)
             if metadata.get("is_retracted") is True:
@@ -1206,8 +1224,13 @@ def upsert_items(items: Iterable[Item]) -> int:
     insert_item = sqlite_insert(ItemRow.__table__).on_conflict_do_nothing(
         index_elements=["source", "external_id"]
     )
+    from .dedupe import withdrawal_keys
+
     with session_scope() as s:
+        withdrawn = set(s.scalars(select(ResearchWithdrawalRow.identity_key)))
         for it in items:
+            if withdrawn and it.section == "research" and not withdrawn.isdisjoint(withdrawal_keys(it)):
+                continue
             key = (it.source, it.external_id)
             if key in seen_keys and not _preprint_version(it.metadata or {}):
                 continue
@@ -2286,15 +2309,17 @@ def list_ranking_snapshots(*, digest_id: str | None = None, limit: int | None = 
 def load_feedback_events(*, before: datetime | None = None) -> list[dict]:
     """Read only genuinely recorded events, optionally strictly before UTC cutoff."""
     init_db()
-    stmt = select(FeedbackEventRow).order_by(FeedbackEventRow.recorded_at, FeedbackEventRow.id)
+    stmt = (select(FeedbackEventRow, ItemRow.source, ItemRow.external_id)
+            .join(ItemRow, FeedbackEventRow.item_id == ItemRow.id)
+            .order_by(FeedbackEventRow.recorded_at, FeedbackEventRow.id))
     if before is not None:
         if before.tzinfo is None:
             before = before.replace(tzinfo=timezone.utc)
         stmt = stmt.where(FeedbackEventRow.recorded_at < before.astimezone(timezone.utc))
     with session_scope() as s:
         return [dict(id=row.id, item_id=row.item_id, value=row.value, grade=row.grade,
-                     recorded_at=_utc_iso(row.recorded_at))
-                for row in s.execute(stmt).scalars()]
+                     source=source, external_id=external_id, recorded_at=_utc_iso(row.recorded_at))
+                for row, source, external_id in s.execute(stmt)]
 
 
 def feedback_state() -> dict:

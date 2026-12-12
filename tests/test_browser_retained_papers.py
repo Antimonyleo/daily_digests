@@ -224,3 +224,71 @@ def test_cli_carries_a_failed_feed_forward_with_its_catch_up_days(tmp_path, monk
     assert tails[other.name] == previous_catchup["sources"][other.name]
     merged = collector.merge_catchup(main["sources"][other.name], tails[other.name])
     assert keys(merged["items"]) == ["recent", "older"]
+
+
+def test_lost_rss_catchup_is_visible_to_the_reader(monkeypatch):
+    from dailydigest.ingest.rss import RSSSource
+    from dailydigest import health
+
+    yesterday = NOW - timedelta(days=1)
+    old = snapshot({FEED.name: record([paper("old", 9)], at=yesterday)}, yesterday)
+    main = snapshot({FEED.name: record([paper("new", 0)])})
+    tails = {}
+    collector.retain_dropped_papers(main, tails, old, now=NOW)
+    assert len(tails[FEED.name]["items"]) == 1
+
+    def offline():
+        raise RuntimeError("catch-up file unavailable")
+
+    monkeypatch.setattr(RSSSource, "fetch", RSSSource.fetch)
+    network.install_public_source_fallback(
+        "/fixture", loader=lambda: main, catchup_loader=offline, now=lambda: NOW
+    )
+    source = RSSSource()
+    items = source.fetch(FEED, days=10)
+    diagnostics = source.last_fetch_diagnostics
+    monkeypatch.setattr(
+        health,
+        "_load_existing",
+        lambda path: {
+            "latest": [
+                {
+                    "ok": True,
+                    "items": len(items),
+                    "source": FEED.name,
+                    "diagnostics": diagnostics,
+                }
+            ]
+        },
+    )
+    status = health.coverage_summary()["rows"][0]["status"]
+    assert status == "Limited results"
+    assert diagnostics["snapshot_window_days"] == 5
+    assert "unavailable" in diagnostics["catchup_error"]
+
+
+@pytest.mark.parametrize("condition", ["empty", "mismatched", "short"])
+def test_rss_empty_tail_differs_from_unusable_tail(monkeypatch, published, condition):
+    from dailydigest.ingest.rss import RSSSource
+
+    main, tails = published
+    if condition == "empty":
+        main = snapshot({FEED.name: record([paper("new", 0)])})
+        collector.retain_dropped_papers(main, {}, None, now=NOW)
+        tails["sources"].clear()
+    elif condition == "mismatched":
+        tails["sources"][FEED.name]["fetched_at"] = "another build"
+    else:
+        tails["sources"][FEED.name].update(items=[], positions=[])
+    network.install_public_source_fallback(
+        "/fixture", loader=lambda: main, catchup_loader=lambda: tails, now=lambda: NOW)
+    source = RSSSource()
+    assert source.fetch(FEED, days=10)[0].external_id == "new"
+    diagnostics = source.last_fetch_diagnostics
+    if condition == "empty":
+        assert "catchup_error" not in diagnostics
+        assert diagnostics["snapshot_window_days"] == 14
+    else:
+        assert diagnostics["truncated"] and diagnostics["catchup_error"]
+        assert diagnostics["requested_from"] == "2026-11-30"
+        assert diagnostics["available_from"] == "2026-12-05"

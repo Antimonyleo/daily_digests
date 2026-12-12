@@ -208,3 +208,35 @@ def test_claims_representation_is_scoped_to_scoring_not_deduplication(monkeypatc
     assert observed == ['Shared topic. We introduce a reusable analysis tool.']
     # The subsequent serving dedupe path calls this same function after scoring.
     assert embedding_cache.item_text(row) == original_text
+
+
+def test_loader_catches_linked_versions_across_splits_even_with_different_urls(tmp_path):
+    corpus = load_fixture(FIXTURE)
+    first = corpus["cases"][0]
+    profile = next(p for p in corpus["profiles"] if p["id"] == first["profile_id"])
+    row = next(item for item in profile["pool"] if item["url"] == first["url"])
+    row["metadata"] = {"doi": "10.1101/example", "published_doi": "10.1234/Journal"}
+    other = dict(first, id="journal", doi="10.1234/journal", url="https://example.test/final",
+                 split="heldout" if first["split"] == "dev" else "dev")
+    profile["pool"].append(dict(row, url=other["url"], metadata={"doi": other["doi"]}))
+    corpus["cases"].append(other)
+    path = tmp_path / "overlap.json"
+    path.write_text(json.dumps(corpus))
+    with pytest.raises(ValueError, match="leaks across splits"):
+        load_fixture(path)
+
+
+def test_alignment_counts_only_explicit_boolean_decisions():
+    corpus, decisions = example()
+    decisions[0]['selected'] = 'false'
+    with pytest.raises(ValueError, match='boolean'):
+        evaluate_alignment(corpus, decisions)
+
+
+def test_loader_rejects_duplicate_judgments_with_different_case_ids(tmp_path):
+    corpus = load_fixture(FIXTURE)
+    corpus['cases'].append(dict(corpus['cases'][0], id='same_pair'))
+    path = tmp_path / 'duplicate.json'
+    path.write_text(json.dumps(corpus))
+    with pytest.raises(ValueError, match='Duplicate judgment'):
+        load_fixture(path)

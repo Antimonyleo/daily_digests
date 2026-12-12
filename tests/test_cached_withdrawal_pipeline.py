@@ -52,3 +52,30 @@ def test_a_new_sibling_copy_of_a_withdrawal_never_counts_as_live_supply(monkeypa
     with pytest.raises(RuntimeError, match='No items were retrieved'):
         pipeline.ingest_all()
     assert observed == [notice]
+
+
+def test_withdrawal_blocks_later_new_source(monkeypatch):
+    from tests.test_preprint_refresh import paper
+
+    notice = paper(metadata={"doi": "10.1101/fixture", "is_retracted": True})
+    spec = SourceSpec(name="bioRxiv", kind="biorxiv", section="research")
+    monkeypatch.setattr(pipeline, "load_sources", lambda: [spec])
+    monkeypatch.setattr(pipeline.health, "record", lambda stats: None)
+    source = SimpleNamespace(fetch=lambda *a, **kw: [], last_fetch_withdrawals=[notice])
+    monkeypatch.setattr(pipeline, "dispatch_source", lambda spec: source)
+    with pytest.raises(RuntimeError, match="No items"):
+        pipeline.ingest_all()
+    other = paper(source="Other journal", external_id="W1", url="https://example.org/other")
+    assert store.mark_research_withdrawn([notice, notice]) == 0
+    store.prune(30)
+    store._reset_init_for_testing()
+    source.last_fetch_withdrawals = []
+    source.fetch = lambda *a, **kw: [other]
+    stats = []
+    with pytest.raises(RuntimeError, match="No items"):
+        pipeline.ingest_all(stats_out=stats)
+    assert stats[0].items == 0
+    assert stats[0].diagnostics["withdrawn_items_excluded"] == 1
+    assert store.upsert_items([other]) == 0
+    live, _ = pipeline._quality_gate(store.recent_items(4))
+    assert not live

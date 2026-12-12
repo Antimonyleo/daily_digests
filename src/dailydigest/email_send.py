@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,9 +35,9 @@ def _write_dry_run(html: str, subject: str) -> Path:
     retry=retry_if_exception(_is_transient_error),
     reraise=True,
 )
-def _send_with_retry(payload: dict) -> None:
+def _send_with_retry(payload: dict, key: str) -> None:
     import resend
-    resend.Emails.send(payload)
+    resend.Emails.send(payload, options={"idempotency_key": key})
 
 
 def send_digest(html: str, subject: str, dry_run: bool = False) -> bool:
@@ -61,7 +63,10 @@ def send_digest(html: str, subject: str, dry_run: bool = False) -> bool:
         }
         if s.reply_to_email:
             payload["reply_to"] = [s.reply_to_email]
-        _send_with_retry(payload)
+        # The same delivery survives ambiguous timeouts and process restarts.
+        # A new digest run has a distinct subject even if its articles repeat.
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        _send_with_retry(payload, "digest/" + hashlib.sha256(encoded).hexdigest())
         logger.info("Sent digest %r to %s", subject, s.digest_to)
         return True
     except Exception as e:  # noqa: BLE001
