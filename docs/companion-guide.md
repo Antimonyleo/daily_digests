@@ -5,8 +5,8 @@ Setup instructions updated 2026-10-28. The dated verification notes below descri
 ## In one paragraph
 
 The DailyDigest website runs entirely inside your browser. A browser page cannot use
-your Claude or Codex login, send email, or run while the tab is closed. The
-**Companion** is a small program you run on your own computer that does those three
+your Claude or Codex login or run while the tab is closed. The
+**Companion** is a small program you run on your own computer that does those two
 things for the page. It is optional. Reading, brewing, voting and saving work without
 it, and it never changes which papers are picked.
 
@@ -16,11 +16,10 @@ it, and it never changes which papers are picked.
 |---|---|
 | Open the site, brew, read, vote, save | No |
 | One-line "why read this" summaries written by your Claude or Codex subscription | Yes |
-| The digest emailed to you, and email replies counted as feedback | Yes |
 | A digest brewed every morning with the tab closed | Yes |
 | Moving your reading desk to the Companion computer and back | Yes (optional) |
 
-If you only want Claude or Codex summaries, email, or scheduling, there is a simpler
+If you only want Claude or Codex summaries or scheduling, there is a simpler
 route: install the **local DailyDigest app** (`bash scripts/install.sh`, then open
 http://127.0.0.1:8765). It has those features built in and needs no Companion. Use
 the Companion only if you want to keep using the website.
@@ -28,7 +27,7 @@ the Companion only if you want to keep using the website.
 ## How it works
 
 ```
-Browser tab (website)  --->  Companion on your computer  --->  claude / codex / email
+Browser tab (website)  --->  Companion on your computer  --->  claude / codex
    https://antimonyleo.github.io      http://127.0.0.1:8768          your own login
 ```
 
@@ -83,7 +82,7 @@ In the website’s Companion panel, select **Prepare a command for automatic mor
 
 The directory is a separate copy of the reading desk, not automatic synchronization. Send it again after changing topics or settings. Selecting the checkbox only prepares a command: it does not install, start, or schedule anything by itself.
 
-Email is separate: configure `RESEND_API_KEY`, `DIGEST_FROM`, and `DIGEST_TO` in the app’s `.env` (see [email setup](domain-setup.md)). Importing email reply ratings also requires mailbox configuration. Optional providers must be explicitly configured on the Companion computer; scheduling does not choose one for you.
+Optional providers must be explicitly configured on the Companion computer; scheduling does not choose one for you.
 
 ## Stop and disconnect
 
@@ -117,4 +116,4 @@ Verified (2026-10-16, Chrome 152 headless, local Companion):
 
 Unverified: whether a headed Chrome shows its permission prompt for this request
 (it comes from a background worker), Firefox and Safari, Windows, a real summary
-through Claude or Codex, email, inbound mail and the scheduler.
+through Claude or Codex, and the scheduler.

@@ -293,7 +293,6 @@ The default browser experience needs no login after the software is downloaded.
 | Research/news collection and recommendation | None | Included |
 | Default extractive summaries | None | Included and recommended for first use |
 | Richer AI summaries | OpenAI-compatible API, Anthropic API, or a signed-in Claude Code/Codex CLI | Keep Extractive, or run a local [Ollama](https://docs.ollama.com/api/openai-compatibility) model |
-| Email delivery | Optional [Resend](https://resend.com/docs/api-reference/api-keys/create-api-key) account and API key | Read the digest in the browser |
 | Installation | Free `uv` toolchain; Git only if cloning | Download the repository ZIP, or use Docker Desktop |
 
 DailyDigest does **not** require Claude, Codex, ChatGPT, or another AI service.
@@ -317,11 +316,6 @@ If you choose an online model, you need developer API access from that provider:
 - Ollama is the simplest no-subscription option for richer local summaries. Use
   base URL `http://localhost:11434/v1`, API key `ollama` (required by the client
   but ignored by Ollama), and the name of a model you already pulled.
-
-Email is optional. To send digests through Resend, add `RESEND_API_KEY`,
-`DIGEST_FROM`, and `DIGEST_TO` to `.env`; see
-[email domain setup](domain-setup.md). Without email configuration,
-DailyDigest keeps the result locally.
 
 ## Docker alternative
 
@@ -358,7 +352,6 @@ CLI. Run these commands from the repository directory:
 ```bash
 uv run dd brew                 # brew safely to a local HTML preview
 uv run dd brew --backfill 7    # include the last seven days
-uv run dd brew --send          # send by email when Resend is configured
 uv run dd start                # start the browser app
 uv run dd ingest               # fetch sources only
 uv run dd rank                 # inspect the current ranking
