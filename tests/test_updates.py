@@ -281,7 +281,7 @@ def test_busy_docker_and_edited_git_copies_explain_instead_of_updating(tmp_path,
 
     monkeypatch.setenv("DD_IN_DOCKER", "1")
     docker = updater.status(busy=False)
-    assert docker["available"] and not docker["can_apply"] and "docker compose up --build -d" in docker["instructions"]
+    assert docker["available"] and not docker["can_apply"] and "docker compose -f experiments/docker/docker-compose.yml up --build -d" in docker["instructions"]
     monkeypatch.delenv("DD_IN_DOCKER")
 
     (root / ".git").mkdir()

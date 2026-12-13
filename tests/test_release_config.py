@@ -39,12 +39,6 @@ def test_private_agent_files_are_ignored_and_not_present_in_release_tree():
     assert not (ROOT / "docs" / "ranking-research-2026-05-18.md").exists()
 
 
-def test_dockerfile_pins_uv_image_version():
-    dockerfile = (ROOT / "Dockerfile").read_text()
-
-    assert "ghcr.io/astral-sh/uv:latest" not in dockerfile
-
-
 def test_example_config_keeps_live_citation_enrichment_opt_in():
     example = dotenv_values(ROOT / ".env.example")
     fields = Settings.model_fields

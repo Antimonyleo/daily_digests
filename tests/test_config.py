@@ -6,7 +6,6 @@ Uses tmp_path to write tiny YAML fixtures so tests are fully isolated.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 import yaml
@@ -90,17 +89,6 @@ def test_user_local_date_uses_configured_timezone(monkeypatch):
     assert config_mod.user_local_date(
         datetime(2026, 8, 24, 0, 30, tzinfo=UTC)
     ).isoformat() == "2026-08-23"
-
-
-def test_docker_compose_persists_settings_file():
-    repo_root = Path(__file__).resolve().parents[1]
-    compose = yaml.safe_load((repo_root / "docker-compose.yml").read_text())
-    volumes = compose["services"]["dailydigest"]["volumes"]
-
-    assert "./data:/app/data" in volumes
-    assert "./.env:/app/.env:ro" in volumes
-    assert compose["services"]["dailydigest"]["environment"]["DD_ENV_PATH"] == "data/.env"
-    assert "USER_TZ" not in compose["services"]["dailydigest"]["environment"]
 
 
 # ---------------------------------------------------------------------------

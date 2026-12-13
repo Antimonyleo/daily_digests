@@ -101,7 +101,7 @@ Keep the launcher or terminal window open while using DailyDigest. Press
 `Ctrl+C` in that window to stop the server.
 
 Settings records the browser's local timezone so digest dates and schedules
-follow the reader on native and Docker installations. The greeting itself is
+follow the reader on every installation. The greeting itself is
 also calculated in the browser and updates immediately for local time.
 
 ## Everyday use
@@ -111,7 +111,6 @@ also calculated in the browser and updates immediately for local time.
 | Windows | Double-click `DailyDigest-Windows.bat`, or run `powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1` |
 | macOS | Double-click `scripts/DailyDigest.command`, or run `bash scripts/start.sh` |
 | Linux | Run `bash scripts/start.sh` |
-| Docker | Run `docker compose up` |
 
 Then open <http://127.0.0.1:8765>. Use **Settings** in the app to change your
 interests, weights, digest sections, summarizer, or item counts. Vote on items
@@ -258,7 +257,7 @@ You don't need to download anything again or use a terminal to update.
   to turn it off.
 - **Docker:** the notice appears, but a container cannot rebuild itself. Download
   the new version into the same folder (or `git pull`), then run
-  `docker compose up --build -d`. Your `data/` folder is kept.
+  `docker compose -f experiments/docker/docker-compose.yml up --build -d`. Your `data/` folder is kept.
 
 Copies installed before this feature need one manual update (download the ZIP
 again into the same folder, or `git pull`) to get the update notice. The data
@@ -293,7 +292,7 @@ The default browser experience needs no login after the software is downloaded.
 | Research/news collection and recommendation | None | Included |
 | Default extractive summaries | None | Included and recommended for first use |
 | Richer AI summaries | OpenAI-compatible API, Anthropic API, or a signed-in Claude Code/Codex CLI | Keep Extractive, or run a local [Ollama](https://docs.ollama.com/api/openai-compatibility) model |
-| Installation | Free `uv` toolchain; Git only if cloning | Download the repository ZIP, or use Docker Desktop |
+| Installation | Free `uv` toolchain; Git only if cloning | Download the repository ZIP |
 
 DailyDigest does **not** require Claude, Codex, ChatGPT, or another AI service.
 Extractive summaries remain the private, free default. If Claude Code or Codex
@@ -317,32 +316,8 @@ If you choose an online model, you need developer API access from that provider:
   base URL `http://localhost:11434/v1`, API key `ollama` (required by the client
   but ignored by Ollama), and the name of a model you already pulled.
 
-## Docker alternative
-
-Docker Desktop provides the same browser app on Windows, macOS, and Linux. From
-the repository directory, create the local settings file and start the app.
-
-macOS/Linux:
-
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-Windows PowerShell:
-
-```powershell
-Copy-Item .env.example .env
-docker compose up --build
-```
-
-Open <http://127.0.0.1:8765>. The Compose configuration maps only localhost and
-persists `data/` across container rebuilds. The host `.env` is mounted read-only
-as bootstrap configuration. Saving Settings creates overrides in `data/.env`;
-these take precedence on later starts without changing or copying the host file.
-Keep `data/` when updating the container. To return a saved setting to its host
-bootstrap value, remove that override from `data/.env` while the container is
-stopped. Native and browser installations continue using their root `.env`.
+Docker is no longer a supported route (it cannot update itself); its frozen
+files and instructions are in [`experiments/docker/`](../experiments/docker/README.md).
 
 ## Command-line use
 

@@ -5,15 +5,6 @@ import asyncio
 from pathlib import Path
 
 import pytest
-import yaml
-
-
-def test_compose_mounts_bootstrap_read_only_and_selects_directory_override():
-    compose = yaml.safe_load((Path(__file__).resolve().parents[1] / 'docker-compose.yml').read_text())
-    service = compose['services']['dailydigest']
-    assert './.env:/app/.env:ro' in service['volumes']
-    assert service['environment']['DD_ENV_PATH'] == 'data/.env'
-    assert not any(key.startswith('LLM_') for key in service['environment'])
 
 
 def test_explicit_writable_env_layers_after_bootstrap_without_migration(tmp_path, monkeypatch):

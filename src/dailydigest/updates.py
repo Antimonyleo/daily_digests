@@ -60,7 +60,7 @@ LOCAL_SOURCES = "data/sources.local.yaml"
 DATA_BACKUP_DIR = "update-backups"
 DOCKER_UPDATE_STEPS = (
     "Download the new version into your DailyDigest folder (or run git pull there), "
-    "then run: docker compose up --build -d"
+    "then run: docker compose -f experiments/docker/docker-compose.yml up --build -d"
 )
 
 _VERSION_RE = re.compile(r"^\d{4}\.\d{1,2}\.\d{1,2}(?:\.\d{1,3})?$")
