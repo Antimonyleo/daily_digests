@@ -298,6 +298,10 @@
     color: var(--accent-strong);
   }
   .item-details-body { display: grid; gap: 10px; padding: 4px 0 8px; }
+  .section-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; padding: 2px 14px 0; }
+  .copy-for-ai.btn { border: 0; background: transparent; color: var(--accent-strong); font-size: 14px; padding: 4px; min-height: 32px; }
+  .ai-copy .copy-for-ai.btn { padding-left: 0; }
+  .copy-fallback { width: 100%; min-height: 8em; font: inherit; font-size: 13px; }
   .why-copy { max-width: 90ch; color: var(--copy-secondary); font-size: 13px; line-height: 1.55; }
   .signal-line { color: var(--muted); font-size: 12px; line-height: 1.45; }
   .save-state { margin-top: 8px; color: var(--muted); font-size: 12px; }
@@ -606,6 +610,7 @@
         <span class="section-heading"><span class="section-mark" aria-hidden="true"></span>{{ section.title }}</span>
         <span class="section-toggle-side"><span class="section-count">{{ section.entries|length }}</span><span class="section-chevron" aria-hidden="true">⌄</span></span>
       </summary>
+      <div class="section-tools"><button class="copy-for-ai btn" type="button" data-ai-scope="section" title="Copy the items shown in this section as one prompt for an AI assistant">Copy section for AI</button><span class="sr-only" role="status"></span></div>
       {% for item in section.entries %}
       {% set priority_score = item.confidence_score | default(item.score_raw) %}
       {% set priority = 'spotlight' if priority_score >= 0.85 else ('read' if priority_score >= 0.65 else 'skim') %}
@@ -680,6 +685,7 @@
           <details class="item-details">
             <summary>Details</summary>
             <div class="item-details-body">
+              <div class="ai-copy"><button class="copy-for-ai btn" type="button" data-ai-item data-ai-date="{{ item.published }}" data-ai-authors="{{ item.authors_full or item.authors }}" data-ai-doi="{{ item.doi }}" title="Copy title, authors, DOI and abstract as a prompt for an AI assistant">Copy for AI</button><span class="sr-only" role="status"></span></div>
               {% if item.summary_fields.get('Key finding') and item.summary_fields.get('Caveat') %}
               <div class="summary-field" data-summary-label="Caveat"><div class="summary-label">Caveat</div><div class="summary-text">{{ item.summary_fields.get('Caveat') }}</div></div>
               {% endif %}

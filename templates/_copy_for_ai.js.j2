@@ -1,0 +1,106 @@
+// Copy for AI: a ready prompt the reader pastes into their own assistant.
+// Nothing is sent anywhere; it only writes to the clipboard.
+(() => {
+  const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+  const CAUTION = 'Do not assume I am eligible; list what I should check on the official page.';
+  // Answer in the reader's own language: the browser's, unless it is English.
+  const REPLY = (() => {
+    const lang = (navigator.language || '').split('-')[0];
+    if (!lang || lang === 'en') return '';
+    try { return ` Reply in ${new Intl.DisplayNames([lang], {type: 'language'}).of(lang)}.`; } catch (_) { return ''; }
+  })();
+
+  function describe(item) {
+    // Title, link and venue are read from the card; the button carries the rest.
+    const data = item.querySelector('.copy-for-ai[data-ai-item]')?.dataset;
+    const link = item.querySelector('.title-link');
+    if (!data || !link) return null;
+    const url = link.href || '';
+    const section = item.dataset.section;
+    const abstract = clean(item.querySelector('.article-abstract .summary-text')?.textContent);
+    const lines = [`Title: ${clean(link.textContent)}`];
+    const source = [clean(item.querySelector('.meta .venue')?.textContent), clean(data.aiDate)].filter(Boolean).join(' · ');
+    if (source) lines.push(`Source: ${source}`);
+    if (data.aiAuthors) lines.push(`Authors: ${clean(data.aiAuthors)}`);
+    if (data.aiDoi) lines.push(`DOI: https://doi.org/${data.aiDoi}`);
+    else if (url) lines.push(`Link: ${url}`);
+    const label = section === 'research' ? 'Abstract' : 'Text';
+    lines.push(abstract ? `${label}: ${abstract}` : `${label}: not available (title only)`);
+    return lines;
+  }
+
+  function itemPrompt(item) {
+    const lines = describe(item);
+    const section = item.dataset.section;
+    const ask = section === 'research'
+      ? 'Help me decide whether to read this paper in full. Using only the information below, give:\n'
+        + '1. the main finding in two sentences;\n2. the approach or method;\n3. why it matters;\n'
+        + '4. limitations or open questions.\nSay so if the abstract is not enough to tell.'
+      : 'Using only the information below, summarize this item in three sentences and say who it matters to. '
+        + 'Say so if the text is not enough to tell.'
+        + (['opportunities', 'events'].includes(section) ? ' ' + CAUTION : '');
+    return `${ask}${REPLY}\n\n${lines.join('\n')}`;
+  }
+
+  function sectionPrompt(block) {
+    const items = [...block.querySelectorAll('.item[data-item-id]')]
+      .filter(item => !item.hidden && getComputedStyle(item).display !== 'none');
+    const entries = items.map(describe).filter(Boolean);
+    if (!entries.length) return {count: 0};
+    const section = block.dataset.section;
+    const name = clean(block.querySelector('.section-heading')?.textContent) || 'this';
+    // The date picker reads e.g. "Dec 13 · Today"; the date alone is enough.
+    const date = clean(document.querySelector('#digest-date')?.textContent).split(' · ')[0];
+    const research = section === 'research';
+    const where = `the ${name} section of my DailyDigest${date ? ` (${date})` : ''}`;
+    const noun = research ? (entries.length === 1 ? 'paper' : 'papers') : (entries.length === 1 ? 'item' : 'items');
+    const worth = research ? 'reading in full' : 'my attention';
+    const top = Math.min(3, entries.length);
+    const ask = (entries.length === 1
+      ? `Below is the only ${noun} in ${where}. Using only this information, give a one-line takeaway and say whether it is worth ${worth}.`
+      : `Below are the ${entries.length} ${noun} in ${where}. Using only this information, give a one-line takeaway for each, `
+        + `then name the ${top === 2 ? 'two' : 'three'} most worth ${worth} and why.`)
+      + (['opportunities', 'events'].includes(section) ? ' ' + CAUTION : '');
+    const body = entries.map((lines, index) => `${index + 1}. ${lines[0]}\n${lines.slice(1).map(line => `   ${line}`).join('\n')}`);
+    return {count: entries.length, noun, text: `${ask}${REPLY}\n\n${body.join('\n\n')}`};
+  }
+
+  // The button itself says what happened, so nothing else on the page moves.
+  function report(button, message, label) {
+    button.dataset.label ||= button.textContent;
+    button.textContent = label;
+    button.parentElement.querySelector('[role=status]').textContent = message;
+    clearTimeout(button.resetTimer);
+    button.resetTimer = setTimeout(() => { button.textContent = button.dataset.label; }, 2500);
+  }
+
+  async function copy(button, text, done) {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.parentElement.querySelector('.copy-fallback')?.remove();
+      report(button, done, 'Copied');
+    } catch (_) {
+      // Some embedded or insecure pages block the clipboard: show the text to copy by hand.
+      let fallback = button.parentElement.querySelector('.copy-fallback');
+      if (!fallback) {
+        fallback = document.createElement('textarea'); fallback.className = 'copy-fallback'; fallback.readOnly = true;
+        fallback.setAttribute('aria-label', 'Prompt to copy');
+        button.parentElement.append(fallback);
+      }
+      fallback.value = text; fallback.focus(); fallback.select();
+      report(button, 'Select and copy the prompt below', 'Copy below');
+    }
+  }
+
+  document.querySelectorAll('.copy-for-ai').forEach(button => {
+    button.addEventListener('click', () => {
+      if (button.dataset.aiScope === 'section') {
+        const prompt = sectionPrompt(button.closest('.section-block'));
+        if (!prompt.count) { report(button, 'Nothing shown to copy', 'Nothing shown'); return; }
+        copy(button, prompt.text, `Copied ${prompt.count} ${prompt.noun} as an AI prompt`);
+        return;
+      }
+      copy(button, itemPrompt(button.closest('.item')), 'Prompt copied; paste it into your AI assistant');
+    });
+  });
+})();

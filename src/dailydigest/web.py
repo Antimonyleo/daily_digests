@@ -90,7 +90,8 @@ from .opportunities import (
 )
 from .brew import BrewCancelled, _digest_id, normalize_reading_mode
 from .publications import (
-    normalize_doi, open_copy_link, publication_label, recorded_version_links, version_dois, work_search_dois,
+    article_doi, normalize_doi, open_copy_link, publication_label, recorded_version_links, version_dois,
+    work_search_dois,
 )
 from .reader_insights import digest_label_number, displayed_grade
 from .rank.source_quality import display_breakdown, display_source, source_bucket
@@ -1088,6 +1089,9 @@ def _load_today(
                     "selection_note": _selection_note(ranking.get("selection_reason")),
                     "authors": authors["short"],
                     "authors_full": authors["full"],
+                    # The article's own DOI, for the Copy for AI prompt.
+                    "doi": next((doi for value in (item_metadata(row).get("doi"), row.external_id, row.url)
+                                 if (doi := article_doi(value))), ""),
                     "publication_label": genre_label,
                     "related_commentaries": [
                         {**child, "url": safe_url(child.get("url", ""))}
