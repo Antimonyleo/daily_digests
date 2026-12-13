@@ -1,11 +1,9 @@
 """The daily browser source audit fails only on sources the website cannot reach."""
 import importlib.util
 import json
-import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("check_source_access", ROOT / "browser/check_source_access.py")
@@ -116,22 +114,3 @@ def test_unreadable_snapshot_fails_every_source_without_a_direct_read(tmp_path, 
     assert "- EMBL Events: snapshot unavailable; direct read not probed" in text
     # Without a snapshot argument the check judges direct sources only.
     assert check.main([str(report)]) == 0
-
-
-def test_audit_workflow_is_pinned_bounded_and_scoped():
-    workflow = yaml.load((ROOT / ".github/workflows/source-audit.yml").read_text(), Loader=yaml.BaseLoader)
-    assert workflow["permissions"] == {"contents": "read"}
-    job = workflow["jobs"]["audit"]
-    assert 1 <= int(job["timeout-minutes"]) <= 60
-    assert job["permissions"] == {"contents": "read", "issues": "write"}
-    assert "refs/heads/main" in job["if"]
-    for step in job["steps"]:
-        if "uses" in step:
-            assert re.search(r"@[0-9a-f]{40}$", step["uses"])
-    runs = "\n".join(step.get("run", "") for step in job["steps"])
-    assert "https://antimonyleo.github.io/daily_digests/" in runs
-    assert "check_source_access.py" in runs and "--snapshot .source-audit/public-sources.json" in runs
-    assert "assets/public-sources.json" in runs
-    assert "if ! audit; then" in runs and "audit || echo" in runs, "A failure is rechecked once before alerting"
-    report = next(step for step in job["steps"] if "report_failure.py" in step.get("run", ""))
-    assert report["env"]["DAILYDIGEST_ALERT_MODE"] == "source-access-issue"

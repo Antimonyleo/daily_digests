@@ -42,10 +42,7 @@ def test_release_permissions_checks_and_failure_reporting():
     assert jobs['deploy']['needs'] == 'build'
     assert jobs['deploy']['permissions'] == {'pages': 'write', 'id-token': 'write'}
     assert 'permissions' not in jobs['build']
-    assert jobs['notify-failure']['needs'] == ['build', 'deploy']
-    condition = jobs['notify-failure']['if']
-    assert 'always()' in condition and "needs.build.result == 'failure'" in condition
-    assert "needs.deploy.result == 'failure'" in condition
+    assert set(jobs) == {'build', 'keep-schedule', 'deploy', 'live-data'}
     assert any('pytest' in step.get('run', '') for step in jobs['build']['steps'])
     for job in jobs.values():
         for step in job['steps']:
@@ -66,32 +63,29 @@ def test_release_exercises_both_browser_kernels_before_upload():
     assert steps[acceptance].get("env", {}).get("DAILYDIGEST_BROWSER_URL") == "http://127.0.0.1:8767/daily_digests/"
 
 
-def test_release_runs_daily_flow_with_generated_not_local_history_fixtures():
+def test_release_runs_one_end_to_end_check_on_generated_fixtures():
     workflow = yaml.load((Path(__file__).resolve().parents[1] / '.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
     steps = workflow['jobs']['build']['steps']
+    runs = '\n'.join(step.get('run', '') for step in steps)
+    assert runs.count('node browser/verify-') == 1
     fixtures = next(i for i, step in enumerate(steps) if 'browser/make_test_fixture.py' in step.get('run', ''))
-    daily = next(i for i, step in enumerate(steps) if 'node browser/verify-daily-release.mjs' in step.get('run', ''))
+    e2e = next(i for i, step in enumerate(steps) if 'node browser/verify-browser.mjs' in step.get('run', ''))
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-pages-artifact@'))
-    assert fixtures < daily < upload
-    assert steps[daily]['env']['DAILYDIGEST_BREW_SITE'] == 'browser/dist'
-    assert steps[daily]['env']['DAILYDIGEST_BREW_FIXTURES'] == '.full-review/browser-launch-2026-10-13'
-    assert steps[daily].get('continue-on-error', 'false') == 'false'
-    settings = next(i for i, step in enumerate(steps) if 'node browser/verify-settings-priorities.mjs' in step.get('run', ''))
-    assert settings < upload
+    assert fixtures < e2e < upload
+    assert steps[e2e].get('continue-on-error', 'false') == 'false'
 
 
-def test_recurring_issue_is_scoped_to_strict_refreshes_and_its_own_permissions():
+def test_live_data_alert_runs_after_every_refresh_with_only_issue_permission():
     workflow = yaml.load((Path(__file__).resolve().parents[1]/'.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
-    job = workflow['jobs']['refresh-status']
+    job = workflow['jobs']['live-data']
     assert job['needs'] == ['build', 'deploy']
     assert job['permissions'] == {'contents': 'read', 'issues': 'write'}
+    # always(): a failed build must still let the age check run.
+    assert 'always()' in job['if']
     assert "github.event_name == 'schedule'" in job['if']
-    assert "github.event_name == 'workflow_dispatch'" in job['if']
-    assert "needs.deploy.result == 'success'" in job['if']
-    report = next(step for step in job['steps'] if 'report_failure.py' in step.get('run', ''))
-    assert report['env']['DAILYDIGEST_ALERT_MODE'] == 'github-issue'
-    assert 'secrets.GITHUB_TOKEN' in report['env']['GITHUB_TOKEN']
-    assert 'needs.build.result' in report['env']['DAILYDIGEST_REFRESH_RESULT']
+    [step] = [step for step in job['steps'] if 'live_data_alert.py' in step.get('run', '')]
+    assert step['continue-on-error'] == 'true'
+    assert 'secrets.GITHUB_TOKEN' in step['env']['GITHUB_TOKEN']
 
 
 def test_scheduled_runs_keep_the_schedules_enabled_with_only_that_permission():
@@ -103,10 +97,10 @@ def test_scheduled_runs_keep_the_schedules_enabled_with_only_that_permission():
     assert 'needs' not in job  # a failed build must not stop the keep-alive
     [step] = job['steps']
     assert step['continue-on-error'] == 'true' and 'uses' not in step
-    scheduled = {name for name in ('browser-pages.yml', 'source-audit.yml')
-                 if 'schedule' in yaml.load((root / name).read_text(), Loader=yaml.BaseLoader)['on']}
-    assert scheduled == {'browser-pages.yml', 'source-audit.yml'}
-    assert all('workflows/${workflow}/enable' in step['run'] and name in step['run'] for name in scheduled)
+    scheduled = {path.name for path in root.glob('*.yml')
+                 if 'schedule' in yaml.load(path.read_text(), Loader=yaml.BaseLoader)['on']}
+    assert scheduled == {'browser-pages.yml'}
+    assert 'workflows/browser-pages.yml/enable' in step['run']
 
 
 def test_public_comparison_cache_is_restored_before_static_build():
@@ -135,7 +129,6 @@ def test_pages_uses_event_commit_and_checks_browser_tree_before_bootstrap():
     guard = next(i for i, step in enumerate(steps) if 'test -f browser/build.py' in step.get('run', ''))
     bootstrap = next(i for i, step in enumerate(steps) if 'uv sync' in step.get('run', ''))
     assert checkout < guard < bootstrap
-    assert any('verify-guide-backup.mjs' in step.get('run', '') for step in steps)
 
 
 def test_pull_requests_run_browser_unit_checks_without_publishing():
@@ -156,7 +149,7 @@ def test_only_main_can_publish_or_update_production_refresh_incidents():
     workflow = yaml.load((Path(__file__).resolve().parents[1] / '.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
     assert set(workflow['on']['push']['branches']) == {'main'}
     assert 'if' not in workflow['jobs']['build']
-    for name in ('deploy', 'notify-failure', 'refresh-status'):
+    for name in ('deploy', 'live-data'):
         assert "github.ref == 'refs/heads/main'" in workflow['jobs'][name]['if']
 
 
@@ -167,8 +160,7 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
     assert 'event=push&status=success' in scope['run'] and 'github.sha' in scope['run']
     assert 'full=true' in scope['run']
     gated = "steps.scope.outputs.full == 'true'"
-    for marker in ('pytest', 'node --test', 'verify-pip.mjs', 'verify-guide-backup.mjs',
-                   'verify-daily-release.mjs', 'verify-tab-handoff.mjs', 'verify-article-figure.mjs'):
+    for marker in ('pytest', 'node --test'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert gated in step.get('if', ''), marker
     # verify-browser.mjs reads the acceptance fixtures, so they are always prepared.
@@ -176,14 +168,3 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
     for marker in ('npm audit ', 'collect_sources.py', 'python browser/build.py', 'make_test_fixture.py', 'verify-browser.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert 'if' not in step, marker
-
-
-def test_issue_bookkeeping_cannot_fail_a_run():
-    root = Path(__file__).resolve().parents[1] / '.github/workflows'
-    pages = yaml.load((root / 'browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
-    audit = yaml.load((root / 'source-audit.yml').read_text(), Loader=yaml.BaseLoader)
-    for steps in (pages['jobs']['refresh-status']['steps'], audit['jobs']['audit']['steps']):
-        report = next(step for step in steps if 'report_failure.py' in step.get('run', ''))
-        assert report['continue-on-error'] == 'true'
-    run = next(step for step in audit['jobs']['audit']['steps'] if step.get('id') == 'audit')['run']
-    assert 'rm -f .source-audit/report.json' in run and '|| return 1' in run

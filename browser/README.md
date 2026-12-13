@@ -244,6 +244,9 @@ DAILYDIGEST_STARTUP_REPORT=.full-review/clean-release/startup-figures \
 node browser/verify-startup-figures.mjs
 ```
 
+CI runs only `verify-browser.mjs`, the end-to-end check; the other
+`verify-*.mjs` scripts are manual.
+
 The browser check intercepts external requests with fictional fixtures. It also
 reads the built public metadata; it does not perform a live brew or call providers.
 For an explicitly offline historical fixture only,
@@ -566,14 +569,13 @@ terms forbid public re-posting, so its meetings appear only in local installs.
 These sections are not exhaustive.
 The interface states these limits before opt-in and retains conservative eligibility.
 
-For scheduled/manual source refreshes, the Pages workflow maintains one recurring
-GitHub issue: failure creates or reopens it, subsequent failures update it, and a
-successful strict refresh closes it. Only the reporting job has `issues: write`;
-issue bodies contain public workflow links, never reader data or logs. Issue
-support/permissions and future notification delivery still need verification after
-publishing. Tests use a fake GitHub API and send no live alerts.
-The optional `DAILYDIGEST_ALERT_WEBHOOK` remains available for build/deploy failure
-notices; configure it explicitly if desired. Snapshot warnings use the original
+CI alerts only when readers would notice: after each scheduled or manual refresh,
+`browser/live_data_alert.py` reads the published snapshot's `generated_at`. If it
+is more than 48 hours old (or unreadable), one GitHub issue is opened or reopened;
+it closes itself once fresh data is live. A single failed refresh does not alert.
+Only that job has `issues: write`; issue bodies contain public workflow links,
+never reader data or logs. Tests use a fake GitHub API and send no live alerts.
+Snapshot warnings use the original
 source fetch time (24-hour warning, 48-hour expiry), not application build time.
 Native-only main retains a bootstrap workflow checking out the browser prototype
 until browser deployment is integrated into main; keep that branch available.

@@ -478,18 +478,6 @@ def test_curated_meetings_keep_upcoming_dates_only(monkeypatch):
     assert snippet["verified_at"] is None
 
 
-def test_source_access_issue_lists_only_public_source_lines(monkeypatch):
-    import importlib.util
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location("report_failure", Path(__file__).resolve().parents[1] / "browser/report_failure.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setenv("DAILYDIGEST_ACCESS_SUMMARY", "Browser source access from x\n- Grants.gov: cors_blocked\nstray log line")
-    body = module._access_body("https://github.com/o/r/actions/runs/1")
-    assert "- Grants.gov: cors_blocked" in body and "stray log line" not in body
-
-
 def test_calls_render_funding_facts_inside_events_and_calls(tmp_path, monkeypatch):
     import json
     import re

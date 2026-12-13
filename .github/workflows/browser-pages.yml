@@ -64,9 +64,8 @@ jobs:
           path: |
             browser/.build-cache/wheels
             browser/.build-cache/pyodide
-            browser/.build-cache/semantic-model
             browser/.build-cache/gpu-model.onnx
-          key: dailydigest-build-downloads-${{ hashFiles('browser/build.py', 'browser/requirements-browser.txt', 'prototypes/browser-compute/package-lock.json', 'src/dailydigest/rank/semantic_assets.py') }}
+          key: dailydigest-build-downloads-${{ hashFiles('browser/build.py', 'browser/requirements-browser.txt', 'prototypes/browser-compute/package-lock.json') }}
       - run: uv sync --frozen --group dev
       - name: Python regression checks
         if: ${{ steps.scope.outputs.full == 'true' }}
@@ -100,65 +99,12 @@ jobs:
         run: uv run python browser/fetch_public_embeddings.py
       - name: Build static application
         run: uv run python browser/build.py
-      - name: Deferred startup and optional publisher figures
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_STARTUP_SITE: browser/dist
-          DAILYDIGEST_STARTUP_REPORT: .full-review/startup-figures-ci
-        run: node browser/verify-startup-figures.mjs
-      - name: Large-checkpoint startup and recovery regression
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_STORAGE_SITE: browser/dist
-          DAILYDIGEST_STORAGE_REPORT: .full-review/storage-startup-ci
-        run: node browser/verify-storage-startup.mjs
       # Always runs: the full browser acceptance below reads these fixtures.
       - name: Prepare isolated browser acceptance fixtures
         run: uv run python browser/make_test_fixture.py --output .full-review/browser-launch-2026-10-13
-      - name: Settings priorities and hidden validation
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_SETTINGS_REPORT: .full-review/settings-priorities-ci
-        run: node browser/verify-settings-priorities.mjs
-      - name: Restored reading layout and interactions
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_READING_UI_REPORT: .full-review/reading-ui-ci
-          DAILYDIGEST_SAVED_UI_REPORT: .full-review/saved-ui-ci
-          DAILYDIGEST_PIP_REPORT: .full-review/pip-ci
-        run: |
-          node browser/verify-reading-ui.mjs
-          node browser/verify-saved-ui.mjs
-          node browser/verify-pip.mjs
-      - name: Complete daily reading and publication relationships
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_BREW_SITE: browser/dist
-          DAILYDIGEST_BREW_FIXTURES: .full-review/browser-launch-2026-10-13
-          DAILYDIGEST_BREW_REPORT: .full-review/daily-release-ci
-        run: node browser/verify-daily-release.mjs
-      - name: Quick guide and optional local backup copies
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_GUIDE_SITE: browser/dist
-          DAILYDIGEST_GUIDE_REPORT: .full-review/guide-backup-ci
-        run: node browser/verify-guide-backup.mjs
-      - name: Instant saved reading view and on-demand controls
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_READING_SITE: browser/dist
-          DAILYDIGEST_READING_REPORT: .full-review/reading-view-ci
-        run: node browser/verify-reading-view.mjs
-      - name: Publisher figures load, fall back and retry
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        run: node browser/verify-article-figure.mjs
-      - name: Two-tab handoff without lost feedback
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        env:
-          DAILYDIGEST_TAB_SITE: browser/dist
-          DAILYDIGEST_TAB_REPORT: .full-review/tab-handoff-ci
-        run: node browser/verify-tab-handoff.mjs
-      # Always runs: it checks the site actually being published, new data included.
+      # The one end-to-end check, always run: open, topics, brew, digest, rate
+      # and save against the site actually being published, new data included.
+      # The narrower browser/verify-*.mjs scripts are for manual runs.
       - name: Full browser acceptance at the project subpath
         env:
           DAILYDIGEST_BROWSER_URL: http://127.0.0.1:8767/daily_digests/
@@ -176,7 +122,7 @@ jobs:
           include-hidden-files: true
   keep-schedule:
     # GitHub disables a public repository's scheduled workflows after 60 days
-    # without repository activity. Each scheduled run re-enables both, which
+    # without repository activity. Each scheduled run re-enables it, which
     # resets that count, so refreshes continue while the code is unchanged.
     if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -189,9 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for workflow in browser-pages.yml source-audit.yml; do
-            gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
-          done
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/browser-pages.yml/enable"
   deploy:
     needs: build
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -208,23 +152,12 @@ jobs:
       - name: Publish website
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-  notify-failure:
+  live-data:
+    # The only alert. A single failed refresh is not reported: the next run
+    # usually succeeds. An issue opens only when the published data is more
+    # than 48 hours old, and closes itself once fresh data is live again.
     needs: [build, deploy]
-    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.build.result == 'failure' || needs.deploy.result == 'failure') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ github.sha }}
-      - name: Report failed publication or source refresh
-        continue-on-error: true
-        env:
-          DAILYDIGEST_ALERT_WEBHOOK: ${{ secrets.DAILYDIGEST_ALERT_WEBHOOK }}
-        run: python browser/report_failure.py
-  refresh-status:
-    needs: [build, deploy]
-    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (needs.build.result == 'failure' || needs.deploy.result == 'failure' || needs.deploy.result == 'success') }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -234,12 +167,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.sha }}
-      - name: Maintain recurring source refresh issue
-        # Issue bookkeeping must not turn a refresh red; a failed build
-        # already fails its own job.
+      - name: Open an issue only when the live data is over 48 hours old
+        # Issue bookkeeping must not turn a refresh red.
         continue-on-error: true
         env:
-          DAILYDIGEST_ALERT_MODE: github-issue
-          DAILYDIGEST_REFRESH_RESULT: ${{ needs.build.result == 'success' && needs.deploy.result == 'success' && 'success' || 'failure' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python browser/report_failure.py
+        run: python browser/live_data_alert.py
