@@ -96,13 +96,11 @@
     right: calc(max(16px, env(safe-area-inset-right, 0px) + 10px) + var(--dd-vv-right, 0px));
     bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px) + 48px);
   }
-  /* On a phone, beside Display rather than above it: one row of controls
-     covers less of the card being read. Display is about 86px wide. */
+  /* On a phone, Display sits at the end of the page, so nothing floats over
+     the text except Back to top, and only after scrolling. */
   @media (max-width: 760px) {
-    .back-to-top {
-      right: calc(max(16px, env(safe-area-inset-right, 0px) + 10px) + var(--dd-vv-right, 0px) + 94px);
-      bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px));
-    }
+    .app-utilities { position: relative; right: auto; bottom: auto; margin: 8px 16px 24px auto; }
+    .back-to-top { bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px)); }
   }
   .app-utilities > summary { display: flex; align-items: center; gap: 9px; list-style: none; }
   .app-utilities > summary::-webkit-details-marker { display: none; }

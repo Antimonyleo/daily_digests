@@ -180,7 +180,7 @@ def test_card_order_compact_meta_and_caveat_only_in_details(monkeypatch, tmp_pat
     assert '&lt;b&gt;<mark class="match-term">DNA origami</mark>&lt;/b&gt;' in card
     assert "DNA origamis" in card and '<mark class="match-term">DNA origamis' not in card
     assert 'class="match-quote"' not in card
-    assert card.count("Unknown from supplied text") == 1
+    assert "Unknown from supplied text" not in card
     assert "One of a few preprints shown each day." in card and "apped preprint slot" not in card
     # No Why read field when the summary has none.
     assert 'data-summary-label="Why read"' not in _card(html, plain_id)

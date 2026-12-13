@@ -1339,7 +1339,8 @@ def test_index_renders_reader_card_hierarchy_and_feedback_controls(tmp_path, mon
     assert "Why this pick?" in text
     assert "editorial-signals" not in text
     assert "score-bars" not in text
-    assert "High-quality source" in text
+    # Source tags repeat the venue and "Why this pick"; Details no longer list them.
+    assert "High-quality source" not in text
     assert 'data-filter="priority"' in text
     assert 'data-filter="unreviewed"' in text
     assert 'data-filter="published"' in text
@@ -1805,7 +1806,7 @@ def test_index_renders_reason_line_and_content_type_label(tmp_path, monkeypatch)
     assert response.status_code == 200
     # Match attribution is shown once; the source remains in metadata.
     assert text.count("<strong>RNA nanotechnology</strong>") == 2
-    assert text.count("Related by meaning; check the connection") == 2
+    assert "Related by meaning" not in text
     assert "RNA nanotechnology</strong> · Nature" not in text
     # Review content type gets a visible badge; plain research does not.
     assert 'class="type-label">Review<' in text

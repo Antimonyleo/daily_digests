@@ -197,9 +197,10 @@ export async function beforeDesk({browser,base,report,out}){
   assert.equal(await frame.locator('#brew-button').isVisible(),true);
   assert.equal(await page.evaluate(()=>window.__firstBrewRequests.length),1,'A raw autostart URL must not submit another Brew');
   await page.evaluate(()=>document.querySelector('#app').contentWindow.dispatchEvent(new CustomEvent('dd-brew-complete',{detail:{digestId:'2026-10-26'}})));
-  await page.locator('#backup-reminder').waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#backup-reminder').isVisible(),false,'No backup pop-up right after the first brew');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  const check={name:'first-visit-topic-entry',passed:true,firstInteractiveMs,runtimeAndSetupReadyMs:performance.now()-started,topicDraftTransferred:true,oneActionStandardBrew:true,untrustedAutostartIsPassive:true,backupReminderAfterCompletion:true,startIntercepted:true};
+  const check={name:'first-visit-topic-entry',passed:true,firstInteractiveMs,runtimeAndSetupReadyMs:performance.now()-started,topicDraftTransferred:true,oneActionStandardBrew:true,untrustedAutostartIsPassive:true,noBackupPopupAfterFirstBrew:true,startIntercepted:true};
   report.checks.push(check);console.log(JSON.stringify(check));
   await writeFile(out+'/report.json',JSON.stringify(report,null,2));
  }finally{await context.close();}

@@ -1071,6 +1071,10 @@ def _load_today(
                     "summary": display_summary,
                     "abstract": display_abstract,
                     "abstract_source": _abstract_source(item_metadata(row)),
+                    # The card already shows the whole abstract: Details need not repeat it.
+                    "abstract_on_card": bool(display_abstract) and " ".join(
+                        (summary_fields.get("Key finding") or display_summary or "").split()
+                    ).rstrip(".") == " ".join(display_abstract.split()).rstrip("."),
                     "summary_fields": summary_fields,
                     "finding_segments": _highlight_segments(
                         summary_fields.get("Key finding") or display_summary, finding_terms, _FINDING_MARKS

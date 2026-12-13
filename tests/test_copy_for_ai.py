@@ -2,6 +2,8 @@
 import html
 import re
 
+import pytest
+
 from tests.test_web import _request
 
 
@@ -51,3 +53,16 @@ def test_entry_without_doi_keeps_its_link(tmp_path, monkeypatch):
     page = _render(tmp_path, monkeypatch)
     assert _button(page)["doi"] == ""
     assert 'class="title-link" href="https://example.com/paper"' in page
+
+
+
+@pytest.mark.parametrize(("summary", "hidden"), [
+    ("We report a sufficiently detailed method for folding proteins.", True),
+    ("We report a method.", False),
+])
+def test_details_do_not_repeat_an_abstract_the_card_already_shows(tmp_path, monkeypatch, summary, hidden):
+    # When the card summary is the whole abstract, Details keep the abstract
+    # hidden (Copy for AI still reads it) instead of showing it twice.
+    page = _render(tmp_path, monkeypatch, summary=summary)
+    assert ('<div class="summary-field article-abstract" hidden>' in page) is hidden
+    assert "sufficiently detailed method" in page

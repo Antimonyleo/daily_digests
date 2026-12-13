@@ -99,18 +99,18 @@ def test_evidence_roundtrips_through_real_store_and_web_details(tmp_path, monkey
     response = web.index(_request())
     assert response.status_code == 200
     html = response.body.decode()
-    for label in ("Stated contribution", "Stated validation", "Data/code availability", "Stated limitations"):
-        assert label in html
-    assert "Author-reported claims; not independently verified." in html
+    # Defensive notes are gone: no "unknown" roll-call, no blanket disclaimer.
+    assert "Author-reported claims; not independently verified." not in html
+    assert "Unknown from supplied text" not in html
     if reported:
+        for label in ("Stated contribution", "Stated validation", "Data/code availability", "Stated limitations"):
+            assert label in html
         assert "&lt;script&gt;CLAIM_MARKER&lt;/script&gt;" in html
         assert "<script>CLAIM_MARKER</script>" not in html
         assert "We validated the predictor at independent sites with held-out measurements." in html
         assert "Data and code are available at https://example.com/research?a=1&amp;b=2." in html
         assert "A limitation is the small sample" in html
     else:
-        # Unknown dimensions collapse into one line instead of repeating per row.
-        assert html.count("Unknown from supplied text") == 1
         assert "quality_score" not in rendered["article_evidence"]
 
 

@@ -680,7 +680,6 @@ async function boot() {
   const importNoticeKey = `dailydigest:import-notice:${location.pathname}`;
   const backupKey = `dailydigest:last-backup:${location.pathname}`;
   const backupSnoozeKey = `dailydigest:backup-snooze:${location.pathname}`;
-  let firstBrewBackupDue = false;
   // Unprotected storage with no linked-file option (Safari, for one) can be
   // cleared after about a week without a visit: remind sooner and say why.
   let storageAtRisk = false;
@@ -690,7 +689,7 @@ async function boot() {
       let first = localStorage.getItem(firstKey);
       if (!first) { first = String(Date.now()); localStorage.setItem(firstKey, first); }
       const snoozed = Number(localStorage.getItem(backupSnoozeKey)) > Date.now();
-      const stale = !snoozed && (backupReminderDue({lastExport:value, firstOpen:first, days: storageAtRisk ? 3 : 7}) || firstBrewBackupDue && !value);
+      const stale = !snoozed && (backupReminderDue({lastExport:value, firstOpen:first, days: storageAtRisk ? 3 : 7}));
       document.getElementById('backup-reminder').hidden = !stale;
       document.getElementById('backup-reminder-text').textContent = storageAtRisk
         ? 'This browser may clear its saved reading desk after about a week without a visit. Download a backup to keep a copy outside it.'
@@ -1336,8 +1335,6 @@ async function boot() {
       if (!(headers.get('content-type') || '').includes('text/html')) throw new Error('Expected a DailyDigest page.');
       activePath = path;
       if (path.split('?')[0] === '/done') {
-        firstBrewBackupDue = true;
-        try { remindBackup(localStorage.getItem(backupKey)); } catch { /* optional reminder */ }
         void protectAfterFirstBrew();
       }
       dirtySetup = path.split('?')[0] === '/setup' && options.method?.toUpperCase() === 'POST';
@@ -1465,8 +1462,6 @@ async function boot() {
         for (const path of ['/', '/?digest_id=' + data.digestId]) {
           scrollPositions.delete(path); aboutDisclosureStates.delete(path);
         }
-        firstBrewBackupDue = true;
-        try { remindBackup(localStorage.getItem(backupKey)); } catch { /* optional reminder */ }
         void protectAfterFirstBrew();
         markSourcesInUse();
       }
