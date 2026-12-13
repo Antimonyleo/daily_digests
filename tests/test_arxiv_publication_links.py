@@ -45,7 +45,7 @@ def test_explicit_publication_doi_connects_renamed_journal_record(monkeypatch, d
                                 external_id="10.1038/s41586-026-12345-6",
                                 url="https://doi.org/10.1038/s41586-026-12345-6",
                                 title="A completely renamed paper describing molecular design",
-                                abstract="New design method.", metadata_json="{}")
+                                abstract="New design method.", authors="Ada Lovelace", metadata_json="{}")
         assert "doi:10.1038/s41586-026-12345-6" in candidate_identity_keys(preprint)
         assert len(dedupe_ranking_candidates([preprint, journal])) == 1
 

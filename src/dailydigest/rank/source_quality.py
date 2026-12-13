@@ -591,11 +591,25 @@ def research_publication_metadata(row: Any) -> dict[str, Any]:
     return evidence
 
 
+# Springer Nature research feeds list authors for every paper; an unsigned
+# s-numbered item is an editorial, news piece, primer or research briefing.
+_SPRINGER_NATURE_ARTICLE_DOI = re.compile(r"10\.1038/s\d", re.IGNORECASE)
+
+
+def _unsigned_springer_nature_piece(row: Any) -> bool:
+    if _safe_str(getattr(row, "authors", "")).strip():
+        return False
+    from ..publications import article_doi, normalize_doi
+
+    doi = normalize_doi(_row_metadata(row).get("doi")) or article_doi(getattr(row, "url", None))
+    return bool(_SPRINGER_NATURE_ARTICLE_DOI.match(doi or ""))
+
+
 def is_non_research_content(row: Any) -> bool:
     """Return True for research-feed editorial metadata and non-research titles."""
     if _row_section(row).lower() != "research":
         return False
-    if research_exclusion_metadata(row):
+    if research_exclusion_metadata(row) or _unsigned_springer_nature_piece(row):
         return True
     title = _safe_str(getattr(row, "title", "")).strip()
     if not title:
