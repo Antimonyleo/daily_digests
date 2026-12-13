@@ -134,6 +134,15 @@ class OpportunitySnapshotRow(Base):
     )
 
 
+class VoteReasonRow(Base):
+    """Reasons attached to an item's current rating (formerly data/vote_reasons.json)."""
+
+    __tablename__ = "vote_reasons"
+
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    reasons_json = Column(Text, nullable=False)
+
+
 class VoteRow(Base):
     __tablename__ = "votes"
 

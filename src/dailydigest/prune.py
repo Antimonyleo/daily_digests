@@ -15,30 +15,15 @@ def prune_old_digests() -> int:
 
 
 def prune_vote_reasons() -> int:
-    """Remove vote_reasons.json entries for items that no longer exist in the DB.
+    """Remove rating reasons for items that no longer exist. Returns how many."""
+    from sqlalchemy import delete, select
 
-    Returns the number of stale entries removed.
-    """
-    from sqlalchemy import select
-
-    from .store import ItemRow, init_db, session_scope
-    from .votes import _VOTE_REASONS_LOCK, _load_vote_reasons, _write_vote_reasons
+    from .store import ItemRow, VoteReasonRow, init_db, session_scope
 
     init_db()
     with session_scope() as s:
-        existing_ids = {
-            str(row_id)
-            for (row_id,) in s.execute(select(ItemRow.id)).all()
-        }
-
-    with _VOTE_REASONS_LOCK:
-        data = _load_vote_reasons()
-        stale_keys = [k for k in data if k not in existing_ids]
-        if stale_keys:
-            for k in stale_keys:
-                del data[k]
-            _write_vote_reasons(data)
-    return len(stale_keys)
+        result = s.execute(delete(VoteReasonRow).where(VoteReasonRow.item_id.not_in(select(ItemRow.id))))
+        return int(result.rowcount or 0)
 
 
 def prune_previews(days: int) -> int:

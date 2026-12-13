@@ -13,7 +13,6 @@ import hashlib
 import logging
 import os
 import re
-import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Iterable
 from sqlalchemy import select
 
 from .store import (
+    VoteReasonRow,
     DigestItemRow, DigestRow, EmailDigestItemRow, FeedbackEventRow, ItemRow, VoteRow, init_db, session_scope,
 )
 
@@ -125,7 +125,7 @@ def is_semantic_vote(value: int, reasons: Iterable[str]) -> bool:
 def feedback_reasons_signature(reason_data: dict | None = None) -> str:
     """Fingerprint supplied training reasons or the current persisted state."""
     if reason_data is None:
-        reason_data = _load_vote_reasons()  # The reason file is replaced atomically.
+        reason_data = _load_vote_reasons()
     canonical = json.dumps(reason_data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -166,8 +166,7 @@ def _load_vote_exemplars() -> tuple[tuple, tuple]:
     import numpy as np
     from .store import ItemRow as _ItemRow
 
-    with _VOTE_REASONS_LOCK:
-        reason_data = _load_vote_reasons()
+    reason_data = _load_vote_reasons()
     init_db()
     with session_scope() as s:
         raw = s.execute(
@@ -380,7 +379,6 @@ def _keep_single_backup(path: Path) -> Path:
     """Copy ``path`` to its one ``.bak`` atomically, replacing the previous backup."""
     import os
     import shutil
-    import tempfile
 
     backup = _learned_profile_backup_path(path)
     fd, tmp_name = tempfile.mkstemp(prefix=".learned_profile.bak.", suffix=".tmp", dir=path.parent)
@@ -421,7 +419,6 @@ def _rebuild_rocchio_profile(*, keep_backup: bool = False) -> RocchioRebuildResu
     Called outside a DB session after each vote is recorded.
     """
     import os
-    import tempfile
     import time
 
     started = time.monotonic()
@@ -435,8 +432,7 @@ def _rebuild_rocchio_profile(*, keep_backup: bool = False) -> RocchioRebuildResu
 
     try:
         import numpy as np
-        with _VOTE_REASONS_LOCK:
-            reason_data = _load_vote_reasons()
+        reason_data = _load_vote_reasons()
         init_db()
         with session_scope() as s:
             raw = s.execute(
@@ -564,43 +560,7 @@ def _update_rocchio(item_id: int | None = None, vote_value: int | None = None, g
 # defensible floor for an 11-feature model — below it the LR over-parameterizes.
 # Single source of truth: reference this constant in docs/code, do not hardcode.
 MIN_VOTES_FOR_LR = 30
-class _VoteReasonsLock:
-    """Serialize vote_reasons.json across threads and processes.
-
-    The web server, CLI votes and a CLI brew's maintenance all rewrite the
-    file; a thread lock alone let another process write back a stale copy.
-    """
-
-    def __init__(self) -> None:
-        self._thread = Lock()
-        self._file = None
-
-    def __enter__(self):
-        self._thread.acquire()
-        try:
-            if sys.platform != "emscripten":  # one process per browser tab
-                from filelock import FileLock
-
-                path = _vote_reasons_path()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                self._file = FileLock(str(path) + ".lock", timeout=30)
-                self._file.acquire()
-        except BaseException:
-            self._file = None
-            self._thread.release()
-            raise
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        file_lock, self._file = self._file, None
-        try:
-            if file_lock is not None:
-                file_lock.release()
-        finally:
-            self._thread.release()
-
-
-_VOTE_REASONS_LOCK = _VoteReasonsLock()
+# Serializes read-modify-write feedback changes between web-server threads.
 _FEEDBACK_MUTATION_LOCK = Lock()
 
 
@@ -609,21 +569,13 @@ class FeedbackStateError(RuntimeError):
 
 
 def _vote_reasons_path() -> Path:
+    """The pre-2026-12 reason file; it is imported into the database once."""
     from .config import get_settings
 
     return Path(get_settings().db_path).parent / "vote_reasons.json"
 
 
-def _read_vote_reasons() -> tuple[dict, bytes | None]:
-    path = _vote_reasons_path()
-    try:
-        original = path.read_bytes()
-    except FileNotFoundError:
-        return {}, None
-    except OSError as exc:
-        raise FeedbackStateError(
-            "Feedback reasons cannot be read. Restore or repair vote_reasons.json before changing feedback."
-        ) from exc
+def _parse_reason_file(original: bytes) -> dict[str, list[str]]:
     def unique_keys(pairs):
         parsed = {}
         for key, value in pairs:
@@ -646,60 +598,67 @@ def _read_vote_reasons() -> tuple[dict, bytes | None]:
             "Feedback reasons are invalid. Restore or repair vote_reasons.json before changing feedback; "
             "the existing file has been preserved."
         ) from exc
-    return data, original
+    return data
+
+
+def _import_legacy_reason_file() -> None:
+    """Move reasons from an old vote_reasons.json (or a restored old backup) into the database.
+
+    Reasons already in the database win. The file is kept, renamed to
+    vote_reasons.json.imported, only after the import has committed.
+    """
+    path = _vote_reasons_path()
+    try:
+        original = path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise FeedbackStateError(
+            "Feedback reasons cannot be read. Restore or repair vote_reasons.json before changing feedback."
+        ) from exc
+    data = _parse_reason_file(original)
+    init_db()
+    with session_scope() as session:
+        known = set(session.scalars(select(VoteReasonRow.item_id)))
+        items = set(session.scalars(select(ItemRow.id).where(ItemRow.id.in_([int(key) for key in data]))))
+        for key, reasons in data.items():
+            if reasons and int(key) in items and int(key) not in known:
+                session.add(VoteReasonRow(item_id=int(key), reasons_json=json.dumps(reasons)))
+    os.replace(path, path.with_name(path.name + ".imported"))
+    logger.info("Imported %d rating reasons from %s into the database", len(data), path.name)
+
+
+def _reasons_in(session) -> dict[str, list[str]]:
+    return {str(item_id): json.loads(text) for item_id, text in
+            session.execute(select(VoteReasonRow.item_id, VoteReasonRow.reasons_json))}
 
 
 def _load_vote_reasons() -> dict:
-    return _read_vote_reasons()[0]
-
-
-def _write_vote_reasons(data: dict) -> None:
-    _replace_vote_reasons(json.dumps(data, indent=2, sort_keys=True).encode("utf-8"))
-
-
-def _replace_vote_reasons(content: bytes) -> None:
-    path = _vote_reasons_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".vote_reasons.", suffix=".tmp")
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    _import_legacy_reason_file()
+    init_db()
+    with session_scope() as session:
+        return _reasons_in(session)
 
 
 @contextmanager
 def _feedback_transaction():
-    """Validate before DB changes; compensate a file change if DB commit fails.
-
-    The process lock serializes readers of the reason file with these writes.
-    SQLite and a JSON file cannot provide a crash-atomic two-resource commit;
-    this preserves both originals for ordinary write/commit failures.
-    """
-    with _VOTE_REASONS_LOCK:
-        data, original = _read_vote_reasons()
-        previous = {key: list(reasons) for key, reasons in data.items()}
-        written = False
-        try:
-            with session_scope() as session:
-                yield session, data
-                if data != previous:
-                    _write_vote_reasons(data)
-                    written = True
-        except Exception as exc:
-            if written:
-                try:
-                    if original is None:
-                        _vote_reasons_path().unlink()
-                    else:
-                        _replace_vote_reasons(original)
-                except OSError as recovery_error:
-                    raise FeedbackStateError(
-                        "Feedback commit and reason-file recovery failed. Stop changing feedback "
-                        "and restore vote_reasons.json from backup."
-                    ) from recovery_error
-            raise FeedbackStateError("Feedback and reasons were not saved. Retry after checking local storage.") from exc
+    """Votes and their reasons change in one database transaction."""
+    _import_legacy_reason_file()
+    init_db()
+    try:
+        with session_scope() as session:
+            data = _reasons_in(session)
+            previous = {key: list(reasons) for key, reasons in data.items()}
+            yield session, data
+            for key in previous.keys() - data.keys():
+                session.query(VoteReasonRow).filter(VoteReasonRow.item_id == int(key)).delete()
+            for key, reasons in data.items():
+                if previous.get(key) != reasons:
+                    session.merge(VoteReasonRow(item_id=int(key), reasons_json=json.dumps(reasons)))
+    except FeedbackStateError:
+        raise
+    except Exception as exc:
+        raise FeedbackStateError("Feedback and reasons were not saved. Retry after checking local storage.") from exc
 
 
 def parse_vote_line(line: str) -> tuple[list[str], list[str]]:
@@ -982,8 +941,7 @@ def remove_vote_reason(item_id: int, reason: str) -> bool:
 
 
 def get_vote_reasons(item_id: int) -> list[str]:
-    with _VOTE_REASONS_LOCK:
-        data = _load_vote_reasons()
+    data = _load_vote_reasons()
     reasons = data.get(str(int(item_id))) or []
     return [r for r in reasons if r in ALLOWED_REASONS]
 
@@ -996,8 +954,7 @@ def reason_penalty_map(rows: Iterable[object] | None = None) -> dict[str, float]
     penalties by source, source bucket, and content type so feedback can affect
     future articles from similar feeds.
     """
-    with _VOTE_REASONS_LOCK:
-        data = _load_vote_reasons()
+    data = _load_vote_reasons()
     reasoned_ids: list[int] = []
     for key in data:
         try:

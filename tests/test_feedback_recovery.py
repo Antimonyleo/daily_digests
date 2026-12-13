@@ -1,4 +1,4 @@
-"""Feedback mutations preserve private state when its reason file is damaged."""
+"""Feedback mutations keep votes and reasons consistent; an old reason file is imported once."""
 
 import json
 from contextlib import contextmanager
@@ -49,28 +49,8 @@ def test_corrupt_reasons_block_mutations_without_changing_votes(feedback, conten
     assert store.load_feedback_events() == before
 
 
-@pytest.mark.parametrize("operation", ["positive", "clear"])
-def test_reason_write_failure_rolls_back_canonical_vote(feedback, monkeypatch, operation):
-    item_id, path = feedback
-    before = path.read_bytes(), store.load_feedback_events()
-
-    def fail(_data):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(votes, "_write_vote_reasons", fail)
-    with pytest.raises(votes.FeedbackStateError, match="reason"):
-        if operation == "clear":
-            votes.clear_rating_by_id(item_id)
-        else:
-            votes.record_vote_by_id(item_id, 1, 100)
-    assert votes.get_vote_value(item_id) == -1
-    assert (path.read_bytes(), store.load_feedback_events()) == before
-
-
-def test_commit_failure_restores_exact_original_reason_bytes(feedback, monkeypatch):
-    item_id, path = feedback
-    original = ('{ "' + str(item_id) + '" : ["too_contextual"] }\n').encode()
-    path.write_bytes(original)
+def test_commit_failure_keeps_vote_and_reasons_together(feedback, monkeypatch):
+    item_id, _path = feedback
     before = store.load_feedback_events()
     original_scope = votes.session_scope
 
@@ -85,18 +65,19 @@ def test_commit_failure_restores_exact_original_reason_bytes(feedback, monkeypat
         votes.record_vote_by_id(item_id, 1, 100)
     monkeypatch.setattr(votes, "session_scope", original_scope)
     assert votes.get_vote_value(item_id) == -1
-    assert path.read_bytes() == original
+    assert votes.get_vote_reasons(item_id) == ["too_contextual"]
     assert store.load_feedback_events() == before
 
 
 def test_clear_removes_current_rating_reasons_but_keeps_history_and_bookmark(feedback):
-    item_id, path = feedback
+    item_id, _path = feedback
     assert store.set_bookmark(item_id, True)
     old_events = store.load_feedback_events()
     assert votes.clear_rating_by_id(item_id)
     assert votes.get_vote_value(item_id) is None
     assert votes.get_vote_reasons(item_id) == []
-    assert json.loads(path.read_text()) == {}
+    with store.session_scope() as session:
+        assert session.execute(select(store.VoteReasonRow)).all() == []
     assert item_id in store.bookmarked_item_ids([item_id])
     with store.session_scope() as session:
         assert session.get(store.ItemRow, item_id) is not None
@@ -126,15 +107,21 @@ def test_clear_missing_or_unrated_item_never_fabricates_feedback(monkeypatch):
 
 
 def test_unknown_reason_strings_are_preserved_when_updating_other_item(feedback):
-    item_id, path = feedback
-    path.write_text(json.dumps({str(item_id): ["too_contextual"], "987": ["future_reason"]}))
+    item_id, _path = feedback
+    with store.session_scope() as session:
+        other = store.ItemRow(source="test", section="research", external_id="other", title="Other",
+                              url="https://example.test/other")
+        session.add(other)
+        session.flush()
+        other_id = int(other.id)
+        session.add(store.VoteReasonRow(item_id=other_id, reasons_json=json.dumps(["future_reason"])))
     votes.record_vote_by_id(item_id, 1, 100)
-    assert json.loads(path.read_text()) == {"987": ["future_reason"]}
+    assert votes._load_vote_reasons() == {str(other_id): ["future_reason"]}
 
 
 def test_failed_model_invalidation_does_not_clear_rating(feedback, monkeypatch):
-    item_id, path = feedback
-    before = path.read_bytes(), store.load_feedback_events()
+    item_id, _path = feedback
+    before = votes.get_vote_reasons(item_id), store.load_feedback_events()
     weights = votes._legacy_lr_weights_path()
     weights.write_bytes(b"retained model")
     unlink = Path.unlink
@@ -148,7 +135,7 @@ def test_failed_model_invalidation_does_not_clear_rating(feedback, monkeypatch):
     with pytest.raises(votes.FeedbackStateError):
         votes.clear_rating_by_id(item_id)
     assert votes.get_vote_value(item_id) == -1
-    assert (path.read_bytes(), store.load_feedback_events()) == before
+    assert (votes.get_vote_reasons(item_id), store.load_feedback_events()) == before
     assert weights.read_bytes() == b"retained model"
 
 
@@ -167,18 +154,21 @@ def test_duplicate_or_aliased_reason_ids_block_updates_without_loss(feedback, co
     assert store.load_feedback_events() == before
 
 
-def test_vote_reasons_lock_excludes_other_processes_and_writes_atomically(tmp_path, monkeypatch):
-    import filelock
-
-    from dailydigest import votes
-
-    path = tmp_path / "vote_reasons.json"
-    monkeypatch.setattr(votes, "_vote_reasons_path", lambda: path)
-    with votes._VOTE_REASONS_LOCK:
-        # Another process (a CLI vote or brew maintenance) must wait.
-        with pytest.raises(filelock.Timeout):
-            filelock.FileLock(str(path) + ".lock", timeout=0).acquire()
-        votes._write_vote_reasons({"7": ["too broad"]})
-    filelock.FileLock(str(path) + ".lock", timeout=0).acquire()
-    assert votes._load_vote_reasons() == {"7": ["too broad"]}
-    assert not list(tmp_path.glob("*.tmp"))
+def test_old_reason_file_is_imported_once_and_kept(feedback):
+    item_id, path = feedback
+    with store.session_scope() as session:
+        other = store.ItemRow(source="test", section="research", external_id="other", title="Other",
+                              url="https://example.test/other")
+        session.add(other)
+        session.flush()
+        other_id = int(other.id)
+    # An old install or a restored old backup: the database already holds a
+    # reason for item_id, so that entry wins; the other item's reason moves in;
+    # reasons for items that no longer exist are dropped.
+    original = json.dumps({str(item_id): ["off_topic"], str(other_id): ["low_impact"], "987": ["too_basic"]}).encode()
+    path.write_bytes(original)
+    assert votes.get_vote_reasons(other_id) == ["low_impact"]
+    assert votes.get_vote_reasons(item_id) == ["too_contextual"]
+    assert not path.exists()
+    assert path.with_name("vote_reasons.json.imported").read_bytes() == original
+    assert set(votes._load_vote_reasons()) == {str(item_id), str(other_id)}
