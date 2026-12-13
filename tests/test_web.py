@@ -1355,16 +1355,16 @@ def test_index_renders_reader_card_hierarchy_and_feedback_controls(tmp_path, mon
     assert "Why it matters, caveat and recommendation details" not in text
     assert "Key finding" in text
     # 4-level graded feedback
-    assert "Very relevant" in text
+    assert "Must read" in text
     assert "Relevant" in text
-    assert "Less relevant" in text
-    assert "Not relevant" in text
+    assert "Hmmm" in text
+    assert "Not for me" in text
     assert 'data-grade="100"' in text and 'data-grade="10"' in text
     assert "No response saved yet." not in text
     assert 'class="vote-pct"' not in text
     assert "Too promotional" in text
     assert "Choose Seen or Not for me" not in text
-    assert "Choose Less relevant or Not relevant" in text
+    assert "Choose Hmmm or Not for me" in text
     assert "Check calibration" in text
     assert "Learned" not in text
 
@@ -3121,10 +3121,10 @@ def test_shared_feedback_labels_describe_relevance_without_changing_scores():
     controls = environment.get_template('_feedback_controls.html.j2').module.feedback_controls
     html = controls({'label': 'R1', 'current_grade': 40, 'current_reasons': []})
     labels = re.findall(r'data-grade="(\d+)"[^>]*>\s*<span class="vote-label">([^<]+)</span>', html)
-    assert labels == [('100', 'Very relevant'), ('70', 'Relevant'), ('40', 'Less relevant'), ('10', 'Not relevant')]
+    assert labels == [('100', 'Must read'), ('70', 'Relevant'), ('40', 'Hmmm'), ('10', 'Not for me')]
     assert 'data-grade="40" type="button"' in html
     assert 'aria-pressed="true"' in html
-    assert 'Less relevant and Not relevant lower future recommendations' in html
+    assert 'Hmmm and Not for me lower future recommendations' in html
 
 
 @pytest.mark.parametrize("first_run", [True, False])

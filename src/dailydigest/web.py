@@ -791,7 +791,7 @@ def _summary_fields(summary: str) -> dict[str, str]:
     return _summary_parts(summary or "")
 
 
-_GRADE_LABELS = {100: "Very relevant", 70: "Relevant", 40: "Less relevant", 10: "Not relevant"}
+_GRADE_LABELS = {100: "Must read", 70: "Relevant", 40: "Hmmm", 10: "Not for me"}
 
 
 def _version_link_view(link: dict[str, Any]) -> dict[str, Any]:
@@ -2472,7 +2472,7 @@ def vote_reason(request: Request, item_id: int, reason: str) -> JSONResponse:
     if not ok:
         raise HTTPException(
             status_code=400,
-            detail="choose Less relevant or Not relevant before adding a reason",
+            detail="choose Hmmm or Not for me before adding a reason",
         )
     return JSONResponse(
         {

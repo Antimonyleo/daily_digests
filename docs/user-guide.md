@@ -134,8 +134,8 @@ its original saved date and place in the library.
 You can rate a saved paper or add reasons later. **Clear rating** removes the current preference and its
 reasons while keeping the item saved. In the digest’s **Unrated** filter, a newly rated card
 stays visible until you press **Done**, so you can finish optional reasons;
-unfinished feedback also survives a reload in the same browser tab. **Less relevant**
-is a mild negative preference. **Not relevant** is a stronger one.
+unfinished feedback also survives a reload in the same browser tab. **Hmmm**
+is a mild negative preference. **Not for me** is a stronger one.
 
 Research versions share a fourteen-day cooldown from their last digest
 appearance. An explicit publication link or a distinctive unchanged title

@@ -803,10 +803,10 @@
                publication date has usually left the candidate window — so the
                handler also pins it, exactly as "Save all for tomorrow" would. #}
             <span class="overflow-votes" role="group" aria-label="Rate {{ entry.title }}">
-              <button class="overflow-vote" data-grade="100" type="button">Very relevant</button>
+              <button class="overflow-vote" data-grade="100" type="button">Must read</button>
               <button class="overflow-vote" data-grade="70" type="button">Relevant</button>
-              <button class="overflow-vote" data-grade="40" type="button">Less relevant</button>
-              <button class="overflow-vote" data-grade="10" type="button">Not relevant</button>
+              <button class="overflow-vote" data-grade="40" type="button">Hmmm</button>
+              <button class="overflow-vote" data-grade="10" type="button">Not for me</button>
               <span class="overflow-vote-state" aria-live="polite"></span>
             </span>
           </li>
@@ -841,7 +841,7 @@
     <p id="learning-summary-message">{% if ranking_status.blocked | default(false) or has_recorded_ratings %}{{ ranking_status.learning_message | default(ranking_status.message) }}{% else %}Rate a paper to help shape future digests.{% endif %}</p>
     <p id="usefulness-summary"{% if not feedback_summary.rated %} hidden{% endif %}>{% if feedback_summary.rated %}{{ feedback_summary.useful }} useful of {{ feedback_summary.rated }} rated picks in this digest · {{ feedback_summary.unrated }} unrated.{% endif %}</p>
     <a href="/reading/study">Review useful research picks per digest</a>
-    <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Very relevant to Not relevant, and <kbd>s</kbd> saves it.</p><p>Interested, on funding, calls and events, tracks that item’s deadline: it appears under Coming deadlines on every digest and on the Saved page until you untick it.</p><p>A low rating on its own teaches DailyDigest to show fewer papers on similar topics. If the topic still fits and you’ve seen the paper before, choose “Not new to me” to record that reason.</p><p>Useful counts Relevant and Very relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
+    <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Must read to Not for me, and <kbd>s</kbd> saves it.</p><p>Interested, on funding, calls and events, tracks that item’s deadline: it appears under Coming deadlines on every digest and on the Saved page until you untick it.</p><p>A low rating on its own teaches DailyDigest to show fewer papers on similar topics. If the topic still fits and you’ve seen the paper before, choose “Not new to me” to record that reason.</p><p>Useful counts Must read and Relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
   </aside>
   {% if interest_coverage %}
   <section class="source-coverage" aria-label="Your configured interests">
@@ -888,7 +888,7 @@
       <h3 class="ranking-kicker about-heading">Personalization</h3>
       <div class="ranking-counts" id="ranking-counts"{% if not has_recorded_ratings %} hidden{% endif %}>
         <span class="count-pill good">Relevant <span id="vote-good">{{ rating_counts.good | default(0) }}</span></span>
-        <span class="count-pill bad">Not relevant <span id="vote-bad">{{ rating_counts.bad | default(0) }}</span></span>
+        <span class="count-pill bad">Not for me <span id="vote-bad">{{ rating_counts.bad | default(0) }}</span></span>
         <span class="count-pill">Ratings toward preference ranking <span id="vote-signed">{{ rating_counts.signed | default(0) }}</span><span id="vote-threshold-part"{% if (rating_counts.signed | default(0)) >= (ranking_status.min_votes_for_lr | default(0)) %} hidden{% endif %}> of <span id="vote-threshold">{{ ranking_status.min_votes_for_lr }}</span> needed</span></span>
       </div>
       <div class="ranking-message" id="ranking-message">
@@ -958,7 +958,7 @@
 {% include "_pip.js.j2" %}
 (function () {
 	  const GRADE_CLASS = { "100": "must", "70": "good", "40": "neutral", "10": "bad" };
-	  const GRADE_LABEL = { "100": "Very relevant", "70": "Relevant", "40": "Less relevant", "10": "Not relevant" };
+	  const GRADE_LABEL = { "100": "Must read", "70": "Relevant", "40": "Hmmm", "10": "Not for me" };
 	  const NEGATIVE_GRADES = new Set(["40", "10"]);
 	  const CSRF_TOKEN = {{ csrf_token|tojson }};
   const OVERFLOW_QUERY = new URLSearchParams({digest_id: {{ digest_id|tojson }}, audit_signature: {{ overflow_signature|tojson }}}).toString();
@@ -1681,7 +1681,7 @@
         const reason = chip.dataset.reason;
         const removing = chip.classList.contains("active");
         if (!removing && !reasonFeedbackEnabled(itemEl)) {
-          setStatus(itemEl, "Choose Less relevant or Not relevant before adding a reason.", "");
+          setStatus(itemEl, "Choose Hmmm or Not for me before adding a reason.", "");
           showToast("Choose a read response first");
           return;
         }
