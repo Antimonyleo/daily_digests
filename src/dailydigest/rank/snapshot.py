@@ -14,14 +14,12 @@ from . import source_quality as quality
 SELECTION_SETTINGS = (
     "max_preprint_research_frac", "max_low_impact_research_frac",
     "low_impact_relevance_floor", "research_final_score_floor_frac",
-    "research_final_score_min_keep", "adaptive_relevance_floor",
+    "research_final_score_min_keep",
 )
 RANKING_SETTINGS = SELECTION_SETTINGS + (
     "min_topic_relevance", "negative_interest_weight", "negative_interest_margin",
-    "research_quality_weight", "venue_relevance_credit", "topic_priority_bonus_scale",
-    "topic_coverage_bonus_scale", "within_day_dedupe", "within_day_dedupe_threshold",
-    "citation_enrichment", "venue_quality_weight", "exploration_slots", "embed_model", "embed_backend",
-    "contribution_order_strength",
+    "research_quality_weight", "topic_priority_bonus_scale",
+    "topic_coverage_bonus_scale", "embed_model", "embed_backend",
     "embed_query_prefix", "embed_doc_prefix",
 )
 
@@ -106,9 +104,6 @@ def build_ranking_snapshot(
             value = getattr(row, name, None)
             metadata[name] = value.isoformat() if isinstance(value, datetime) else value
         feat = deepcopy(features.get(iid, {}))
-        evidence = getattr(row, "enrichment_evidence", None)
-        if isinstance(evidence, dict):
-            feat["enrichment"] = deepcopy(evidence)
         first_failed = next((name for name, ids in stage_ids.items() if iid not in ids), None)
         if first_failed is None and iid not in input_order:
             first_failed = "post_score_eligibility"
@@ -132,7 +127,8 @@ def build_ranking_snapshot(
         "decision_at": decision_at.isoformat(), "decision_local_date": decision_local_date.isoformat(),
         "reading_mode": reading_mode, "catch_up": catch_up,
         "reading_order_policy": "selection_priority",
-        "exploration_slots": int(getattr(settings, "exploration_slots", 0) or 0),
+        # Retired; recorded as 0 so the capture format is unchanged.
+        "exploration_slots": 0,
         "complete_candidate_pool": True, "pool_scope": "all locally available candidates for this run",
         "replay_scope": "selection from frozen scores and eligibility; not retrieval or full rescoring",
         "section_budgets": section_budgets, "candidates": frozen,

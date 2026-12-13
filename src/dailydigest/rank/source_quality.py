@@ -1416,13 +1416,9 @@ def _research_quality_weight() -> float:
         return 1.4
 
 
-def _venue_relevance_credit_coeff() -> float:
-    try:
-        from ..config import get_settings
-
-        return float(get_settings().venue_relevance_credit)
-    except Exception:  # noqa: BLE001
-        return 0.10
+# Topic-relevance credit per unit of prestige above the low-impact line. Fixed;
+# it used to be a setting (VENUE_RELEVANCE_CREDIT) that nobody changed.
+VENUE_RELEVANCE_CREDIT = 0.10
 
 
 def venue_relevance_credit(row: Any) -> float:
@@ -1449,7 +1445,7 @@ def venue_relevance_credit(row: Any) -> float:
     if quality.quality_tier not in {"top", "high", "strong"}:
         return 0.0
     prestige_excess = max(quality.prestige_score - LOW_RESEARCH_PRESTIGE, 0.0)
-    return _venue_relevance_credit_coeff() * prestige_excess
+    return VENUE_RELEVANCE_CREDIT * prestige_excess
 
 
 def quality_adjusted_score(

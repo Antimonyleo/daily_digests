@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -30,21 +29,6 @@ def _set_test_profile(monkeypatch, tmp_path) -> None:
         encoding="utf-8",
     )
     monkeypatch.setenv("PROFILE_PATH", str(profile_path))
-
-
-def _stub_vote_dataset_embeddings(monkeypatch, embed_rows, dimension: int) -> None:
-    """Keep vote-dataset tests offline at the modules imported at call time."""
-    from dailydigest.rank import embedding_cache as cache_mod
-    from dailydigest.rank import profile as profile_mod
-
-    monkeypatch.setattr(cache_mod, "embed_item_rows", embed_rows)
-    profile_row = np.ones((1, dimension), dtype=np.float32)
-    profile_row /= np.linalg.norm(profile_row, axis=1, keepdims=True)
-    monkeypatch.setattr(
-        profile_mod,
-        "build_profile_matrix_with_rocchio",
-        lambda _profile, _vote_count=0: profile_row,
-    )
 
 
 def _insert_item(store_mod) -> int:
@@ -83,56 +67,6 @@ def _insert_item2(store_mod, suffix: str) -> int:
         s.add(row)
         s.flush()
         return int(row.id)
-
-
-def test_lr_feature_schema_constants_match_feature_matrix(monkeypatch):
-    from dailydigest import votes as votes_mod
-    from dailydigest.rank import embedding_cache as cache_mod
-
-    rows = [
-        SimpleNamespace(
-            source="Nature Biotechnology",
-            section="research",
-            title="RNA delivery study",
-            abstract="Primary research.",
-            published_at=datetime.now(timezone.utc),
-        ),
-        SimpleNamespace(
-            source="STAT News",
-            section="industry",
-            title="Biotech financing update",
-            abstract="Independent coverage.",
-            published_at=datetime.now(timezone.utc),
-        ),
-    ]
-    monkeypatch.setattr(
-        cache_mod,
-        "embed_item_rows",
-        lambda items: np.ones((len(items), 2), dtype=np.float32),
-    )
-    # Isolate from the real votes DB: no exemplars -> affinity features are 0.
-    monkeypatch.setattr(
-        votes_mod,
-        "_load_vote_exemplars",
-        lambda: (
-            (np.zeros(0, dtype=np.int64), np.zeros((0, 2), np.float32), np.zeros(0, np.float32)),
-            (np.zeros(0, dtype=np.int64), np.zeros((0, 2), np.float32), np.zeros(0, np.float32)),
-        ),
-    )
-
-    features = votes_mod._build_item_features(rows, np.ones((1, 2), dtype=np.float32))
-
-    # v6 preference schema: de-confounded aggregate features PLUS memory-based
-    # pos/neg exemplar affinity (learns "less LNP delivery, more protein redesign").
-    assert votes_mod.LR_FEATURE_DIM == 8
-    assert votes_mod.LR_FEATURE_DIM == len(votes_mod.LR_FEATURE_NAMES)
-    assert votes_mod.LR_FEATURE_NAMES[0] == "cosine_similarity"
-    assert votes_mod.LR_FEATURE_NAMES[-2:] == ("pos_affinity", "neg_affinity")
-    assert not any(
-        n in votes_mod.LR_FEATURE_NAMES
-        for n in ("prestige_score", "source_bucket_score", "cosine_x_prestige")
-    )
-    assert features.shape == (2, votes_mod.LR_FEATURE_DIM)
 
 
 def test_neutral_vote_is_persisted_for_visible_feedback(tmp_path, monkeypatch):
@@ -509,35 +443,7 @@ def test_vote_reason_rejects_unknown_reason_or_item(tmp_path, monkeypatch):
     assert votes_mod.get_vote_reasons(item_id) == []
 
 
-def test_vote_dataset_ignores_neutral_votes(tmp_path, monkeypatch):
-    store_mod = _reset_store_for_tmp_db(monkeypatch, tmp_path)
-    from dailydigest import votes as votes_mod
-
-    store_mod.init_db()
-    with store_mod.session_scope() as s:
-        for idx in range(31):
-            item = store_mod.ItemRow(
-                source="Test",
-                section="research",
-                external_id=f"neutral-{idx}",
-                url=f"https://example.com/neutral-{idx}",
-                title=f"Item {idx}",
-                abstract="Neutral example.",
-                published_at=datetime.now(timezone.utc),
-            )
-            s.add(item)
-            s.flush()
-            s.add(store_mod.VoteRow(item_id=item.id, value=0))
-
-    def _should_not_embed(_texts):
-        raise AssertionError("neutral-only votes should not be embedded")
-
-    monkeypatch.setattr(votes_mod, "embed_item_rows", _should_not_embed)
-
-    assert votes_mod.vote_dataset() is None
-
-
-def test_legacy_duplicate_vote_rows_use_latest_vote_for_counts_and_training(tmp_path, monkeypatch):
+def test_legacy_duplicate_vote_rows_use_latest_vote_for_counts(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy_digest.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(
@@ -592,25 +498,13 @@ def test_legacy_duplicate_vote_rows_use_latest_vote_for_counts_and_training(tmp_
     store_mod._ENGINE = None
     store_mod._SessionLocal = None
     store_mod._INITIALIZED = False
-    monkeypatch.setattr(votes_mod, "MIN_VOTES_FOR_LR", 1)
-    _stub_vote_dataset_embeddings(
-        monkeypatch,
-        lambda rows: np.ones((len(rows), 2), dtype=np.float32),
-        dimension=2,
-    )
 
     assert votes_mod.get_vote_value(1) == -1
     assert votes_mod.vote_counts()["bad"] == 1
     assert votes_mod.vote_counts()["good"] == 0
 
-    dataset = votes_mod.vote_dataset()
 
-    assert dataset is not None
-    _x, y = dataset
-    assert y.tolist() == [-1.0]
-
-
-def test_legacy_duplicate_latest_neutral_is_not_signed_for_training(tmp_path, monkeypatch):
+def test_legacy_duplicate_latest_neutral_is_not_signed(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy_neutral_digest.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(
@@ -669,79 +563,9 @@ def test_legacy_duplicate_latest_neutral_is_not_signed_for_training(tmp_path, mo
     store_mod._ENGINE = None
     store_mod._SessionLocal = None
     store_mod._INITIALIZED = False
-    monkeypatch.setattr(votes_mod, "MIN_VOTES_FOR_LR", 1)
-    _stub_vote_dataset_embeddings(
-        monkeypatch,
-        lambda rows: np.ones((len(rows), 2), dtype=np.float32),
-        dimension=2,
-    )
 
     counts = votes_mod.vote_counts()
     assert counts["good"] == 1
     assert counts["neutral"] == 1
     assert counts["signed"] == 1
     assert votes_mod.signed_vote_count() == 1
-
-    dataset = votes_mod.vote_dataset()
-
-    assert dataset is not None
-    _x, y = dataset
-    assert y.tolist() == [1.0]
-
-
-def test_vote_dataset_returns_pairwise_differences_when_both_signs_present(
-    tmp_path, monkeypatch
-):
-    """vote_dataset() should return pairwise difference vectors when both up and down votes exist."""
-    import numpy as np
-    from dailydigest import config as config_mod
-    from dailydigest import store as store_mod
-    from dailydigest import votes as votes_mod
-
-    monkeypatch.setenv("DB_PATH", str(tmp_path / "test.db"))
-    _set_test_profile(monkeypatch, tmp_path)
-    config_mod.reload_settings()
-    store_mod.SETTINGS = config_mod.SETTINGS
-    store_mod._ENGINE = None
-    store_mod._SessionLocal = None
-    store_mod._INITIALIZED = False
-
-    # Mock embed to return distinct per-item vectors
-    n_items = 6
-    fake_vecs = np.eye(n_items, 10, dtype=np.float32)
-    _stub_vote_dataset_embeddings(
-        monkeypatch,
-        lambda rows: fake_vecs[:len(rows)],
-        dimension=fake_vecs.shape[1],
-    )
-
-    # Insert items and votes: 3 up, 3 down
-    store_mod.init_db()
-    item_ids = []
-    with store_mod.session_scope() as s:
-        for i in range(n_items):
-            row = store_mod.ItemRow(
-                source="Test", section="research",
-                external_id=f"pairwise-{i}", url=f"https://example.com/{i}",
-                title=f"Paper {i}", abstract="A" * 50,
-            )
-            s.add(row)
-            s.flush()
-            item_ids.append(row.id)
-
-    with store_mod.session_scope() as s:
-        for i, item_id in enumerate(item_ids):
-            vote_value = 1 if i < 3 else -1
-            s.add(store_mod.VoteRow(item_id=item_id, value=vote_value))
-
-    monkeypatch.setattr(votes_mod, "MIN_VOTES_FOR_LR", 1)
-    result = votes_mod.vote_dataset()
-    assert result is not None, "vote_dataset() returned None"
-    X, y = result
-
-    # When both signs present, should return pairwise differences
-    # 3 ups × 3 downs = 9 pairs × 2 (+ and - direction) = 18 pairwise rows
-    assert X.shape[0] > n_items, f"Expected pairwise augmentation to exceed {n_items} rows, got {X.shape[0]}"
-    assert set(y.tolist()) == {1.0, -1.0}, "Should have both positive and negative labels"
-    # Pairwise diff vectors should be in [-1, 1] range (differences of [0,1] features)
-    assert X.min() >= -1.0 and X.max() <= 1.0, "Pairwise diff vectors should be in [-1, 1]"

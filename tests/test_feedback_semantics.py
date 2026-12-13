@@ -86,28 +86,6 @@ def test_last_semantic_vote_becoming_practical_removes_stale_rocchio_profile(tmp
     assert np.load(path)["profile"][0] < 0
 
 
-def test_lr_dataset_excludes_practical_negative_while_retaining_raw_votes(tmp_path, monkeypatch):
-    add, _vectors, _path = setup_feedback(tmp_path, monkeypatch)
-    positive = add("liked", [1., 0.], 1)
-    practical = add("already-known", [0., 1.], -1)
-    disliked = add("off-interest", [0., 1.], -1)
-    votes.record_vote_reason(practical, "already_known")
-    monkeypatch.setattr(votes, "MIN_VOTES_FOR_LR", 2)
-    from dailydigest.rank import profile
-    monkeypatch.setattr(profile, "build_profile_matrix_with_rocchio", lambda *_a, **_k: np.array([[1., 0.]]))
-    built = []
-
-    def features(rows, _profile):
-        built.extend(row.id for row in rows)
-        return np.array([[1.] if row.id == positive else [0.] for row in rows], dtype=np.float32)
-    monkeypatch.setattr(votes, "_build_item_features", features)
-    dataset = votes.vote_dataset()
-    assert dataset is not None
-    assert set(built) == {positive, disliked}
-    assert practical not in built
-    assert votes.vote_counts()["signed"] == 3
-
-
 @pytest.mark.parametrize("reason", ["too_contextual", "low_quality", "too_technical"])
 def test_article_specific_reason_does_not_penalize_other_papers_from_source(tmp_path, monkeypatch, reason):
     add, _vectors, _path = setup_feedback(tmp_path, monkeypatch)
@@ -182,12 +160,10 @@ def test_status_counts_topic_preferences_separately_from_recorded_ratings(tmp_pa
 
 
 def test_clearing_positive_invalidates_stale_models_even_if_rebuild_fails(tmp_path, monkeypatch):
-    from dailydigest.rank import ranker
-
     add, _vectors, path = setup_feedback(tmp_path, monkeypatch)
     cleared = add("clear-positive", [1., 0.], 1)
     add("keep-negative", [0., 1.], -1)
-    weights = ranker._lr_weights_path()
+    weights = votes._legacy_lr_weights_path()
     weights.write_bytes(b"obsolete learned weights")
 
     def unavailable(_rows):

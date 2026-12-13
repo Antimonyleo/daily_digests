@@ -9,8 +9,7 @@ from dailydigest.models import Item
 
 
 def settings(**overrides):
-    values = dict(publication_enrichment=True, citation_enrichment=False,
-                  venue_relevance_credit=0.0, min_topic_relevance=0.5,
+    values = dict(publication_enrichment=True, min_topic_relevance=0.5,
                   adaptive_section_sizes=True)
     return SimpleNamespace(**(values | overrides))
 
@@ -64,6 +63,8 @@ def test_pipeline_excludes_irrelevant_and_nonresearch_rows(monkeypatch):
     candidates[2].section = 'world'
     calls = []
     monkeypatch.setattr(pipeline, 'get_settings', settings)
+    # No venue credit, so the topic floor is exactly min_topic_relevance.
+    monkeypatch.setattr(pipeline, 'VENUE_RELEVANCE_CREDIT', 0.0)
     monkeypatch.setattr(publication_fetch, 'fetch_publication_metadata', lookup(calls))
     pipeline._prepare_ranking_enrichment(candidates, [0.49, 0.5, 0.99])
     assert calls == [['10.9999/1']]

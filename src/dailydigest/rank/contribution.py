@@ -1,15 +1,12 @@
-"""Small local contribution evidence signal for ordering qualified research.
+"""Small local contribution evidence signal used to explain research picks.
 
 This is an explicit text heuristic, not a trained semantic classifier. It quotes
 abstract passages, allows multiple topics and leaves missing evidence neutral.
-It never changes source quality, relevance scores or candidate eligibility.
+It never changes source quality, relevance scores, order or candidate eligibility.
 """
 from __future__ import annotations
 
-import math
 import re
-from copy import deepcopy
-from types import SimpleNamespace
 
 
 CONTRIBUTION_VERSION = 'contribution-evidence-v2'
@@ -122,42 +119,4 @@ def analyze_contribution(title: str, abstract: str, facets: dict) -> dict:
                       evidence=[next(s for s in sentences if _REVIEW.search(s))], reason='review_contribution')
     else:
         result['reason'] = 'no_explicit_contribution_evidence'
-    return result
-
-
-def rerank_contributions(scored, features: dict, facets: dict, *, strength: float):
-    """Reorder with a bounded evidence signal, retaining every original score.
-
-    Existing topic/coverage ordering bonuses are retained. Call after upstream
-    eligibility gates, so text evidence cannot rescue an ineligible candidate.
-    """
-    if not math.isfinite(strength) or not 0 <= strength <= .1:
-        raise ValueError('Contribution ordering strength must be between 0 and .1')
-    ordering = []
-    for row, score in scored:
-        feature = features.setdefault(int(row.id), {})
-        adjustment = 0.
-        if row.section == 'research':
-            evidence = analyze_contribution(row.title, row.abstract, facets)
-            adjustment = strength * evidence['priority']
-            feature['contribution'] = evidence
-            feature['contribution_order_adjustment'] = adjustment
-        ordering.append((row, score, float(feature.get('selection_order_bonus', 0.) or 0.) + adjustment))
-    if strength == 0:
-        return list(scored)
-    return [(row, score) for row, score, _bonus in sorted(ordering, key=lambda pair: float(pair[1]) + pair[2], reverse=True)]
-
-
-def rerank_snapshot_contributions(snapshot: dict, *, strength: float) -> dict:
-    """Copy and reorder captured eligible inputs for actual selector replay."""
-    result = deepcopy(snapshot)
-    eligible = sorted((c for c in result['candidates'] if c['eligible']), key=lambda c: c['input_position'])
-    scored = [(SimpleNamespace(**{**c['metadata'], 'id': c['item_id'], 'section': c['section']}), c['ranking_score']) for c in eligible]
-    features = {c['item_id']: c['features'] for c in eligible}
-    ordering = rerank_contributions(scored, features, result['profile'].get('canonical_facets', {}), strength=strength)
-    positions = {row.id: i for i, (row, _score) in enumerate(ordering)}
-    for candidate in eligible:
-        candidate['input_position'] = positions[candidate['item_id']]
-    result['contribution_policy'] = {'version': CONTRIBUTION_VERSION, 'strength': strength,
-                                     'intervention': 'eligible input ordering; scores and eligibility retained'}
     return result

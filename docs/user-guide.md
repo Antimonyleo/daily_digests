@@ -363,7 +363,7 @@ uv run dd replay-run RUN_ID --outcome-as-of 2026-10-15T00:00:00Z
 `eval-ranking` uses displayed order and current latest feedback. It reports
 judged coverage and precision bounds; unrated papers remain unknown. It cannot
 establish how an older algorithm would have performed. `replay-run` independently
-runs the real source caps, relevance floor, final-score cutoff, exploration, and
+runs the real source caps, relevance floor, final-score cutoff, and
 reading-mode rules against frozen inputs. It must match the recorded slate.
 This verifies selection; it does not re-fetch sources, recompute embeddings, or
 reconstruct earlier eligibility decisions. Feedback metrics require an explicit
@@ -379,7 +379,7 @@ improved personal relevance still needs measurement.
 The follow-up quality review also replaced substring journal matching with
 explicit identities, preserved known publication-type/retraction exclusions
 through ingestion, deduplication and reingestion, and kept quality gates active
-on sparse days. Exploration swaps must pass the same selection constraints.
+on sparse days.
 Negative-interest weights scale the excess negative match after comparing it
 with topic relevance. Venue prestige remains a source-level heuristic: neither
 a prestigious journal nor a passing replay proves that a paper fits your work.
@@ -395,32 +395,20 @@ receive contribution scores. Populated seed papers, interest weights, and facet
 weights bind local contribution artifacts to the reader profile; older artifacts
 for weighted or seeded profiles require explicit revalidation and re-export.
 
-Citation enrichment preserves article citation boosts, but does not add a second
-positive venue bonus to journals already covered by the curated quality prior.
-It still supplies venue evidence for previously unknown sources and honors
-contradictory low-impact evidence. A DOI enables metadata lookup; its presence
-does not establish article quality or research relevance.
-
-When optional enrichment is enabled, raw topic scores bound the lookup batch;
-venue evidence is resolved before quality scoring and preference fusion, without
-another embedding pass. The later citation adjustment reuses that evidence.
-Low-impact evidence already included in quality scoring does not incur a second
-negative venue adjustment. Novelty keywords retain a small bonus but cannot waive
-the low-impact penalty. Citation velocity requires a known publication date;
-missing, future, and RSS update-only dates receive no velocity boost. RSS ingest
-preserves explicit DOI fields/links and date provenance. New local run captures
-include the venue-impact weight, resolved enrichment inputs, and applied boosts;
-older captures retain their original selection replay scope.
+A DOI enables metadata lookup; its presence does not establish article quality
+or research relevance. When optional publication lookup is enabled, raw topic
+scores bound the lookup batch, and the evidence is resolved before quality
+scoring and preference fusion, without another embedding pass. Novelty keywords
+retain a small bonus but cannot waive the low-impact penalty. RSS ingest
+preserves explicit DOI fields/links and date provenance.
 
 The contribution follow-up adds a small local text-evidence signal in
 `rank/contribution.py`. It distinguishes stated engineering/method contributions
 from natural mechanisms, applications and reviews, and records supporting
 abstract passages. It is a heuristic, with neutral results when evidence is
-missing. `CONTRIBUTION_ORDER_STRENGTH=0.04` optionally nudges the consideration
-order of eligible research; the default is `0`, and relevance/quality scores
-and eligibility remain intact. On the inspected October snapshot this heuristic
-did not improve the selected slate, so it is not a recommended serving setting.
-Local summaries use the same evidence to explain contributions and context.
+missing. It never reorders research: on the inspected October snapshot an
+ordering nudge from it did not improve the selected slate, so that option was
+removed. Local summaries use the same evidence to explain contributions and context.
 
 The October–December ranking experiments (the cross-encoder topic check, the
 learned contribution reranker and the blinded reader-study tools) are frozen in

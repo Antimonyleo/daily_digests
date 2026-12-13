@@ -133,11 +133,9 @@ def test_unknown_reason_strings_are_preserved_when_updating_other_item(feedback)
 
 
 def test_failed_model_invalidation_does_not_clear_rating(feedback, monkeypatch):
-    from dailydigest.rank.ranker import _lr_weights_path
-
     item_id, path = feedback
     before = path.read_bytes(), store.load_feedback_events()
-    weights = _lr_weights_path()
+    weights = votes._legacy_lr_weights_path()
     weights.write_bytes(b"retained model")
     unlink = Path.unlink
 

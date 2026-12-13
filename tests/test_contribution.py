@@ -1,9 +1,6 @@
-from copy import deepcopy
-from types import SimpleNamespace
-
 import pytest
 
-from dailydigest.rank.contribution import analyze_contribution, rerank_contributions
+from dailydigest.rank.contribution import analyze_contribution
 
 
 FACETS = {
@@ -80,32 +77,6 @@ def test_custom_profile_topics_work_without_biomolecular_taxonomy():
     result = analyze_contribution('Study', 'Here we develop a new method for ocean circulation prediction and validate the model using several independent satellite datasets.', {'Ocean forecasting': {'aliases': ['ocean circulation']}})
     assert result['kind'] == 'method'
     assert result['facets'] == ['Ocean forecasting']
-
-
-def test_reranking_preserves_scores_eligibility_features_and_nonresearch_order():
-    rows = [SimpleNamespace(id=i, section='research', title='Study', abstract=text) for i, text in enumerate([
-        'Here we reveal the native protein signaling mechanism and determine the structure of the cellular complex using several complementary experiments.',
-        'Here we design proteins with enhanced activity and validate the engineered protein variants across several independent experimental conditions.',
-        '',
-    ], 1)]
-    rows.append(SimpleNamespace(id=4, section='world', title='News', abstract=''))
-    scored = [(rows[0], .8), (rows[1], .79), (rows[2], .76), (rows[3], .81)]
-    features = {i: {'topic_score': .9, 'final_score': s} for i, (_, s) in enumerate(scored, 1)}
-    before = deepcopy(features)
-    reordered = rerank_contributions(scored, features, FACETS, strength=.04)
-    assert {r.id: s for r, s in reordered} == {r.id: s for r, s in scored}
-    assert set(r.id for r, _ in reordered) == {1, 2, 3, 4}
-    assert next(r.id for r, _ in reordered if r.section == 'research') == 2
-    assert features[3]['contribution']['priority'] == 0
-    assert 'contribution' not in features[4]
-    for iid in features:
-        assert features[iid]['topic_score'] == before[iid]['topic_score']
-        assert features[iid]['final_score'] == before[iid]['final_score']
-
-
-@pytest.mark.parametrize('strength', [-.1, .2, float('nan')])
-def test_adjustment_is_bounded(strength):
-    with pytest.raises(ValueError): rerank_contributions([], {}, FACETS, strength=strength)
 
 
 @pytest.mark.parametrize('text', [

@@ -308,7 +308,7 @@ def test_publisher_url_and_archived_version_resolve_to_one_work_in_all_three_vie
 def test_grouped_version_does_not_adopt_a_cited_papers_doi():
     from dailydigest import store, web
     from dailydigest.dedupe import candidate_identity_keys, version_link
-    from dailydigest.rank.enrich import derive_doi
+    from dailydigest.publications import derive_doi
 
     _seed(store)
     citation = "10.1234/cited"

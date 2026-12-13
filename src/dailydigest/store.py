@@ -324,7 +324,11 @@ class ItemEmbeddingRow(Base):
 
 
 class ItemEnrichmentRow(Base):
-    """Cached OpenAlex enrichment (citations + venue impact) per item."""
+    """Cached OpenAlex enrichment (citations + venue impact) per item.
+
+    Written only by the retired citation enrichment. The table stays in the
+    schema so existing databases need no migration; nothing reads it now.
+    """
 
     __tablename__ = "item_enrichment"
 

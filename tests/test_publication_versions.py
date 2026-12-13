@@ -11,7 +11,7 @@ from dailydigest.dedupe import (
     group_publication_versions,
     publication_version_links,
 )
-from dailydigest.rank.ranker import apply_exploration, pick_top_per_section
+from dailydigest.rank.ranker import pick_top_per_section
 from dailydigest.rank.source_quality import is_preprint_source, should_skip_item, source_bucket
 
 DAY = datetime(2026, 10, 13, 12, tzinfo=timezone.utc)
@@ -152,10 +152,6 @@ def test_one_work_one_slot_and_cap_backfilled_with_unique_candidates(catch_up):
     picked = pick_top_per_section(scored, {"research": 5}, catch_up=catch_up)
     titles = [item.title for item, _ in picked]
     assert len(picked) == 5 and titles.count(AF3) == 1
-    # Exploration only draws from the deduped pool, so it cannot reintroduce a version.
-    explored = apply_exploration(picked, scored, {int(i.id): 1.0 for i, _ in scored},
-                                 slots=2, eligible=lambda _row: True)
-    assert [item.title for item, _ in explored].count(AF3) == 1
 
 
 # --- history grouping ------------------------------------------------------

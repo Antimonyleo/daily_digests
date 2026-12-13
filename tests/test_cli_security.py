@@ -97,17 +97,15 @@ def test_vote_training_stays_inside_the_compute_job(monkeypatch):
         finally:
             inside_compute_job = False
 
-    class FakeRanker:
-        def fit(self, _features, _labels):
-            assert inside_compute_job is True
+    def refresh():
+        assert inside_compute_job is True
+        return {"ok": True, "trained": True, "message": "Calibration refreshed."}
 
     monkeypatch.setattr(cli, "_run_compute_job", run_compute_job)
-    monkeypatch.setattr(cli.votes_mod, "vote_dataset", lambda: ([[1.0]], [1]))
-    monkeypatch.setattr(cli, "LRRanker", FakeRanker)
-    monkeypatch.setattr(cli, "reset_lr_cache", lambda: None)
+    monkeypatch.setattr(cli.votes_mod, "train_lr_ranker", refresh)
 
     result = CliRunner().invoke(cli.app, ["vote", "--train"])
 
     assert result.exit_code == 0
-    assert "trained on 1 votes" in result.stdout
+    assert "Calibration refreshed." in result.stdout
     assert inside_compute_job is False

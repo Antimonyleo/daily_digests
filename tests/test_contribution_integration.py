@@ -1,10 +1,7 @@
-from copy import deepcopy
 from types import SimpleNamespace
 
-from dailydigest import pipeline, summarize
-from dailydigest.config import Settings
+from dailydigest import summarize
 from dailydigest.models import Profile
-from dailydigest.rank.contribution import rerank_snapshot_contributions
 
 
 def profile():
@@ -15,33 +12,6 @@ def profile():
 
 def row(iid, text):
     return SimpleNamespace(id=iid, section='research', title='Study', abstract=text, source='Nature', published_at=None)
-
-
-def test_optional_pipeline_ordering_preserves_raw_scores_and_neutral_default():
-    rows = [row(1, 'Here we determine the native protein structure and reveal the mechanism of cellular signaling across several complementary experimental conditions.'), row(2, 'Here we engineer proteins with enhanced activity and experimentally validate the resulting variants across several independent conditions.')]
-    pairs = [(rows[0], .8), (rows[1], .79)]
-    features = {1: {'topic_score': .9}, 2: {'topic_score': .9}}
-    assert Settings().contribution_order_strength == 0
-    assert pipeline._apply_contribution_ordering(pairs, features, profile(), Settings()) == pairs
-    result = pipeline._apply_contribution_ordering(pairs, features, profile(), Settings(contribution_order_strength=.04))
-    assert result == [pairs[1], pairs[0]]
-    assert features[2]['contribution']['evidence'][0] in rows[1].abstract
-    assert features[1]['topic_score'] == .9
-
-
-def test_snapshot_ordering_preserves_original_pool_and_scores():
-    rows = [row(1, 'Here we determine the native protein structure and reveal the mechanism of cellular signaling across several complementary experimental conditions.'), row(2, 'Here we engineer proteins with enhanced activity and experimentally validate the resulting variants across several independent conditions.')]
-    snapshot = {'profile': profile().model_dump(), 'candidates': [
-        {'item_id': r.id, 'section': r.section, 'eligible': True, 'input_position': i, 'ranking_score': .8 - i * .01,
-         'metadata': {'title': r.title, 'abstract': r.abstract}, 'features': {'topic_score': .9}} for i, r in enumerate(rows)
-    ]}
-    before = deepcopy(snapshot)
-    result = rerank_snapshot_contributions(snapshot, strength=.04)
-    assert snapshot == before
-    assert [c['input_position'] for c in result['candidates']] == [1, 0]
-    for original, changed in zip(snapshot['candidates'], result['candidates'], strict=True):
-        assert original['ranking_score'] == changed['ranking_score']
-        assert original['eligible'] == changed['eligible']
 
 
 def test_extractive_explanation_uses_contribution_evidence_and_marks_context():

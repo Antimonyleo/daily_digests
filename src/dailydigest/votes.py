@@ -1,9 +1,9 @@
-"""Vote ingestion + dataset assembly for the LR ranker.
+"""Vote ingestion and vote-derived ranking signals.
 
 Parses CLI vote strings like ``"+R3 R7 -I5 W1"``, resolves the labels
 against the most recent (or specified) digest, and persists votes to the
-``votes`` table. Also exposes :func:`vote_dataset` which materializes the
-embedding-based training matrix used by :class:`rank.ranker.LRRanker`.
+``votes`` table. Also exposes the graded kNN preference memory used by the
+ranker (:func:`knn_preference_scores`).
 """
 
 from __future__ import annotations
@@ -77,30 +77,10 @@ _SOURCE_GENERALIZATION_CAP = 0.12
 _BUCKET_GENERALIZATION_CAP = 0.06
 _CONTENT_GENERALIZATION_CAP = 0.045
 
-# Author matching now respects byline boundaries and Unicode names. Existing
-# weights used the older feature meaning, so preserve but do not reuse them.
+# Schema stamp recorded with the Platt score calibrator (``rank/calibrate.py``).
+# It began as the retired LR ranker's feature-schema version; the value is kept
+# unchanged so existing calibrators remain valid.
 LR_FEATURE_SCHEMA_VERSION = "lr_ranker_preference_affinity_author_boundaries_v7"
-# De-confounded feature set (v5). The previous v4 set included the raw source
-# quality family (prestige, source_bucket) and three cosine×X interaction terms.
-# Those (a) DOUBLE-COUNT venue quality, which is already applied deterministically
-# in the quality-adjustment + OpenAlex-enrichment layer, and (b) are strongly
-# collinear with `cosine_similarity`. On a skewed, self-selected vote history that
-# produced blown-up, sign-flipped coefficients (source_bucket ≈ −3.8 "journals
-# bad", age ≈ +1.1 "older better") that saturated the sigmoid and injected an
-# essentially random off-field ordering into the RRF fusion. v5 keeps only signals
-# the profile-cosine and quality layer do NOT already encode, and the model is
-# trained on STANDARDIZED features (see LRRanker.fit) so L2 stays even and bounded.
-LR_FEATURE_NAMES = (
-    "cosine_similarity",
-    "novelty_score",
-    "promotional_score",
-    "access_friction_score",
-    "cosine_x_freshness",
-    "author_match",
-    "pos_affinity",
-    "neg_affinity",
-)
-LR_FEATURE_DIM = len(LR_FEATURE_NAMES)
 
 
 def _as_utc(value: object) -> datetime | None:
@@ -223,31 +203,6 @@ def _load_vote_exemplars() -> tuple[tuple, tuple]:
     return _pack(pos), _pack(neg)
 
 
-def _affinity(cand_unit: np.ndarray, cand_ids, exemplars, k: int = 5) -> np.ndarray:
-    """Grade-weighted top-k mean cosine of each candidate to an exemplar set.
-
-    Excludes an exemplar with the same item_id as the candidate (leave-one-out, so
-    a voted item does not match itself during training). Returns zeros if the
-    exemplar set is empty.
-    """
-    import numpy as np
-    ex_ids, ex_vecs, ex_w = exemplars
-    n = cand_unit.shape[0]
-    if ex_vecs.shape[0] == 0 or n == 0:
-        return np.zeros(n, dtype=np.float32)
-    sims = cand_unit @ ex_vecs.T  # [n_cand, n_ex]
-    out = np.zeros(n, dtype=np.float32)
-    for i in range(n):
-        row = sims[i] * ex_w
-        if cand_ids is not None and cand_ids[i] is not None:
-            row = row[ex_ids != cand_ids[i]]
-        if row.size == 0:
-            continue
-        kk = min(k, row.size)
-        out[i] = float(np.sort(row)[-kk:].mean())
-    return out
-
-
 KNN_PREFERENCE_K = 8
 
 
@@ -321,107 +276,16 @@ def _knn_scores(
     return out
 
 
-def _build_item_features(rows: list, profile_mat: np.ndarray) -> np.ndarray:
-    """Build the de-confounded engineered features per item for LR train/inference.
-
-    Feature vector (``LR_FEATURE_SCHEMA_VERSION`` / ``LR_FEATURE_DIM`` dims):
-    0. cosine similarity to profile (bounded top-k-mean; same `_multi_cosine` the ranker uses)
-    1. novelty score
-    2. promotional score
-    3. access friction score
-    4. cosine × freshness (high-cosine fresh papers preferred; freshness = 1 - age_norm)
-    5. author_match       (1.0 if byline matches the profile author watchlist)
-    6. pos_affinity       (grade-weighted top-k cosine to UP-voted exemplars)
-    7. neg_affinity       (grade-weighted top-k cosine to DOWN-voted exemplars)
-
-    pos/neg affinity are the memory-based preference signal: the LR learns a
-    positive weight on "looks like papers I liked" and a NEGATIVE weight on "looks
-    like papers I disliked", so it can suppress an on-profile topic the user keeps
-    rejecting (e.g. LNP delivery) while surfacing what they want (e.g. protein
-    redesign) — which the aggregate topic features alone cannot express.
-
-    Deliberately EXCLUDES prestige / source_bucket / cosine×prestige / cosine×bucket:
-    venue quality is applied deterministically downstream (quality-adjustment +
-    OpenAlex citation enrichment), and duplicating it here both double-counts and
-    injects collinear, sign-flipped coefficients under a skewed vote history. See
-    ``LR_FEATURE_NAMES`` for the full rationale.
-    """
-    import numpy as np
-    from .rank.source_quality import (
-        novelty_score as _nov,
-        promotional_score as _promo,
-        access_friction_score as _friction,
-    )
-
-    try:
-        from .config import load_profile
-        from .rank.authors import author_match_score, load_watchlist
-
-        _watchlist = load_watchlist(load_profile())
-    except Exception:  # noqa: BLE001
-        _watchlist = []
-        author_match_score = None  # type: ignore[assignment]
-
-    # Use the SAME cosine the ranker/gate uses (`_multi_cosine`), which unit-
-    # normalizes each profile row and clamps facet weight to <=1.0 — so the LR's
-    # `cosine_similarity` feature is a true cosine in [-1, 1], consistent with the
-    # topic score. The previous raw `vecs @ profile_mat.T` left rows weighted
-    # (Rocchio row norm ~6), so this feature exceeded 1.0 and was dominated by the
-    # single Rocchio facet — inconsistent with ranking and a driver of saturation.
-    from .rank.ranker import _multi_cosine  # local import avoids an import cycle
-
-    vecs = embed_item_rows(rows)
-    if vecs.size == 0:
-        cos = np.zeros(len(rows), dtype=np.float32)
-        cand_unit = np.zeros((len(rows), 1), dtype=np.float32)
-    else:
-        cos = _multi_cosine(vecs, profile_mat if profile_mat.ndim == 2 else profile_mat.reshape(1, -1))
-        cand_unit = (vecs / (np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-9)).astype(np.float32)
-
-    # Memory-based preference affinity to liked / disliked exemplars (P2/P3).
-    cand_ids = [int(rid) if isinstance((rid := getattr(r, "id", None)), int) else None for r in rows]
-    pos_ex, neg_ex = _load_vote_exemplars()
-    pos_aff = _affinity(cand_unit, cand_ids, pos_ex)
-    neg_aff = _affinity(cand_unit, cand_ids, neg_ex)
-
-    now = datetime.now(timezone.utc)
-    features = []
-    for i, row in enumerate(rows):
-        # Age normalization (0=today, 1=14+ days old, 0.5=unknown)
-        published = getattr(row, "published_at", None)
-        if isinstance(published, datetime):
-            ref = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
-            age_days = max(0.0, (now - ref).total_seconds() / 86400)
-            age_norm = min(1.0, age_days / 14.0)
-        else:
-            age_norm = 0.5
-
-        if _watchlist and author_match_score is not None:
-            author_match = author_match_score(
-                str(getattr(row, "authors", "") or ""), _watchlist
-            )
-        else:
-            author_match = 0.0
-
-        cos_val = float(cos[i])
-        features.append([
-            cos_val,                                    # 0. cosine
-            float(_nov(row)),                           # 1. novelty
-            float(_promo(row)),                         # 2. promotional
-            float(_friction(row)),                      # 3. access friction
-            cos_val * (1.0 - age_norm),                 # 4. cosine × freshness
-            float(author_match),                        # 5. author_match
-            float(pos_aff[i]),                          # 6. pos_affinity
-            float(neg_aff[i]),                          # 7. neg_affinity
-        ])
-    if not features:
-        return np.zeros((0, LR_FEATURE_DIM), dtype=np.float32)
-    return np.asarray(features, dtype=np.float32)
-
-
 def _learned_profile_path() -> Path:
     from .config import get_settings
     return Path(get_settings().db_path).parent / "learned_profile.npz"
+
+
+def _legacy_lr_weights_path() -> Path:
+    """Weights the retired LR ranker once wrote. Nothing reads them now; clearing
+    a rating still deletes the file so it cannot keep encoding that vote."""
+    from .config import get_settings
+    return Path(get_settings().db_path).parent / "lr_ranker.npz"
 
 
 # --- 4-level graded feedback ----------------------------------------------- #
@@ -971,9 +835,6 @@ def record_votes(
                 _upsert_vote(s, item_id, -1)
             counts.update(up=len(up_ids), down=len(down_ids), unknown=len(up_missing) + len(down_missing))
         if up_ids or down_ids:
-            from .rank.ranker import reset_lr_cache
-
-            reset_lr_cache()
             _update_rocchio()
 
     return counts
@@ -1000,9 +861,6 @@ def record_vote_by_id(item_id: int, value: int, grade: int | None = None) -> boo
             _upsert_vote(s, item_id, value, grade)
             if value == 1:
                 reasons.pop(str(int(item_id)), None)
-        from .rank.ranker import reset_lr_cache
-
-        reset_lr_cache()
         _update_rocchio(item_id, value, grade)
     return True
 
@@ -1022,13 +880,10 @@ def clear_rating_by_id(item_id: int) -> bool:
             removed_reasons = reasons.pop(str(int(item_id)), None)
             changed = bool(rows) or removed_reasons is not None
             if changed:
-                from .rank.ranker import _lr_weights_path, reset_lr_cache
-
                 # Invalidate before commit: failure must not clear the vote while
                 # a derived model still teaches it. A later DB failure can leave
                 # missing caches, which are safely rebuilt from canonical votes.
-                reset_lr_cache()
-                for path in (_learned_profile_path(), _lr_weights_path()):
+                for path in (_learned_profile_path(), _legacy_lr_weights_path()):
                     path.unlink(missing_ok=True)
                 for row in rows:
                     s.delete(row)
@@ -1101,9 +956,6 @@ def record_vote_reason(item_id: int, reason: str) -> bool:
                 reasons.append(reason)
                 data[key] = reasons
         if changed:
-            from .rank.ranker import reset_lr_cache
-
-            reset_lr_cache()
             _update_rocchio()
     return True
 
@@ -1125,9 +977,6 @@ def remove_vote_reason(item_id: int, reason: str) -> bool:
             else:
                 data.pop(key, None)
         if reasons != previous:
-            from .rank.ranker import reset_lr_cache
-
-            reset_lr_cache()
             _update_rocchio()
     return True
 
@@ -1231,7 +1080,7 @@ def reason_penalty_map(rows: Iterable[object] | None = None) -> dict[str, float]
     # journal (Nature) publishes across all fields, so disliking off-topic Nature
     # papers must not penalize an on-topic Nature paper (it wrongly buried the one
     # liked paper on 2026-07-22). Topic dissimilarity is now captured semantically
-    # by the LR's `neg_affinity` feature instead. off_topic etc. still apply their
+    # by the graded kNN vote preference instead. off_topic etc. still apply their
     # EXACT per-item penalty above.
     generalizable = {
         "low_impact",
@@ -1370,7 +1219,6 @@ def lr_training_status() -> dict[str, object]:
     enough signed ratings and at least one example of topic preference.
     ``model_trained`` retains the API's indicator of an active preference mode.
     """
-    from .config import get_settings, resolve_scoring_mode
     from .rank.calibrate import MIN_VOTES_FOR_CALIBRATION
 
     # Wait for local feedback changes. Reading the atomically replaced reason
@@ -1386,12 +1234,7 @@ def lr_training_status() -> dict[str, object]:
     signed = counts["signed"]
     remaining = max(MIN_VOTES_FOR_LR - signed, 0)
     enough_preference_votes = remaining == 0
-    mode = resolve_scoring_mode(get_settings())
-    preference_active = enough_preference_votes and examples > 0 and mode == "hybrid_knn"
-    if enough_preference_votes and examples and mode == "hybrid_lr":
-        from .rank.ranker import get_lr_ranker
-
-        preference_active = get_lr_ranker() is not None
+    preference_active = enough_preference_votes and examples > 0
 
     total = counts["total"]
     summary = (f"{total} rating{'' if total == 1 else 's'} recorded · "
@@ -1399,15 +1242,9 @@ def lr_training_status() -> dict[str, object]:
     if preference_active:
         message = "Preference ranking is active. New ratings apply to your next brew."
         training_status = "ready"
-    elif mode == "cosine":
-        message = "Topic similarity mode is selected. Preference ranking is off."
-        training_status = "disabled"
     elif signed and not examples:
         message = "Ranking uses your selected topics. Rate a paper for its topic fit to teach a preference."
         training_status = "needs_votes" if remaining else "no_topic_preferences"
-    elif mode == "hybrid_lr" and enough_preference_votes:
-        message = "Legacy preference weights are unavailable. Ranking uses topic similarity."
-        training_status = "model_missing"
     else:
         message = (f"{remaining} more rating{' is' if remaining == 1 else 's are'} "
                    "needed for preference ranking.")
@@ -1430,7 +1267,6 @@ def lr_training_status() -> dict[str, object]:
         "ranking_status": (
             "preference_active" if preference_active else "cosine_baseline"
         ),
-        "scoring_mode": mode,
         "message": message,
     }
 
@@ -1524,116 +1360,3 @@ def _upsert_vote(s, item_id: int, value: int, grade: int | None = None) -> None:
     existing.created_at = now
 
 
-def _sample_training_pairs(
-    up_indices: list[int],
-    down_indices: list[int],
-    max_pairs: int = 300,
-) -> list[tuple[int, int]]:
-    """Return up to ``max_pairs`` (up, down) index pairs sampled uniformly.
-
-    Sampling across ALL combinations avoids the fixed-order bias of the previous
-    implementation, which paired the first few up-voted items with every
-    down-voted item until the cap was hit and silently dropped the rest — so
-    later-voted positives never influenced training.
-    """
-    import numpy as np
-    import itertools
-
-    n_up = len(up_indices)
-    n_down = len(down_indices)
-    total = n_up * n_down
-    if total <= max_pairs:
-        return list(itertools.product(up_indices, down_indices))
-    # Sample flat pair indices directly instead of materializing the full
-    # Cartesian product (which is O(n_up * n_down) memory — e.g. 250k tuples at
-    # 1000 balanced votes just to keep 300).
-    rng = np.random.default_rng(0)  # fixed seed → reproducible training
-    chosen = rng.choice(total, size=max_pairs, replace=False)
-    return [(up_indices[int(i) // n_down], down_indices[int(i) % n_down]) for i in chosen]
-
-
-def vote_dataset() -> tuple[np.ndarray, np.ndarray] | None:
-    """Build (X, y) for LR training using engineered features.
-
-    Returns None if fewer than MIN_VOTES_FOR_LR informative signed votes exist.
-    Uses real ItemRow objects (not SimpleNamespace) so embeddings are identical
-    to what inference uses — preventing train/infer feature distribution mismatch.
-    """
-    import numpy as np
-    with _VOTE_REASONS_LOCK:
-        reason_data = _load_vote_reasons()
-    init_db()
-    with session_scope() as s:
-        raw_rows = s.execute(
-            select(VoteRow.item_id, VoteRow.value, ItemRow)
-            .join(ItemRow, VoteRow.item_id == ItemRow.id)
-            .order_by(VoteRow.item_id, VoteRow.created_at.desc(), VoteRow.id.desc())
-        ).all()
-
-        seen_ids: set[int] = set()
-        rows: list[ItemRow] = []
-        ys: list[int] = []
-        for item_id, value, row in raw_rows:
-            iid = int(item_id)
-            if iid in seen_ids:
-                continue
-            seen_ids.add(iid)
-            if not is_semantic_vote(int(value), reason_data.get(str(iid)) or []):
-                continue
-            s.expunge(row)
-            rows.append(row)
-            ys.append(1 if int(value) > 0 else -1)
-
-    if len(rows) < MIN_VOTES_FOR_LR:
-        return None
-
-    try:
-        from .config import load_settings
-        import yaml
-        from pathlib import Path
-        settings = load_settings()
-        profile_data = yaml.safe_load(Path(settings.profile_path).read_text(encoding="utf-8"))
-        from .models import Profile
-        profile = Profile(**profile_data)
-        try:
-            from .rank.profile import build_profile_matrix_with_rocchio
-            vote_count = int(signed_vote_count())
-            profile_mat = build_profile_matrix_with_rocchio(profile, vote_count)
-        except Exception:
-            from .rank.profile import build_profile_matrix
-            profile_mat = build_profile_matrix(profile)
-    except Exception as e:  # noqa: BLE001
-        # Do NOT fall back to a zero profile: that silently zeroes the cosine and
-        # the cosine-interaction features, training (and then serving) a corrupt
-        # model that still reports model_trained=True. Abort instead so the caller
-        # reports a training error and keeps the previous good weights.
-        logger.error("vote_dataset: profile load failed; aborting training: %s", e)
-        return None
-
-    X = _build_item_features(rows, profile_mat)
-    y = np.asarray(ys, dtype=np.float32)
-
-    # Generate pairwise training examples (RankNet/Bradley-Terry approach).
-    # For each (upvoted item, downvoted item) pair, the difference vector
-    # encodes "what makes a good item better than a bad one."
-    # At inference, the LR weights apply to individual feature vectors directly —
-    # this is valid because the weight vector encodes gradient from bad to good.
-    up_indices = [i for i, label in enumerate(ys) if label == 1]
-    down_indices = [i for i, label in enumerate(ys) if label == -1]
-    if up_indices and down_indices:
-        all_pairs = _sample_training_pairs(up_indices, down_indices)
-        pairs_X: list[np.ndarray] = []
-        pairs_y: list[float] = []
-        for ui, di in all_pairs:
-            diff = X[ui] - X[di]
-            pairs_X.append(diff)
-            pairs_y.append(1.0)
-            # Add reverse for class balance
-            pairs_X.append(-diff)
-            pairs_y.append(-1.0)
-        if pairs_X:
-            all_X = np.array(pairs_X, dtype=np.float32)
-            all_y = np.array(pairs_y, dtype=np.float32)
-            return all_X, all_y
-
-    return X, y  # fallback: pure pointwise if not enough for pairs

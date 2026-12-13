@@ -34,7 +34,7 @@ def capture_args(monkeypatch):
     selected = eligible[-1:]
     settings = get_settings().model_copy(update={
         "llm_api_key": "DO-NOT-ARCHIVE-THIS-KEY",
-        "db_path": "/private/path/must-not-appear.db", "exploration_slots": 0,
+        "db_path": "/private/path/must-not-appear.db",
     })
     return dict(
         run_id="capture-run", digest_id="2026-10-02",
@@ -150,18 +150,6 @@ def test_capture_rejects_nonfinite_evidence(capture_args):
     capture_args["features"][1]["topic_score"] = float("nan")
     with pytest.raises(ValueError):
         snapshot_mod.build_ranking_snapshot(**capture_args)
-
-
-def test_capture_freezes_exact_enrichment_inputs_and_adjustments(capture_args):
-    evidence = {"doi": "10.1234/one", "cited_by_count": 12,
-                "venue_impact": 9.0, "venue": "Small", "citation_boost": .08,
-                "venue_adjustment": 0.0, "quality_resolved_before_scoring": True}
-    capture_args["candidates"][0].enrichment_evidence = evidence
-    frozen = snapshot_mod.build_ranking_snapshot(**capture_args)
-    assert frozen["ranking_settings"]["venue_quality_weight"] == capture_args["settings"].venue_quality_weight
-    assert frozen["candidates"][0]["features"]["enrichment"] == evidence
-    evidence["cited_by_count"] = 100
-    assert frozen["candidates"][0]["features"]["enrichment"]["cited_by_count"] == 12
 
 
 def test_previous_upstream_scorer_version_retains_frozen_selection_replay(capture_args):

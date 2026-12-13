@@ -22,7 +22,7 @@ def row(iid, source, **attributes):
 def settings(fraction=.1):
     return SimpleNamespace(max_preprint_research_frac=.55,
                            max_low_impact_research_frac=fraction,
-                           low_impact_relevance_floor=.72, adaptive_relevance_floor=False,
+                           low_impact_relevance_floor=.72,
                            research_final_score_floor_frac=0., research_final_score_min_keep=0)
 
 

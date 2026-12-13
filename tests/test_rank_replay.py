@@ -195,16 +195,19 @@ def test_frozen_selection_incomplete_inputs_do_not_claim_parity():
     assert validate_replay(snap, frozen_selection)["status"] == "incomplete"
 
 
-def test_frozen_selection_replays_final_floor_and_exploration():
-    from dailydigest.rank.replay import frozen_selection
+def test_frozen_selection_replays_final_floor_and_rejects_retired_exploration():
+    from dailydigest.rank.replay import IncompleteReplay, frozen_selection
     snap = selection_snapshot()
     snap["reading_mode"] = "full"
     snap["selection_settings"]["research_final_score_floor_frac"] = 0.99
     snap["selection_settings"]["research_final_score_min_keep"] = 2
     assert frozen_selection(snap)["research"] == [1, 2]
+    # Old captures with exploration swaps cannot be reproduced any more; they
+    # are reported as incomplete rather than crashing or claiming parity.
     snap["exploration_slots"] = 1
-    snap["candidates"][19]["features"]["learned_score"] = 0.5
-    assert frozen_selection(snap)["research"] == [1, 20]
+    with pytest.raises(IncompleteReplay):
+        frozen_selection(snap)
+    assert validate_replay(snap, frozen_selection)["status"] == "incomplete"
 
 
 def test_replay_cli_reports_real_selection_parity_and_missing_run(monkeypatch):

@@ -27,10 +27,10 @@ RANK_FUNCTIONS = {
     "_apply_final_score_cutoff", "_available",
 }
 SETTINGS = (
-    "research_quality_weight", "venue_relevance_credit", "max_preprint_research_frac",
+    "research_quality_weight", "max_preprint_research_frac",
     "max_low_impact_research_frac", "low_impact_relevance_floor", "research_final_score_floor_frac",
     "research_final_score_min_keep", "adaptive_section_sizes", "min_topic_relevance",
-    "min_news_quality", "min_opportunity_relevance", "adaptive_relevance_floor",
+    "min_news_quality", "min_opportunity_relevance",
 )
 
 
@@ -121,7 +121,6 @@ logger = logging.getLogger(__name__)
     sources = [{name: getattr(spec, name) for name in ("name", "kind", "category", "quality_tier", "prestige_score", "impact_floor", "promo_risk", "paywalled")}
                for spec in load_sources() if spec.name in names]
     settings = {name: Settings.model_fields[name].default for name in SETTINGS}
-    settings["adaptive_relevance_floor"] = False  # Learned calibration is outside this prototype.
     return {"schema_version": 1, "settings": settings, "sources": sources,
             "quality_source": quality, "dedupe_source": dedupe,
             "publications_source": _source(publications_path),

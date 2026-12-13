@@ -282,7 +282,7 @@ def test_venue_reputation_does_not_establish_research_topic_fit(monkeypatch):
     """Known and unknown venues obey the same personal-topic floor."""
     from dailydigest.pipeline import _filter_off_topic
 
-    _cfg(monkeypatch, min_topic_relevance=0.68, venue_relevance_credit=0.10)
+    _cfg(monkeypatch, min_topic_relevance=0.68)
 
     class Row:
         def __init__(self, rid, source):
@@ -308,7 +308,7 @@ def test_venue_credit_does_not_rescue_off_topic_prestige(monkeypatch):
     """Venue credit is small: a genuinely off-topic top-journal paper still fails."""
     from dailydigest.pipeline import _filter_off_topic
 
-    _cfg(monkeypatch, min_topic_relevance=0.68, venue_relevance_credit=0.10)
+    _cfg(monkeypatch, min_topic_relevance=0.68)
 
     class Row:
         def __init__(self, rid, source):

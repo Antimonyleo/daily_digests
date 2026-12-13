@@ -6,7 +6,7 @@ import pytest
 
 from dailydigest import config, store, votes
 from dailydigest.models import Profile
-from dailydigest.rank import profile, ranker
+from dailydigest.rank import profile
 
 
 @pytest.mark.parametrize("version", [None, "reason-aware-v1", "older-policy", "future-policy"])
@@ -48,39 +48,6 @@ def test_new_vote_builds_versioned_rocchio_accepted_by_reader(monkeypatch):
     assert result[2, 0] > 0
 
 
-@pytest.mark.parametrize("version", [None, "reason-aware-v1", "older-policy", "future-policy"])
-def test_incompatible_lr_is_preserved_and_rejected_even_with_current_features(version):
-    values = {
-        "coef": np.ones((1, votes.LR_FEATURE_DIM), dtype=np.float32),
-        "intercept": np.array([0.]), "classes": np.array([-1, 1]),
-        "feature_mean": np.zeros(votes.LR_FEATURE_DIM),
-        "feature_scale": np.ones(votes.LR_FEATURE_DIM),
-        "feature_dim": np.array([votes.LR_FEATURE_DIM]),
-        "feature_schema_version": np.array([votes.LR_FEATURE_SCHEMA_VERSION]),
-    }
-    if version is not None:
-        values["feedback_semantics_version"] = np.array([version])
-    path = ranker._lr_weights_path()
-    np.savez(path, **values)
-    before = path.read_bytes(), path.stat().st_mtime_ns
-    assert ranker.LRRanker().load() is False
-    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
-
-
-def test_weights_trained_with_cross_author_matching_are_preserved_but_not_reused():
-    path = ranker._lr_weights_path()
-    np.savez(path, coef=np.ones((1, votes.LR_FEATURE_DIM), dtype=np.float32),
-             intercept=np.array([0.]), classes=np.array([-1, 1]),
-             feature_mean=np.zeros(votes.LR_FEATURE_DIM), feature_scale=np.ones(votes.LR_FEATURE_DIM),
-             feature_dim=np.array([votes.LR_FEATURE_DIM]),
-             feature_schema_version=np.array(['lr_ranker_preference_affinity_v6']),
-             feedback_semantics_version=np.array([votes.FEEDBACK_SEMANTICS_VERSION]),
-             feedback_reasons_signature=np.array([votes.feedback_reasons_signature()]))
-    before = path.read_bytes(), path.stat().st_mtime_ns
-    assert ranker.LRRanker().load() is False
-    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
-
-
 def test_practical_ratings_do_not_inflate_strength_of_two_informative_votes(monkeypatch):
     path = Path(config.get_settings().db_path).parent / "learned_profile.npz"
     np.savez(path, profile=np.array([1., 0.]), vote_count=np.array([2]),
@@ -94,35 +61,6 @@ def test_practical_ratings_do_not_inflate_strength_of_two_informative_votes(monk
     result = profile.build_profile_matrix_with_rocchio(Profile(bio="Reader"), 100)
     expected = profile.append_learned_profile(static, np.array([1., 0.]), 2)
     np.testing.assert_array_equal(result, expected)
-
-
-@pytest.mark.parametrize("change", ["add", "remove"])
-def test_reason_changes_invalidate_cached_and_persisted_lr_without_rewriting(change, monkeypatch):
-    monkeypatch.setattr(votes, "_update_rocchio", lambda *_a, **_k: None)
-    store.init_db()
-    with store.session_scope() as session:
-        row = store.ItemRow(source="Nature", section="research", external_id="negative",
-                            url="https://example.test/negative", title="Negative")
-        session.add(row)
-        session.flush()
-        iid = row.id
-    votes.record_vote_by_id(iid, -1)
-    if change == "remove":
-        votes.record_vote_reason(iid, "already_known")
-    matrix = np.zeros((4, votes.LR_FEATURE_DIM), dtype=np.float32)
-    matrix[:, 0] = [1., .8, -.8, -1.]
-    fitted = ranker.LRRanker()
-    fitted.fit(matrix, np.array([1, 1, -1, -1]))
-    assert ranker.get_lr_ranker() is not None
-    path = ranker._lr_weights_path()
-    before = path.read_bytes(), path.stat().st_mtime_ns
-    if change == "remove":
-        votes.remove_vote_reason(iid, "already_known")
-    else:
-        votes.record_vote_reason(iid, "already_known")
-    assert ranker.get_lr_ranker() is None
-    assert ranker.LRRanker().load() is False
-    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
 def test_failed_rocchio_rebuild_after_practical_reason_uses_static_and_preserves_artifact(monkeypatch):

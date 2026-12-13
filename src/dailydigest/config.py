@@ -74,9 +74,6 @@ class Settings(BaseSettings):
     # (prestige is a mild tie-breaker). Higher values reward high-quality AND
     # relevant work more and suppress low-impact venues harder.
     research_quality_weight: float = Field(default=1.4, ge=0.0, le=5.0)
-    # Optional local contribution-evidence ordering; zero preserves current
-    # ordering. This leaves raw relevance/quality scores and eligibility intact.
-    contribution_order_strength: float = Field(default=0.0, ge=0.0, le=0.1)
     # Scale of the topic-priority selection nudge. Multiplied by a normalized
     # per-interest priority (0..1) after the relevance and quality gates. It
     # never changes stored final scores or eligibility. Max nudge = scale*1.0.
@@ -89,10 +86,6 @@ class Settings(BaseSettings):
     # A low-impact-venue research item must clear this base topic relevance to be
     # eligible for the digest at all — so the few that appear are strongly on-topic.
     low_impact_relevance_floor: float = Field(default=0.72, ge=0.0, le=1.0)
-    # Compatibility fallback for callers without topic-score snapshots. The
-    # normal pipeline uses the fixed raw-topic floor above because its calibrator
-    # is trained on final rank scores, which are a different scale.
-    adaptive_relevance_floor: bool = True
     # Max fraction of the research section that may be filled by low-impact-venue
     # items, so they cannot appear frequently even when many are related.
     max_low_impact_research_frac: float = Field(default=0.10, ge=0.0, le=1.0)
@@ -120,29 +113,9 @@ class Settings(BaseSettings):
     # much before any penalty applies.
     negative_interest_margin: float = Field(default=0.0, ge=-0.5, le=0.5)
     negative_interest_weight: float = Field(default=0.80, ge=0.0, le=2.0)
-    # Magnitude of the OpenAlex venue-impact adjustment (boost high-impact venues,
-    # penalize low-impact ones) applied when citation_enrichment is enabled.
-    venue_quality_weight: float = Field(default=0.18, ge=0.0, le=1.0)
 
-    # Which learned signal the hybrid ranker fuses with the quality-adjusted
-    # topic score. "hybrid_knn" (default) uses the graded kNN over voted items;
-    # "hybrid_lr" restores the retired pairwise-LR margin; "cosine" disables the
-    # learned leg entirely. The two hybrids trade off against each other — kNN
-    # wins full-list pairwise accuracy and precision at the served depth, the LR
-    # wins nDCG@10 — so this is a switch to A/B with, not a settled default.
-    scoring_mode: str = "hybrid_knn"
-
-    # Active learning: reserve up to N research slots for the most LR-uncertain
-    # HIGH-QUALITY items, to gather informative feedback. Off by default; only
-    # high-quality venues are eligible, so exploration never shows low-impact work.
-    exploration_slots: int = Field(default=0, ge=0, le=3)
-
-    # Live citation/impact enrichment via OpenAlex (network at runtime). Off by
-    # default to keep the daily run local and reproducible.
-    citation_enrichment: bool = False
     # Optional public-DOI lookup; standalone/local ranking remains offline.
     publication_enrichment: bool = False
-    citation_polite_email: str = ""
 
     # Cross-day near-duplicate suppression: drop a candidate whose embedding is
     # within `threshold` cosine of an item in a published local/email digest or
@@ -151,14 +124,6 @@ class Settings(BaseSettings):
     cross_day_dedupe: bool = True
     cross_day_dedupe_days: int = Field(default=7, ge=1, le=60)
     cross_day_dedupe_threshold: float = Field(default=0.93, ge=0.5, le=1.0)
-
-    # Within-day semantic suppression: inside a SINGLE digest, collapse similar
-    # research candidates so one representative survives. Disabled by default:
-    # the current 0.86 threshold can also suppress distinct papers. It remains
-    # available as an explicit opt-in; the highest-scored item of each cluster is
-    # always kept.
-    within_day_dedupe: bool = False
-    within_day_dedupe_threshold: float = Field(default=0.86, ge=0.5, le=1.0)
 
     # Optional digest sections. Enabled by default so existing installations
     # preserve their current digest until the reader switches a section off.
@@ -207,9 +172,6 @@ class Settings(BaseSettings):
     # lower it to be more inclusive. (Stable now that profile cosine is a true
     # unit cosine; ~0.5–0.6 is weak/off-topic, ~0.65+ is a solid match.)
     min_topic_relevance: float = Field(default=0.65, ge=0.0, le=1.0)
-    # Retained for older experiment/replay configurations. Current relevance
-    # gating never uses publication reputation to establish reader topic fit.
-    venue_relevance_credit: float = Field(default=0.10, ge=0.0, le=0.5)
     # FINAL-fused-score cutoff for the research section. Section SIZING gates on
     # topic cosine (min_topic_relevance), but the picker then fills those slots by
     # the FINAL learned/fused score — so a prestigious-but-personally-disliked
@@ -342,25 +304,6 @@ _OPTIONAL_SECTION_FLAGS: dict[str, str] = {
     "opportunities": "include_opportunities",
     "events": "include_events",
 }
-
-
-VALID_SCORING_MODES = ("hybrid_knn", "hybrid_lr", "cosine")
-
-
-def resolve_scoring_mode(settings: Settings) -> str:
-    """Return a validated scoring mode, falling back to the default on garbage."""
-    mode = str(getattr(settings, "scoring_mode", "") or "").strip().lower()
-    if mode not in VALID_SCORING_MODES:
-        if mode:
-            import logging
-
-            logging.getLogger(__name__).warning(
-                "unknown SCORING_MODE %r; using hybrid_knn (valid: %s)",
-                mode,
-                ", ".join(VALID_SCORING_MODES),
-            )
-        return "hybrid_knn"
-    return mode
 
 
 def section_enabled(settings: Settings, section: str) -> bool:

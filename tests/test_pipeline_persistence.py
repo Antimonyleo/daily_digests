@@ -731,13 +731,12 @@ def test_run_all_persists_summaries_for_web_view(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("negative_enabled", [False, True])
-def test_run_all_enriches_only_candidates_that_clear_free_gates(
+def test_run_all_topic_gate_and_negative_accounting_are_replayable(
     monkeypatch, tmp_path, negative_enabled
 ):
-    """Optional network enrichment must not run for already-rejected papers."""
+    """Rejected papers stop at the topic gate; the capture replays the slate."""
     from dailydigest import pipeline as pipeline_mod
     from dailydigest import store as store_mod
-    from dailydigest.rank import enrich as enrich_mod
 
     # Exercise negative-interest accounting at a fixed topic floor rather than
     # inheriting a developer's stricter private setting or relying on venue credit.
@@ -781,12 +780,6 @@ def test_run_all_enriches_only_candidates_that_clear_free_gates(
         }
         return scored, features
 
-    enriched_ids: list[int] = []
-
-    def enrich(scored, **_kwargs):
-        enriched_ids.extend(int(row.id) for row, _score in scored)
-        return [(row, 0.73) for row, _score in scored]
-
     monkeypatch.setattr(pipeline_mod, "_digest_id", lambda: "2026-09-02")
     monkeypatch.setattr(pipeline_mod, "ingest_all", lambda **_kwargs: 0)
     monkeypatch.setattr(
@@ -814,7 +807,6 @@ def test_run_all_enriches_only_candidates_that_clear_free_gates(
         get_settings.cache_clear()
     else:
         monkeypatch.setattr(pipeline_mod, "_build_neg_centroid", None)
-    monkeypatch.setattr(enrich_mod, "enrich_scored", enrich)
     monkeypatch.setattr(
         pipeline_mod,
         "summarize_items",
@@ -823,13 +815,12 @@ def test_run_all_enriches_only_candidates_that_clear_free_gates(
 
     pipeline_mod.run_all(dry_run=True)
 
-    assert enriched_ids == [ids[0]]
     with store_mod.session_scope() as session:
         impressions = {
             int(row.item_id): row
             for row in session.query(store_mod.ImpressionRow).all()
         }
-    assert impressions[ids[0]].final_score == 0.73
+    assert impressions[ids[0]].selected
     expected_confidence = 0.562 if negative_enabled else 0.69
     persisted = store_mod.load_digest_features("2026-09-02")[ids[0]]
     assert persisted["confidence_score"] == expected_confidence

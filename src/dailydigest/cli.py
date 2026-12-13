@@ -18,7 +18,7 @@ from .job_lock import ComputeBusyError, acquire_compute_lock
 from .pipeline import ingest_all, run_all
 from .rank.embed import release_encoder
 from .rank.profile import build_profile_matrix_with_rocchio
-from .rank.ranker import LRRanker, reset_lr_cache, score_items
+from .rank.ranker import score_items
 from .store import digest_was_sent, exclude_reviewed_items, recent_items
 
 app = typer.Typer(add_completion=False, help="DailyDigest CLI")
@@ -204,7 +204,7 @@ def vote(
     train: bool = typer.Option(
         False,
         "--train",
-        help="Retrain the LR ranker on all stored votes.",
+        help="Refit the score calibrator on all stored votes.",
     ),
     digest_id: str = typer.Option(
         "",
@@ -212,29 +212,14 @@ def vote(
         help="Resolve labels against this digest id (default: most recent).",
     ),
 ) -> None:
-    """Record thumbs feedback or retrain the LR ranker."""
+    """Record thumbs feedback or refit the vote-derived score calibrator."""
     if train:
-        def _train_ranker() -> int | None:
-            dataset = votes_mod.vote_dataset()
-            if dataset is None:
-                return None
-            X, y = dataset
-            ranker = LRRanker()
-            ranker.fit(X, y)
-            reset_lr_cache()
-            return len(y)
-
-        try:
-            trained_rows = _run_compute_job(_train_ranker)
-        except ValueError as e:
-            typer.echo(f"train aborted: {e}")
-            raise typer.Exit(code=1) from e
-        if trained_rows is None:
-            typer.echo(
-                f"need at least {votes_mod.MIN_VOTES_FOR_LR} votes to train; skipping."
-            )
-            raise typer.Exit(code=0)
-        typer.echo(f"trained on {trained_rows} votes")
+        # Preference ranking reads the votes at each brew; the one artifact fit
+        # from votes is the score calibrator, refreshed here as in the web UI.
+        result = _run_compute_job(votes_mod.train_lr_ranker)
+        typer.echo(str(result["message"]))
+        if not result["ok"] and result.get("reason") != "needs_votes":
+            raise typer.Exit(code=1)
         return
 
     if not line.strip():

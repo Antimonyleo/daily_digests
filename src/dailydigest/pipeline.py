@@ -27,7 +27,6 @@ from .config import (
     user_local_date,
 )
 from .dedupe import (
-    cap_near_duplicates,
     dedupe_by_url,
     dedupe_ranking_candidates,
     filter_english,
@@ -49,6 +48,7 @@ from .rank.ranker import (
 from .rank.source_quality import (
     LOW_RESEARCH_PRESTIGE,
     RANKER_VERSION,
+    VENUE_RELEVANCE_CREDIT,
     breakdown_payload,
     is_high_quality_journal_source,
     should_skip_item,
@@ -264,8 +264,8 @@ def apply_reading_mode(
 ) -> list[tuple[ItemRow, float]]:
     """Limit an already-qualified slate to today's requested reading depth.
 
-    This runs after normal relevance gates, section caps, source balancing, and
-    exploration. It can remove lower-ranked picks but never adds a candidate or
+    This runs after normal relevance gates, section caps and source balancing.
+    It can remove lower-ranked picks but never adds a candidate or
     changes a score. ``full`` preserves the existing configured digest.
 
     Funding calls and events (``DEADLINE_SECTIONS``) are held out of the budget
@@ -1260,17 +1260,6 @@ def _apply_topic_selection_preferences(
     ]
 
 
-def _apply_contribution_ordering(scored, features, profile, settings):
-    strength = float(getattr(settings, "contribution_order_strength", 0.0))
-    if strength == 0.0:
-        return scored
-    from .rank.contribution import rerank_contributions
-
-    return rerank_contributions(
-        scored, features, getattr(profile, "canonical_facets", {}), strength=strength,
-    )
-
-
 def _with_publication_versions(row: ItemRow, payload: dict[str, Any]) -> dict[str, Any]:
     """Record the survivor's other publication versions with this digest entry.
 
@@ -1440,38 +1429,29 @@ def _score_items_for_pipeline(
 def _prepare_ranking_enrichment(items, topic_scores) -> None:
     """Resolve venue evidence for potentially eligible research before scoring."""
     settings = get_settings()
-    if not (getattr(settings, "citation_enrichment", False)
-            or getattr(settings, "publication_enrichment", False)):
+    if not getattr(settings, "publication_enrichment", False):
         return
     # A venue discovered by lookup can receive the strongest existing credit.
     # Keep borderline candidates until that evidence is resolved, while avoiding
     # provider calls for work that could not clear the topic gate even then.
-    max_credit = float(settings.venue_relevance_credit) * (1.0 - LOW_RESEARCH_PRESTIGE)
+    max_credit = VENUE_RELEVANCE_CREDIT * (1.0 - LOW_RESEARCH_PRESTIGE)
     floor = float(settings.min_topic_relevance) - max_credit
     candidates = [row for row, topic in zip(items, topic_scores, strict=True)
                   if (row.section or "") == "research"
                   and (not settings.adaptive_section_sizes or float(topic) >= floor)]
-    if getattr(settings, "publication_enrichment", False):
-        from .publication_enrichment import enrich_publications
-        from .store import persist_publication_metadata
+    from .publication_enrichment import enrich_publications
+    from .store import persist_publication_metadata
 
-        candidate_ids = {id(row) for row in candidates}
-        prioritized = [row for row, _ in sorted(
-            zip(items, topic_scores, strict=True), key=lambda pair: float(pair[1]), reverse=True
-        ) if id(row) in candidate_ids]
-        previous = {id(row): row.metadata_json for row in prioritized}
-        diagnostics = enrich_publications(prioritized, settings=settings)
-        changed = [row for row in prioritized if row.metadata_json != previous[id(row)]]
-        if changed:
-            persist_publication_metadata(changed)
-        logger.info("publication metadata: %s", diagnostics)
-    if not getattr(settings, "citation_enrichment", False):
-        return
-    try:
-        from .rank.enrich import prepare_enrichment
-        prepare_enrichment(candidates, settings=settings)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("venue evidence preparation failed: %s", exc)
+    candidate_ids = {id(row) for row in candidates}
+    prioritized = [row for row, _ in sorted(
+        zip(items, topic_scores, strict=True), key=lambda pair: float(pair[1]), reverse=True
+    ) if id(row) in candidate_ids]
+    previous = {id(row): row.metadata_json for row in prioritized}
+    diagnostics = enrich_publications(prioritized, settings=settings)
+    changed = [row for row in prioritized if row.metadata_json != previous[id(row)]]
+    if changed:
+        persist_publication_metadata(changed)
+    logger.info("publication metadata: %s", diagnostics)
 
 
 def run_all(
@@ -1882,93 +1862,19 @@ def run_all(
     except Exception as _e:  # noqa: BLE001
         logger.warning("author match boost failed: %s", _e)
 
-    # Venue evidence was resolved before quality scoring. Apply strict gates
-    # before the separate citation adjustment and within-day dedupe.
+    # Venue evidence was resolved before quality scoring. Apply strict gates.
     pickable = _filter_actionable_opportunities(scored, opportunity_profile)
     after_actionable = list(pickable)
     pickable = _filter_off_topic(pickable, score_features)
     after_topic = list(pickable)
 
-    # Optional live citation-velocity boost via OpenAlex (no-op unless enabled).
-    try:
-        from .rank.enrich import enrich_scored
-
-        pickable = enrich_scored(pickable, prepared_only=True)
-        for row, score in pickable:
-            feature = score_features.get(_row_feature_key(row))
-            if feature is not None:
-                feature["final_score"] = round(float(score), 4)
-                feature["source_bucket"] = source_bucket(row)
-    except Exception as _e:  # noqa: BLE001
-        logger.warning("citation enrichment failed: %s", _e)
-
-    # Within-day near-duplicate suppression (research only): among the research
-    # candidates, decide which topical near-duplicates to drop so a cluster of
-    # near-identical papers (e.g. five AlphaFold-benchmark variants) contributes
-    # one representative to the digest instead of crowding out other interests.
-    # Scoped to research deliberately — deduping across the whole cross-section
-    # pool could collapse legitimately-distinct industry/world items. The decision
-    # is computed here on the score-desc research subset (highest-scored item of
-    # each cluster always survives) and applied to the SELECTION path below
-    # (`pickable` -> `pick_top_per_section`); the full `scored` list is left intact
-    # so the immutable impression/A-B log still records the complete candidate
-    # pool. No-op when disabled.
-    _wd_drop_research_ids: set[int] = set()
-    _wd_settings = get_settings()
-    if getattr(_wd_settings, "within_day_dedupe", True):
-        try:
-            _wd_threshold = float(
-                getattr(_wd_settings, "within_day_dedupe_threshold", 0.86)
-            )
-            _wd_rows = [
-                row
-                for row, _ in pickable
-                if (getattr(row, "section", "") or "") == "research"
-            ]
-            if len(_wd_rows) > 1:
-                from .rank.embedding_cache import embed_item_rows as _wd_embed
-
-                _wd_vecs = _wd_embed(_wd_rows)
-                if (
-                    getattr(_wd_vecs, "shape", (0,))[0] == len(_wd_rows)
-                    and _wd_vecs.size > 0
-                ):
-                    _keep_idx = set(
-                        cap_near_duplicates(_wd_rows, _wd_vecs, _wd_threshold)
-                    )
-                    _wd_drop_research_ids = {
-                        id(_wd_rows[i])
-                        for i in range(len(_wd_rows))
-                        if i not in _keep_idx
-                    }
-                    if _wd_drop_research_ids:
-                        logger.info(
-                            "within_day_dedupe: dropped %d near-duplicate research items",
-                            len(_wd_drop_research_ids),
-                        )
-        except Exception as _e:  # noqa: BLE001
-            logger.warning("within-day near-dup suppression failed: %s", _e)
-
     # Note: do NOT pre-truncate `scored` to a global top-K before per-section picking;
     # a single-domain profile (e.g. biotech-heavy) starves industry/regulatory/world.
     # `pick_top_per_section` already caps per-section, so summary cost is bounded.
-    # Apply the within-day near-dup decision to the selection candidates only.
-    if _wd_drop_research_ids:
-        pickable = [
-            (row, score)
-            for row, score in pickable
-            if not (
-                (getattr(row, "section", "") or "") == "research"
-                and id(row) in _wd_drop_research_ids
-            )
-        ]
     pickable = _apply_topic_selection_preferences(
         pickable,
         score_features,
         digest_id=digest_id,
-    )
-    pickable = _apply_contribution_ordering(
-        pickable, score_features, profile, section_settings,
     )
     research_ceiling = _research_ceiling_for_window(
         window_days, settings=section_settings
@@ -1985,38 +1891,6 @@ def run_all(
         settings=section_settings,
         selection_facts=selection_facts,
     )
-
-    # Active-learning exploration: swap a few low-scored picks for high-quality
-    # items the learned ranker is most uncertain about. Only when enabled and the
-    # LR is actually driving scores (uncertainty is meaningful).
-    _explore = int(getattr(section_settings, "exploration_slots", 0) or 0)
-    if _explore > 0:
-        try:
-            from .rank.ranker import apply_exploration
-            uncertainty = {
-                key: 1.0 - 2.0 * abs(float(feat.get("learned_score", 0.0)) - 0.5)
-                for key, feat in score_features.items()
-                if str(feat.get("scoring_mode", "")) in ("hybrid_lr", "hybrid_knn")
-            }
-            if uncertainty:
-                # Explore only among candidates that already cleared every gate
-                # (`pickable`), never the raw `scored` pool — otherwise an item the
-                # topic floor, opportunity gate, or within-day dedupe deliberately
-                # removed could be swapped straight back into the digest.
-                picked = apply_exploration(
-                    picked,
-                    pickable,
-                    uncertainty,
-                    slots=_explore,
-                    eligible=lambda row: selection_facts[int(row.id)]["is_high_quality"],
-                    caps=section_caps,
-                    catch_up=window_days > 2,
-                    score_features=score_features,
-                    settings=section_settings,
-                    selection_facts=selection_facts,
-                )
-        except Exception as _e:  # noqa: BLE001
-            logger.warning("exploration slot failed: %s", _e)
 
     picked = _restore_research_order(picked, pickable)
     pre_mode_picked = picked
@@ -2217,7 +2091,7 @@ def run_all(
     _research_scored.sort(key=lambda pair: pair[1], reverse=True)
     # Log the top-CAP research candidates by final score PLUS every selected
     # research item, even if it ranks below the cap (source balancing /
-    # exploration / last-resort fill can select items past position CAP). This
+    # last-resort fill can select items past position CAP). This
     # preserves the invariant that every displayed research item has an
     # impression row with selected=True. Appended tail items keep score order.
     _research_pool = _research_scored[:RESEARCH_CANDIDATE_POOL_CAP]

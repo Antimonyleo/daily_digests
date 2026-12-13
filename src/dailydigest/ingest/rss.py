@@ -232,7 +232,7 @@ def _external_id(entry, url: str) -> str:
 
 def _entry_metadata(entry) -> dict:
     """Preserve explicit work identifiers and distinguish updates from publication."""
-    from ..rank.enrich import derive_doi
+    from ..publications import derive_doi
     from types import SimpleNamespace
 
     metadata = {}

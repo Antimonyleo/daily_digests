@@ -9,7 +9,7 @@ from dailydigest import store
 from dailydigest.dedupe import candidate_identity_keys, dedupe_by_url, dedupe_ranking_candidates
 from dailydigest.ingest.arxiv import ArxivSource
 from dailydigest.models import SourceSpec
-from dailydigest.rank.enrich import derive_doi
+from dailydigest.publications import derive_doi
 from dailydigest.rank.source_quality import is_preprint_source, quality_adjusted_score
 
 

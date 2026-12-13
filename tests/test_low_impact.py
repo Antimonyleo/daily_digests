@@ -278,7 +278,6 @@ def test_low_impact_floor_uses_topic_score_not_fused_rank(monkeypatch):
         max_preprint_research_frac=0.55,
         max_low_impact_research_frac=1.0,
         low_impact_relevance_floor=0.72,
-        adaptive_relevance_floor=False,
         research_final_score_floor_frac=0.0,
         research_final_score_min_keep=0,
     )

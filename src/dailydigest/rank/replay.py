@@ -279,7 +279,7 @@ def _selection_policy_validation(snapshot: dict, slate: dict[str, list[int]]) ->
 _SELECTION_SETTINGS = (
     "max_preprint_research_frac", "max_low_impact_research_frac",
     "low_impact_relevance_floor", "research_final_score_floor_frac",
-    "research_final_score_min_keep", "adaptive_relevance_floor",
+    "research_final_score_min_keep",
 )
 _SELECTION_FACTS = (
     "source_bucket", "is_arxiv_cs", "is_preprint", "is_published",
@@ -290,15 +290,15 @@ _SELECTION_FACTS = (
 def frozen_selection(snapshot: dict, feedback: dict | None = None) -> dict[str, list[int]]:
     """Run real serving selection on captured eligibility, scores and source facts.
 
-    This replays source caps, raw-topic floors, final-score cutoff, exploration
-    and reading mode. It does not re-embed, retrain, rerun upstream eligibility,
+    This replays source caps, raw-topic floors, final-score cutoff and reading
+    mode. It does not re-embed, retrain, rerun upstream eligibility,
     or claim feedback changed the already-captured scores. Input positions freeze
     the upstream topic-preference ordering used by the actual picker.
     """
     from datetime import date
     from types import SimpleNamespace
 
-    from .ranker import apply_exploration, pick_top_per_section
+    from .ranker import pick_top_per_section
     from .source_quality import RANKER_VERSION
     from ..pipeline import apply_reading_mode, _restore_research_order
 
@@ -316,6 +316,9 @@ def frozen_selection(snapshot: dict, feedback: dict | None = None) -> dict[str, 
     required = ("selection_settings", "catch_up", "exploration_slots", "decision_local_date")
     if not snapshot.get("complete_candidate_pool") or any(key not in snapshot for key in required):
         raise IncompleteReplay("full pool and frozen selection settings/date are required")
+    if int(snapshot["exploration_slots"]) > 0:
+        # Exploration slots were retired; their swaps cannot be reproduced.
+        raise IncompleteReplay("captured run used retired exploration slots")
     frozen_settings = snapshot["selection_settings"]
     if any(key not in frozen_settings for key in _SELECTION_SETTINGS):
         raise IncompleteReplay("selection settings are incomplete")
@@ -355,16 +358,6 @@ def frozen_selection(snapshot: dict, feedback: dict | None = None) -> dict[str, 
     picked = pick_top_per_section(scored, snapshot["section_budgets"],
                                   catch_up=bool(snapshot["catch_up"]), score_features=features,
                                   settings=SimpleNamespace(**frozen_settings), selection_facts=facts)
-    slots = int(snapshot["exploration_slots"])
-    if slots > 0:
-        uncertainty = {iid: 1.0 - 2.0 * abs(float(feature.get("learned_score", 0.0)) - 0.5)
-                       for iid, feature in features.items()
-                       if feature.get("scoring_mode") in ("hybrid_lr", "hybrid_knn")}
-        picked = apply_exploration(picked, scored, uncertainty, slots=slots,
-                                   eligible=lambda row: facts[row.id]["is_high_quality"],
-                                   caps=snapshot["section_budgets"],
-                                   catch_up=bool(snapshot["catch_up"]), score_features=features,
-                                   settings=SimpleNamespace(**frozen_settings), selection_facts=facts)
     order_policy = snapshot.get("reading_order_policy", "score")
     if order_policy not in {"score", "selection_priority"}:
         raise IncompleteReplay("unknown reading order policy")

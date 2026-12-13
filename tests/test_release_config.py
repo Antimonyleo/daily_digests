@@ -39,16 +39,44 @@ def test_private_agent_files_are_ignored_and_not_present_in_release_tree():
     assert not (ROOT / "docs" / "ranking-research-2026-05-18.md").exists()
 
 
-def test_example_config_keeps_live_citation_enrichment_opt_in():
+def test_example_config_matches_setting_defaults():
     example = dotenv_values(ROOT / ".env.example")
     fields = Settings.model_fields
 
-    assert str(example["CITATION_ENRICHMENT"]).lower() == "false"
-    assert fields["citation_enrichment"].default is False
     assert (
         float(example["LOW_IMPACT_RELEVANCE_FLOOR"])
         == fields["low_impact_relevance_floor"].default
     )
+
+
+RETIRED_RANKING_KEYS = {
+    "SCORING_MODE": "hybrid_lr",
+    "EXPLORATION_SLOTS": "2",
+    "CITATION_ENRICHMENT": "true",
+    "CITATION_POLITE_EMAIL": "reader@example.invalid",
+    "VENUE_QUALITY_WEIGHT": "0.5",
+    "CONTRIBUTION_ORDER_STRENGTH": "0.04",
+    "WITHIN_DAY_DEDUPE": "true",
+    "WITHIN_DAY_DEDUPE_THRESHOLD": "0.9",
+    "VENUE_RELEVANCE_CREDIT": "0.3",
+    "ADAPTIVE_RELEVANCE_FLOOR": "false",
+}
+
+
+def test_retired_ranking_keys_in_an_old_env_are_ignored(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("".join(f"{key}={value}\n" for key, value in RETIRED_RANKING_KEYS.items()))
+    for key, value in RETIRED_RANKING_KEYS.items():
+        monkeypatch.setenv(key, value)
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.low_impact_relevance_floor == Settings.model_fields["low_impact_relevance_floor"].default
+    for key in RETIRED_RANKING_KEYS:
+        assert key.lower() not in Settings.model_fields
+        assert not hasattr(settings, key.lower())
+    example = dotenv_values(ROOT / ".env.example")
+    assert not set(RETIRED_RANKING_KEYS) & set(example)
 
 
 def test_example_profile_respects_ten_core_topic_limit():

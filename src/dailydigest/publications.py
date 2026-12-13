@@ -107,6 +107,14 @@ def _article_doi(value: str) -> str | None:
     return None
 
 
+def derive_doi(row) -> str | None:
+    """Return the record's own DOI from its URL, external id or stored metadata."""
+    for attr in ("url", "external_id"):
+        if doi := article_doi(_get(row, attr)):
+            return doi
+    return article_doi(_metadata(row).get("doi"))
+
+
 def recorded_version_links(payload) -> list[dict]:
     """Read explicit edition links from decoded metadata or an archived features row."""
     if isinstance(payload, str):

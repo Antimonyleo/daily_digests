@@ -27,18 +27,6 @@ def test_browser_run_requires_an_explicit_start_and_consistent_compute_notice(mo
     assert '<main' in html
 
 
-def test_learning_line_does_not_claim_ready_when_legacy_weights_are_missing(monkeypatch):
-    from dailydigest import config, votes
-    from dailydigest.rank import ranker
-    monkeypatch.setattr(votes, '_latest_vote_values', lambda: {i: 1 if i % 2 else -1 for i in range(30)})
-    monkeypatch.setattr(config, 'resolve_scoring_mode', lambda _settings: 'hybrid_lr')
-    monkeypatch.setattr(ranker, 'get_lr_ranker', lambda: None)
-    status = votes.lr_training_status()
-    assert status['training_status'] == 'model_missing'
-    assert 'unavailable' in status['learning_message']
-    assert '0 to unlock' not in status['learning_message']
-
-
 def test_first_setup_error_does_not_reintroduce_a_dead_back_link(monkeypatch, tmp_path):
     import asyncio
     from dailydigest import web

@@ -1,9 +1,9 @@
-"""Cosine + LR ranker with downweight penalties and per-section caps.
+"""Cosine + graded-kNN ranker with downweight penalties and per-section caps.
 
 The public callable :func:`score_items` is the single entry point used by
-the pipeline. Internally it routes between the cosine baseline and the
-hybrid cosine+LR scorer when an :class:`LRRanker` and >=30 votes are
-available.
+the pipeline. Internally it routes between the cosine baseline (fewer than
+``MIN_VOTES_FOR_LR`` signed votes) and the hybrid scorer that fuses the
+quality-adjusted topic score with the graded kNN vote preference.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ import logging
 import math
 from collections.abc import Mapping
 from datetime import UTC
-from pathlib import Path
-from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -112,281 +110,8 @@ def _scored_sort_key(pair: tuple[ItemRow, float]) -> tuple:
     return (-score, identity)
 
 
-def _lr_weights_path() -> Path:
-    from ..config import get_settings
-    return Path(get_settings().db_path).parent / "lr_ranker.npz"
-
-
-def _current_feature_schema() -> tuple[str, int]:
-    from ..votes import LR_FEATURE_DIM, LR_FEATURE_SCHEMA_VERSION
-
-    return LR_FEATURE_SCHEMA_VERSION, LR_FEATURE_DIM
-
-
-def _npz_scalar(data: Any, key: str) -> Any:
-    value = np.asarray(data[key])
-    if value.size == 0:
-        raise ValueError(f"{key} is empty")
-    return value.reshape(-1)[0]
-
-
-def _schema_version_from_npz(data: Any, key: str = "feature_schema_version") -> str:
-    version = _npz_scalar(data, key)
-    if isinstance(version, bytes):
-        return version.decode("utf-8")
-    return str(version)
-
-
 def _item_text(row: ItemRow) -> str:
     return item_text(row)
-
-
-# --------------------------------------------------------------------------- #
-# LR ranker
-# --------------------------------------------------------------------------- #
-
-
-class LRRanker:
-    """Logistic-regression scorer over title+abstract embeddings.
-
-    Trained on votes (+1 / -1). ``score`` returns ``predict_proba(...)[:, 1]``
-    (probability of an "up" vote).
-    """
-
-    def __init__(self) -> None:
-        self.coef_: np.ndarray | None = None
-        self.intercept_: float | None = None
-        # Per-feature standardization (z-score) fitted on the training set and
-        # reapplied at inference, so every engineered feature enters the model on
-        # a common scale — L2 regularization stays even and no single raw-unit
-        # feature can dominate / blow up its coefficient.
-        self.mean_: np.ndarray | None = None
-        self.scale_: np.ndarray | None = None
-        self._classes: np.ndarray | None = None
-        self._sk_model = None  # cached fitted sklearn model (when available)
-
-    # ---- training -----------------------------------------------------------
-
-    def fit(self, X: np.ndarray, y: np.ndarray, *, persist: bool = True) -> None:
-        from sklearn.linear_model import LogisticRegression
-        from ..votes import FEEDBACK_SEMANTICS_VERSION, feedback_reasons_signature
-
-        reason_signature = feedback_reasons_signature()
-        X = np.asarray(X, dtype=np.float32)
-        y = np.asarray(y).astype(np.int32)
-        # sklearn requires at least 2 classes.
-        if np.unique(y).size < 2:
-            raise ValueError("LRRanker.fit needs both +1 and -1 examples")
-
-        feature_schema_version, feature_dim = _current_feature_schema()
-        actual_dim = int(X.shape[1]) if X.ndim == 2 else -1
-        if actual_dim != feature_dim:
-            raise ValueError(
-                "LRRanker.fit expected "
-                f"{feature_dim} features for schema {feature_schema_version}, "
-                f"got {actual_dim}"
-            )
-
-        # Standardize features (z-score) before fitting. Guard near-constant
-        # columns (std≈0) with scale=1 to avoid amplifying inference noise.
-        mean = X.mean(axis=0)
-        scale = X.std(axis=0)
-        scale = np.where(scale < 1e-6, 1.0, scale).astype(np.float32)
-        mean = mean.astype(np.float32)
-        Xs = (X - mean) / scale
-
-        # Stronger L2 than before (C=0.3, was 0.5–1.0). With the de-confounded,
-        # standardized feature set this keeps coefficients bounded (~1.5) and
-        # prevents the sigmoid saturation / sign-flips seen with the old v4 set.
-        C = 0.3
-        clf = LogisticRegression(
-            C=C, max_iter=2000, class_weight="balanced", random_state=0
-        )
-        clf.fit(Xs, y)
-        # Serve exclusively through the manual standardized path so train==serve
-        # regardless of whether we scored in-process or from reloaded weights.
-        self._sk_model = None
-        self._classes = clf.classes_.astype(np.int32)
-        self.coef_ = clf.coef_.astype(np.float32, copy=False)
-        self.intercept_ = float(clf.intercept_[0])
-        self.mean_ = mean
-        self.scale_ = scale
-
-        if not persist:
-            # In-memory fit only (e.g. benchmarks/experiments). Never touch the
-            # production model artifact.
-            return
-
-        target = _lr_weights_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".npz.tmp")
-        with tmp.open("wb") as f:
-            np.savez(
-                f,
-                coef=self.coef_,
-                intercept=np.asarray([self.intercept_], dtype=np.float32),
-                feature_mean=self.mean_,
-                feature_scale=self.scale_,
-                classes=self._classes,
-                feature_dim=np.asarray([feature_dim], dtype=np.int32),
-                feature_schema_version=np.asarray([feature_schema_version]),
-                feedback_semantics_version=np.asarray([FEEDBACK_SEMANTICS_VERSION]),
-                feedback_reasons_signature=np.asarray([reason_signature]),
-            )
-        tmp.replace(target)
-        logger.info("LRRanker: saved weights to %s", target)
-
-    # ---- persistence --------------------------------------------------------
-
-    def load(self) -> bool:
-        path = _lr_weights_path()
-        if not path.exists():
-            return False
-        try:
-            from ..votes import FEEDBACK_SEMANTICS_VERSION, feedback_reasons_signature
-
-            feature_schema_version, feature_dim = _current_feature_schema()
-            with np.load(path, allow_pickle=False) as data:
-                coef = data["coef"].astype(np.float32, copy=False)
-                intercept = float(data["intercept"][0])
-                classes = (
-                    data["classes"].astype(np.int32)
-                    if "classes" in data.files
-                    else np.asarray([-1, 1], dtype=np.int32)
-                )
-
-                if "feature_schema_version" not in data.files:
-                    logger.warning(
-                        "LRRanker: stale weights missing feature_schema_version; "
-                        "will retrain"
-                    )
-                    return False
-                saved_schema_version = _schema_version_from_npz(data)
-                if saved_schema_version != feature_schema_version:
-                    logger.warning(
-                        "LRRanker: stale weights (feature_schema_version=%r, "
-                        "expected=%r); will retrain",
-                        saved_schema_version,
-                        feature_schema_version,
-                    )
-                    return False
-
-                if (
-                    "feedback_semantics_version" not in data.files
-                    or _schema_version_from_npz(data, "feedback_semantics_version")
-                    != FEEDBACK_SEMANTICS_VERSION
-                ):
-                    logger.warning("LRRanker: ignoring weights from an incompatible feedback policy")
-                    return False
-
-                if (
-                    "feedback_reasons_signature" not in data.files
-                    or _schema_version_from_npz(data, "feedback_reasons_signature")
-                    != feedback_reasons_signature()
-                ):
-                    logger.warning("LRRanker: ignoring weights trained before feedback reasons changed")
-                    return False
-
-                if "feature_dim" not in data.files:
-                    logger.warning("LRRanker: stale weights missing feature_dim; will retrain")
-                    return False
-                saved_dim = int(_npz_scalar(data, "feature_dim"))
-                actual_dim = int(coef.shape[1] if coef.ndim > 1 else coef.shape[0])
-                if saved_dim != feature_dim or actual_dim != feature_dim:
-                    logger.warning(
-                        "LRRanker: stale weights (dim=%d, coef_dim=%d, expected=%d); "
-                        "will retrain",
-                        saved_dim,
-                        actual_dim,
-                        feature_dim,
-                    )
-                    return False
-
-                if "feature_mean" not in data.files or "feature_scale" not in data.files:
-                    logger.warning(
-                        "LRRanker: stale weights missing standardization params; "
-                        "will retrain"
-                    )
-                    return False
-                mean = data["feature_mean"].astype(np.float32, copy=False)
-                scale = data["feature_scale"].astype(np.float32, copy=False)
-
-            self.coef_ = coef
-            self.intercept_ = intercept
-            self.mean_ = mean
-            self.scale_ = scale
-            self._classes = classes
-            self._sk_model = None
-            return True
-        except Exception as e:  # noqa: BLE001
-            logger.warning("LRRanker: failed to load weights: %s", e)
-            return False
-
-    # ---- inference ----------------------------------------------------------
-
-    def decision_function(self, embeddings: np.ndarray) -> np.ndarray:
-        """Raw standardized margin (logit z) for the positive class.
-
-        Use this — NOT :meth:`score` — for *ranking*. The retrieved pool is
-        pre-filtered to be relevant, so the sigmoid saturates: hundreds of items
-        map to prob==1.0 (float precision) and become tied, destroying the LR's
-        discrimination exactly at the top of the list. The logit is monotone with
-        the probability but keeps every item distinct, so RRF can rank on it.
-        """
-        if self.coef_ is None or self.intercept_ is None:
-            raise RuntimeError("LRRanker is not fitted; call fit() or load() first")
-        # Standardize with the persisted train-set mean/scale. sklearn's binary LR
-        # stores coef/intercept oriented for class_[1] (the positive class). Using
-        # the standardized manual path for BOTH freshly-fit and reloaded models
-        # guarantees train==serve.
-        x = embeddings.astype(np.float32, copy=False)
-        if self.mean_ is not None and self.scale_ is not None:
-            x = (x - self.mean_) / self.scale_
-        return (x @ self.coef_.reshape(-1) + np.float32(self.intercept_)).astype(
-            np.float32, copy=False
-        )
-
-    def score(self, embeddings: np.ndarray) -> np.ndarray:
-        """Positive-class probability (sigmoid of the margin). For DISPLAY/thresholds;
-        rank with :meth:`decision_function` instead (see its docstring)."""
-        z = self.decision_function(embeddings)
-        prob_pos = 1.0 / (1.0 + np.exp(-z))
-        return prob_pos.astype(np.float32, copy=False)
-
-
-# Module-level singleton + load cache. ``None`` = not yet attempted; ``False``
-# = attempted and unavailable; otherwise the loaded ranker instance.
-_LR_SINGLETON: LRRanker | None | bool = None
-_LR_LOCK = Lock()
-
-
-def get_lr_ranker() -> LRRanker | None:
-    """Return a loaded LRRanker singleton, or ``None`` if weights missing."""
-    global _LR_SINGLETON
-    if _LR_SINGLETON is False:
-        if not _lr_weights_path().exists():
-            return None
-        _LR_SINGLETON = None
-    if isinstance(_LR_SINGLETON, LRRanker):
-        return _LR_SINGLETON
-    with _LR_LOCK:
-        if _LR_SINGLETON is False:
-            return None
-        if isinstance(_LR_SINGLETON, LRRanker):
-            return _LR_SINGLETON
-        ranker = LRRanker()
-        if ranker.load():
-            _LR_SINGLETON = ranker
-            return ranker
-        _LR_SINGLETON = False
-        return None
-
-
-def reset_lr_cache() -> None:
-    """Drop the cached LR ranker (used after retraining)."""
-    global _LR_SINGLETON
-    with _LR_LOCK:
-        _LR_SINGLETON = None
 
 
 def _vote_count() -> int:
@@ -796,11 +521,10 @@ def score_items_with_features(
     if not items:
         return [], {}
 
-    from ..config import get_settings, resolve_scoring_mode
     from ..votes import MIN_VOTES_FOR_LR
 
-    mode = resolve_scoring_mode(get_settings())
-    if mode == "cosine" or _vote_count() < MIN_VOTES_FOR_LR:
+    mode = "hybrid_knn"
+    if _vote_count() < MIN_VOTES_FOR_LR:
         # That path drops skipped entries itself; doing it here too ran every
         # text rule twice.
         return _cosine_score_items_with_features(
@@ -826,26 +550,13 @@ def score_items_with_features(
         prepare_quality(items, cosine)
 
     try:
-        if mode == "hybrid_lr":
-            lr = get_lr_ranker()
-            if lr is None:
-                raise RuntimeError("SCORING_MODE=hybrid_lr but no trained weights")
-            from ..votes import _build_item_features
+        from ..votes import knn_preference_scores
 
-            matrix = _build_item_features(
-                items,
-                profile_vec if profile_vec.ndim == 2 else profile_vec.reshape(1, -1),
-            )
-            fusion_signal = lr.decision_function(matrix)
-            display = lr.score(matrix)
-        else:
-            from ..votes import knn_preference_scores
-
-            fusion_signal = knn_preference_scores(items)
-            # Display/uncertainty scale: [-1, 1] -> [0, 1]. NOTE this is NOT a
-            # calibrated probability and its median sits near 0.33, so 0.5 is not
-            # a "no signal" midpoint (see the exploration-slot note in pipeline).
-            display = ((fusion_signal + 1.0) / 2.0).astype(np.float32)
+        fusion_signal = knn_preference_scores(items)
+        # Display scale: [-1, 1] -> [0, 1]. NOTE this is NOT a calibrated
+        # probability and its median sits near 0.33, so 0.5 is not a
+        # "no signal" midpoint.
+        display = ((fusion_signal + 1.0) / 2.0).astype(np.float32)
         fusion_signal = np.asarray(fusion_signal, dtype=np.float32)
         display = np.asarray(display, dtype=np.float32)
         if (
@@ -909,7 +620,7 @@ def score_items(
     downweight_terms: list[str],
     reason_penalty_map: Mapping[Any, float] | None = None,
 ) -> list[tuple[ItemRow, float]]:
-    """Public scorer. Routes through hybrid LR when available, else cosine."""
+    """Public scorer. Routes through the hybrid kNN scorer when enough votes exist, else cosine."""
     return score_items_lr(items, profile_vec, downweight_terms, reason_penalty_map)
 
 
@@ -1132,12 +843,6 @@ def _pick_research_balanced(
         # Zero remains an absolute exclusion; no slot is reserved.
         max_low_impact = min(cap, max(1, int(cap * _low_impact_frac))) if _low_impact_frac > 0 else 0
         low_impact_floor = float(_s.low_impact_relevance_floor)
-        # The calibrator is trained on final scores, so it is valid only for
-        # legacy callers that do not provide raw topic snapshots.
-        if score_features is None and getattr(_s, "adaptive_relevance_floor", False):
-            from .calibrate import adaptive_relevance_floor as _adaptive_floor
-
-            low_impact_floor = _adaptive_floor(low_impact_floor)
     except Exception:  # noqa: BLE001
         max_low_impact = max(1, cap // 6)
         low_impact_floor = 0.72
@@ -1362,69 +1067,3 @@ def _apply_final_score_cutoff(
 
 def _available(scored: list[tuple[ItemRow, float]], predicate) -> int:
     return sum(1 for row, _score in scored if predicate(row))
-
-
-def apply_exploration(
-    picked: list[tuple[ItemRow, float]],
-    candidates: list[tuple[ItemRow, float]],
-    uncertainty: Mapping[int, float],
-    *,
-    slots: int,
-    eligible,
-    caps: Mapping[str, int] | None = None,
-    catch_up: bool = False,
-    score_features: ScoreFeatureMap | None = None,
-    settings: Any | None = None,
-    selection_facts: Mapping[int, Mapping[str, Any]] | None = None,
-) -> list[tuple[ItemRow, float]]:
-    """Swap the lowest-scored picked research items for high-uncertainty ones.
-
-    Active learning: surfacing the items the learned ranker is least sure about
-    (uncertainty near 1.0) yields the most informative votes. Only research items
-    are touched, and only ``eligible`` (high-quality) unselected candidates are
-    eligible. Serving callers supply the frozen selection controls so every
-    proposed swap must still satisfy the actual picker, including source caps
-    and final-score floors. Invalid candidates do not consume exploration slots.
-    """
-    if slots <= 0:
-        return picked
-
-    picked_keys = {_row_feature_key(row) for row, _ in picked}
-    pool = [
-        (row, score)
-        for row, score in candidates
-        if (row.section or "") == "research"
-        and _row_feature_key(row) not in picked_keys
-        and eligible(row)
-        and _row_feature_key(row) in uncertainty
-    ]
-    if not pool:
-        return picked
-    # Most-uncertain first.
-    pool.sort(key=lambda t: uncertainty[_row_feature_key(t[0])], reverse=True)
-
-    # Lowest-scored research picks are the replacement candidates.
-    research_idx = [i for i, (row, _) in enumerate(picked) if (row.section or "") == "research"]
-    research_idx.sort(key=lambda i: picked[i][1])  # ascending score
-
-    out = list(picked)
-    swapped = 0
-    for candidate in pool:
-        if swapped >= min(slots, len(research_idx)):
-            break
-        proposal = list(out)
-        proposal[research_idx[swapped]] = candidate
-        if caps is not None:
-            checked = pick_top_per_section(
-                proposal, dict(caps), catch_up=catch_up, score_features=score_features,
-                settings=settings, selection_facts=selection_facts,
-            )
-            # Reuse the serving constraints instead of maintaining a second
-            # approximation of quality/frequency/source/final-score rules.
-            expected = {_row_feature_key(row) for row, _ in proposal}
-            accepted = {_row_feature_key(row) for row, _ in checked}
-            if len(checked) != len(proposal) or accepted != expected:
-                continue
-        out = proposal
-        swapped += 1
-    return out

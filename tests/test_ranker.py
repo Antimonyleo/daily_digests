@@ -13,9 +13,7 @@ import pytest
 
 from dailydigest.rank.ranker import (
     DOWNWEIGHT_PENALTY,
-    LRRanker,
     _apply_quality_adjustments_with_features,
-    _lr_weights_path,
     _cosine_score_items,
     pick_top_per_section,
     score_items,
@@ -78,12 +76,6 @@ def _make_selectable_row(
 def _profile_vec(dim: int = 3) -> np.ndarray:
     v = np.ones(dim, dtype=np.float32)
     return v / np.linalg.norm(v)
-
-
-def _current_lr_schema() -> tuple[str, int]:
-    from dailydigest.votes import LR_FEATURE_DIM, LR_FEATURE_SCHEMA_VERSION
-
-    return LR_FEATURE_SCHEMA_VERSION, LR_FEATURE_DIM
 
 
 def test_quality_adjustments_clip_after_freshness_bonus(monkeypatch):
@@ -382,8 +374,8 @@ class TestScoreItems:
         assert isinstance(scored, list)
         assert all(isinstance(row, MagicMock) and isinstance(s, float) for row, s in scored)
 
-    def test_no_lr_weights_uses_cosine(self):
-        # Without an lr_ranker.npz file, score_items falls back to cosine.
+    def test_without_votes_uses_cosine(self):
+        # With no votes recorded, score_items falls back to cosine.
         # Result should still be sorted descending.
         items = [_make_row(f"item{i}", "research") for i in range(4)]
         scored = score_items(items, _profile_vec(3), [])
@@ -479,46 +471,6 @@ class TestHybridKnnServing:
         assert payload["learned_score"] == pytest.approx(0.95)
         assert features[100]["learned_score"] == pytest.approx(0.25)
 
-    def test_scoring_mode_cosine_disables_the_learned_leg(self, monkeypatch):
-        """SCORING_MODE is the rollback switch; cosine must ignore preference."""
-        import numpy as np
-
-        from dailydigest.rank import ranker as ranker_mod
-        from dailydigest import votes as votes_mod
-
-        items = [
-            _make_row("Loved subtopic paper", "research", "About the loved subtopic."),
-            _make_row("Boring subtopic paper", "research", "About the boring subtopic."),
-        ]
-        for i, it in enumerate(items):
-            it.id = 200 + i
-
-        monkeypatch.setattr(ranker_mod, "_vote_count", lambda: 999)
-        # Synthetic ids are not in the DB; keep the embedding cache out of it.
-        monkeypatch.setattr(
-            ranker_mod,
-            "embed_item_rows",
-            lambda rows: np.ones((len(rows), 4), dtype=np.float32),
-        )
-        # Imported inside the function, so patch it on the config module.
-        from dailydigest import config as config_mod
-
-        monkeypatch.setattr(
-            config_mod, "resolve_scoring_mode", lambda _settings: "cosine"
-        )
-        called = []
-        monkeypatch.setattr(
-            votes_mod,
-            "knn_preference_scores",
-            lambda rows, k=8: called.append(1) or np.zeros(len(rows), np.float32),
-        )
-
-        _scored, features = ranker_mod.score_items_with_features(
-            items, _profile_vec(4), []
-        )
-        assert not called, "cosine mode must not consult the preference memory"
-        assert features[200]["scoring_mode"] == "cosine"
-
 
 class TestPreprintDiversity:
     def test_one_preprint_server_cannot_take_the_whole_preprint_quota(self):
@@ -604,189 +556,6 @@ class TestPreprintDiversity:
             "the ceiling is not actually configurable"
         )
         assert tight <= math.ceil(11 * 0.20) + 1
-
-
-class TestLRRankerPersistence:
-    def test_fit_writes_loadable_npz(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-
-        config_mod.reload_settings()
-        feature_schema_version, feature_dim = _current_lr_schema()
-        # Schema-width-agnostic separable dataset: column 0 (cosine) separates the
-        # two classes, other columns carry mild noise so standardization has a
-        # non-degenerate scale on every feature.
-        rng = np.random.default_rng(0)
-        X = rng.uniform(0.0, 0.2, size=(8, feature_dim)).astype(np.float32)
-        y = np.asarray([1, 1, 1, 1, -1, -1, -1, -1], dtype=np.float32)
-        X[y > 0, 0] += 0.7  # high cosine -> positive class
-        assert X.shape[1] == feature_dim
-
-        ranker = LRRanker()
-        ranker.fit(X, y)
-
-        assert _lr_weights_path().exists()
-        with np.load(_lr_weights_path()) as data:
-            from dailydigest.votes import FEEDBACK_SEMANTICS_VERSION
-
-            assert str(data["feature_schema_version"][0]) == feature_schema_version
-            assert str(data["feedback_semantics_version"][0]) == FEEDBACK_SEMANTICS_VERSION
-            assert int(data["feature_dim"][0]) == feature_dim
-            # Standardization params must be persisted so serve == train.
-            assert data["feature_mean"].shape == (feature_dim,)
-            assert data["feature_scale"].shape == (feature_dim,)
-        loaded = LRRanker()
-        assert loaded.load() is True
-        # Reloaded scores must match the freshly-fit model exactly.
-        np.testing.assert_allclose(loaded.score(X), ranker.score(X), rtol=1e-5, atol=1e-6)
-        assert loaded.score(X).shape == (8,)
-
-    def test_fit_persist_false_does_not_touch_artifact(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-
-        config_mod.reload_settings()
-        _feature_schema_version, feature_dim = _current_lr_schema()
-        rng = np.random.default_rng(0)
-        X = rng.uniform(0.0, 0.2, size=(8, feature_dim)).astype(np.float32)
-        y = np.asarray([1, 1, 1, 1, -1, -1, -1, -1], dtype=np.float32)
-        X[y > 0, 0] += 0.7  # high cosine -> positive class
-
-        target = _lr_weights_path()
-        assert not target.exists()
-
-        # persist=False fits in memory but must NOT write the artifact.
-        ranker = LRRanker()
-        ranker.fit(X, y, persist=False)
-        assert ranker.coef_ is not None
-        assert ranker.score(X).shape == (8,)
-        assert not target.exists()
-
-        # A subsequent persist=True (default) fit must write the artifact.
-        LRRanker().fit(X, y)
-        assert target.exists()
-
-        # persist=False must not modify an already-present artifact.
-        before = target.read_bytes()
-        LRRanker().fit(X, y, persist=False)
-        assert target.read_bytes() == before
-
-    def test_decision_function_breaks_ties_the_saturated_probability_hides(self):
-        # The retrieved pool is pre-filtered to be relevant, so predict_proba
-        # saturates: many items map to prob==1.0 (float precision) and tie.
-        # decision_function (the logit) must stay strictly monotone with the
-        # margin so RRF can still rank them. Regression for the fusion using the
-        # LR margin, not the probability.
-        ranker = LRRanker()
-        ranker.coef_ = np.array([[4.0, 0.5]], dtype=np.float32)
-        ranker.intercept_ = 10.0  # push everything deep into saturation
-        ranker.mean_ = np.zeros(2, dtype=np.float32)
-        ranker.scale_ = np.ones(2, dtype=np.float32)
-        X = np.array([[1.0, 0.0], [1.1, 0.0], [1.2, 0.0], [1.3, 0.0]], dtype=np.float32)
-        probs = ranker.score(X)
-        margins = ranker.decision_function(X)
-        # Probabilities collapse to a near-constant (saturated) block...
-        assert np.ptp(probs) < 1e-3
-        # ...but the margin strictly increases, preserving the ranking.
-        assert np.all(np.diff(margins) > 0)
-
-    def test_legacy_nine_dim_weights_without_schema_are_rejected(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-
-        config_mod.reload_settings()
-        path = _lr_weights_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            path,
-            coef=np.ones((1, 9), dtype=np.float32),
-            intercept=np.asarray([0.0], dtype=np.float32),
-            classes=np.asarray([-1, 1], dtype=np.int32),
-            feature_dim=np.asarray([9], dtype=np.int32),
-        )
-
-        assert LRRanker().load() is False
-
-    def test_mismatched_feature_schema_is_rejected(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-
-        config_mod.reload_settings()
-        _, feature_dim = _current_lr_schema()
-        path = _lr_weights_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            path,
-            coef=np.ones((1, feature_dim), dtype=np.float32),
-            intercept=np.asarray([0.0], dtype=np.float32),
-            classes=np.asarray([-1, 1], dtype=np.int32),
-            feature_dim=np.asarray([feature_dim], dtype=np.int32),
-            feature_schema_version=np.asarray(["old_schema"]),
-        )
-
-        assert LRRanker().load() is False
-
-    def test_current_feature_schema_weights_load(self, tmp_path, monkeypatch):
-        from dailydigest.votes import FEEDBACK_SEMANTICS_VERSION, feedback_reasons_signature
-
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-
-        config_mod.reload_settings()
-        feature_schema_version, feature_dim = _current_lr_schema()
-        coef = np.zeros((1, feature_dim), dtype=np.float32)
-        coef[0, 0] = 1.0
-        path = _lr_weights_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            path,
-            coef=coef,
-            intercept=np.asarray([0.0], dtype=np.float32),
-            feature_mean=np.zeros(feature_dim, dtype=np.float32),
-            feature_scale=np.ones(feature_dim, dtype=np.float32),
-            classes=np.asarray([-1, 1], dtype=np.int32),
-            feature_dim=np.asarray([feature_dim], dtype=np.int32),
-            feature_schema_version=np.asarray([feature_schema_version]),
-            feedback_semantics_version=np.asarray([FEEDBACK_SEMANTICS_VERSION]),
-            feedback_reasons_signature=np.asarray([feedback_reasons_signature()]),
-        )
-
-        loaded = LRRanker()
-        assert loaded.load() is True
-        scores = loaded.score(np.zeros((2, feature_dim), dtype=np.float32))
-        assert scores.shape == (2,)
-
-    def test_missing_weight_cache_rechecks_when_weights_appear(self, tmp_path, monkeypatch):
-        from dailydigest.votes import FEEDBACK_SEMANTICS_VERSION, feedback_reasons_signature
-
-        monkeypatch.setenv("DB_PATH", str(tmp_path / "digest.db"))
-        from dailydigest import config as config_mod
-        from dailydigest.rank import ranker as ranker_mod
-
-        config_mod.reload_settings()
-        ranker_mod._LR_SINGLETON = False
-        feature_schema_version, feature_dim = _current_lr_schema()
-        coef = np.zeros((1, feature_dim), dtype=np.float32)
-        coef[0, 0] = 1.0
-        path = _lr_weights_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            path,
-            coef=coef,
-            intercept=np.asarray([0.0], dtype=np.float32),
-            feature_mean=np.zeros(feature_dim, dtype=np.float32),
-            feature_scale=np.ones(feature_dim, dtype=np.float32),
-            classes=np.asarray([-1, 1], dtype=np.int32),
-            feature_dim=np.asarray([feature_dim], dtype=np.int32),
-            feature_schema_version=np.asarray([feature_schema_version]),
-            feedback_semantics_version=np.asarray([FEEDBACK_SEMANTICS_VERSION]),
-            feedback_reasons_signature=np.asarray([feedback_reasons_signature()]),
-        )
-
-        try:
-            assert ranker_mod.get_lr_ranker() is not None
-        finally:
-            ranker_mod.reset_lr_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -1207,13 +976,12 @@ def test_empty_fusion_is_finite():
 @pytest.mark.parametrize("vote_count", [0, 1, 2, 3, 29, 30, 100])
 def test_public_scorer_no_signal_order_and_cold_start(monkeypatch, vote_count):
     from itertools import permutations
-    from dailydigest import config, votes
+    from dailydigest import votes
     from dailydigest.rank import ranker
 
     items = [_make_row(f"Paper {i}") for i in (3, 1, 2)]
     for item, item_id in zip(items, (3, 1, 2), strict=True):
         item.id = item_id
-    monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "hybrid_knn")
     monkeypatch.setattr(ranker, "_vote_count", lambda: vote_count)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([
         [{1: 0.9, 2: 0.6, 3: 0.2}[row.id]] for row in rows
@@ -1234,13 +1002,12 @@ def test_public_scorer_no_signal_order_and_cold_start(monkeypatch, vote_count):
 
 
 def test_public_scorer_true_ties_use_item_id(monkeypatch):
-    from dailydigest import config
     from dailydigest.rank import ranker
 
     items = [_make_row("same") for _ in range(3)]
     for item, item_id in zip(items, (3, 1, 2), strict=True):
         item.id = item_id
-    monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "cosine")
+    monkeypatch.setattr(ranker, "_vote_count", lambda: 0)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.ones((len(rows), 3)))
     scored, _features = ranker.score_items_with_features(items, _profile_vec(), [])
     assert [row.id for row, _score in scored] == [1, 2, 3]
@@ -1278,11 +1045,10 @@ def test_weighted_fusion_endpoints_and_invalid_weight():
 
 @pytest.mark.parametrize("preference", [np.array([np.nan, 1]), np.ones((2, 1)), np.ones(1)])
 def test_public_scorer_invalid_preference_falls_back(monkeypatch, preference):
-    from dailydigest import config, votes
+    from dailydigest import votes
     from dailydigest.rank import ranker
 
     items = [_make_row("lower"), _make_row("higher")]
-    monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "hybrid_knn")
     monkeypatch.setattr(ranker, "_vote_count", lambda: 30)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([[0.2], [0.9]]))
     monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base, **_: base)
@@ -1295,11 +1061,10 @@ def test_public_scorer_invalid_preference_falls_back(monkeypatch, preference):
 
 
 def test_preference_fusion_preserves_quality_and_explicit_penalties(monkeypatch):
-    from dailydigest import config, votes
+    from dailydigest import votes
     from dailydigest.rank import ranker
 
     items = [_make_row("avoided paper"), _make_row("good paper"), _make_row("ordinary paper")]
-    monkeypatch.setattr(config, "resolve_scoring_mode", lambda _settings: "hybrid_knn")
     monkeypatch.setattr(ranker, "_vote_count", lambda: 30)
     monkeypatch.setattr(ranker, "embed_item_rows", lambda rows: np.array([[0.9], [0.8], [0.7]]))
     monkeypatch.setattr(ranker, "quality_adjusted_score", lambda _row, base, **_: base)
