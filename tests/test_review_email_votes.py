@@ -193,37 +193,3 @@ def test_inbound_passes_sent_snapshot_scope_and_leaves_unknown_reply_unread(monk
     assert calls == [('+R3', DIGEST, FIRST_RUN, True)]
     assert acknowledgements == [False]
     assert result['votes_unknown'] == 1
-
-
-def test_pipeline_freezes_labels_only_after_confirmed_send(desk, monkeypatch):
-    from types import SimpleNamespace
-    import numpy as np
-    from dailydigest import pipeline
-
-    monkeypatch.setenv('RESEND_API_KEY', 'fixture-key')
-    monkeypatch.setenv('DIGEST_TO', 'reader@example.test')
-    config.reload_settings()
-    with store.session_scope() as session:
-        row = session.get(store.ItemRow, desk[0])
-        row.source = 'Nature'
-        row.title = 'Engineered molecular assembly with validated function'
-        row.abstract = 'Methods and results describe a validated primary research study. ' * 10
-        session.expunge(row)
-    monkeypatch.setattr(pipeline, '_digest_id', lambda: DIGEST)
-    monkeypatch.setattr(pipeline, 'ingest_all', lambda **kwargs: 0)
-    monkeypatch.setattr(pipeline, 'load_profile', lambda: SimpleNamespace(bio='', keywords=[], downweight=[]))
-    monkeypatch.setattr(pipeline, 'build_profile_matrix', lambda profile: np.zeros((1, 3)))
-    monkeypatch.setattr(pipeline, 'recent_items', lambda **kwargs: [row])
-    monkeypatch.setattr(pipeline, 'score_items', lambda items, *args, **kwargs: [(items[0], 0.9)])
-    monkeypatch.setattr(pipeline, 'pick_top_per_section', lambda scored, *args, **kwargs: scored)
-    monkeypatch.setattr(pipeline, 'summarize_items', lambda rows, **kwargs: {desk[0]: 'Fixture summary.'})
-    subjects = []
-    monkeypatch.setattr(pipeline, 'send_digest', lambda html, subject, **kwargs: subjects.append(subject) or True)
-
-    assert pipeline.run_all(dry_run=False) == DIGEST
-    assert len(subjects) == 1
-    match = inbound._RUN_IN_SUBJECT_RE.search(subjects[0])
-    assert match
-    store.write_digest(DIGEST, [('R1', desk[1])])
-    assert votes.record_votes('+R1', DIGEST, run_id=match.group(1), sent_only=True)['up'] == 1
-    assert votes.get_vote_value(desk[0]) == 1

@@ -179,7 +179,6 @@ def test_normal_brew_annotates_after_reading_mode_and_captures_evidence(tmp_path
     monkeypatch.setattr(pipeline, "_annotate_research_evidence", annotate)
     monkeypatch.setattr(snapshot, "build_ranking_snapshot", capture)
     monkeypatch.setattr(pipeline, "summarize_items", lambda rows, **_kwargs: {int(row.id): "Summary." for row in rows})
-    monkeypatch.setattr(pipeline, "send_digest", lambda *_args, **_kwargs: False)
     pipeline.run_all(dry_run=True, reading_mode="minimal")
     stages = [stage for stage, _ids in observed]
     assert stages.index("reading_mode") < stages.index("annotation") < stages.index("snapshot")

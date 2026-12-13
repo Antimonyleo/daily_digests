@@ -97,7 +97,6 @@ def test_priority_is_persisted_as_the_visible_digest_order(monkeypatch):
                         ([(first, .8), (preferred, .79)], features))
     monkeypatch.setattr(pipeline.get_settings(), 'within_day_dedupe', False)
     monkeypatch.setattr(pipeline, 'summarize_items', lambda items, **kwargs: {r.id: 'Measured result.' for r in items})
-    monkeypatch.setattr(pipeline, 'render_digest', lambda *args, **kwargs: '<html>ready</html>')
     monkeypatch.setattr('dailydigest.rank.calibrate.fit_calibrator', lambda: None)
     digest_id = pipeline.run_all(dry_run=True, reading_mode='minimal')
     with store.session_scope() as session:

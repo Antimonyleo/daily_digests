@@ -33,8 +33,7 @@ from .dedupe import (
     filter_english,
     publication_version_links,
 )
-from .email_render import SECTION_ORDER, render_digest
-from .email_send import send_digest
+from .email_render import SECTION_ORDER
 from .health import IngestStats
 from .ingest import dispatch_source
 from .models import Item
@@ -57,7 +56,6 @@ from .rank.source_quality import (
     venue_relevance_credit as venue_relevance_credit,  # compatibility export
 )
 from .store import (
-    DigestRow,
     ItemRow,
     add_carryover_items,  # noqa: F401 - re-exported for web/tests
     carryover_item_rows,
@@ -68,7 +66,6 @@ from .store import (
     exclude_reviewed_items,
     init_db,
     item_metadata,
-    mark_sent,
     publish_digest,
     recent_items,
     recent_viewed_facet_dates,
@@ -1477,20 +1474,6 @@ def _prepare_ranking_enrichment(items, topic_scores) -> None:
         logger.warning("venue evidence preparation failed: %s", exc)
 
 
-def _should_write_digest(digest_id: str) -> bool:
-    """Return True if `write_digest` should be called for this digest_id.
-
-    Avoids clobbering an existing `sent_at` via SQLAlchemy `merge`. If the
-    row already exists and was already sent, we skip the write entirely.
-    Otherwise (missing row, or row exists but not yet sent) we proceed.
-    """
-    with session_scope() as s:
-        row = s.get(DigestRow, digest_id)
-        if row is None:
-            return True
-        return row.sent_at is None
-
-
 def run_all(
     dry_run: bool = False,
     backfill_days: int | None = None,
@@ -1534,20 +1517,7 @@ def run_all(
     check_cancel()
     init_db()
 
-    # Idempotency check: if today's digest has already been sent and this is
-    # not a dry-run, skip everything (no re-ingest, no re-render, no resend).
-    # Dry-runs are always allowed to proceed so the user can preview.
     digest_id = _digest_id()
-    if not dry_run:
-        with session_scope() as s:
-            existing = s.get(DigestRow, digest_id)
-            if existing is not None and existing.sent_at is not None:
-                logger.info(
-                    "digest %s already sent at %s; skipping resend",
-                    digest_id,
-                    existing.sent_at,
-                )
-                return digest_id
 
     # Keep section choices coherent for the entire brew even if the reader
     # saves Settings in another browser tab while this run is in progress.
@@ -2166,249 +2136,200 @@ def run_all(
         if row.section in sections:
             sections[row.section].append((row, score, summaries.get(int(row.id), "")))
 
-    # Dry-runs should refresh the local preview even if today's email was
-    # already sent. write_digest preserves sent_at for existing rows.
-    published = False
-    if dry_run or _should_write_digest(digest_id):
-        def _feature(row: ItemRow) -> dict[str, Any]:
-            return score_features.get(_row_feature_key(row), {})
+    def _feature(row: ItemRow) -> dict[str, Any]:
+        return score_features.get(_row_feature_key(row), {})
 
-        # Serialize the label ASSIGNED to this slate entry, not row.item_label:
-        # item_label is mutated in place by _assign_labels, so if one row ever
-        # appears twice the second assignment overwrites the first and BOTH
-        # entries serialize the same label — surfacing as a UNIQUE violation on
-        # (digest_id, item_label) that hides the real duplicate-row cause.
-        _labeled_rows = [
-            (label, row.id, score) for row, score, label in labeled
-        ]
-        _feature_rows = [
+    # Serialize the label ASSIGNED to this slate entry, not row.item_label:
+    # item_label is mutated in place by _assign_labels, so if one row ever
+    # appears twice the second assignment overwrites the first and BOTH
+    # entries serialize the same label — surfacing as a UNIQUE violation on
+    # (digest_id, item_label) that hides the real duplicate-row cause.
+    _labeled_rows = [
+        (label, row.id, score) for row, score, label in labeled
+    ]
+    _feature_rows = [
+        (
+            label,
+            int(row.id),
+            float(score),
+            _with_publication_versions(row, breakdown_payload(
+                row,
+                float(_feature(row).get("topic_score", score)),
+                learned_score=float(_feature(row).get("learned_score", 0.0)),
+                reason_penalty=float(_feature(row).get("reason_penalty", 0.0)),
+                final_score=float(score),
+                rank_score=float(score),
+                confidence_score=float(
+                    _feature(row).get("confidence_score", score)
+                ),
+                negative_interest_penalty=float(
+                    _feature(row).get("negative_interest_penalty", 0.0)
+                ),
+                selection_reason=_selection_reason(row, _feature(row)),
+                scoring_mode=str(_feature(row).get("scoring_mode", "cosine")),
+                primary_facet=str(_feature(row).get("primary_facet", "")),
+                secondary_facets=list(
+                    _feature(row).get("secondary_facets", []) or []
+                ),
+                primary_facet_score=float(
+                    _feature(row).get("primary_facet_score", 0.0)
+                ),
+                topic_priority=float(_feature(row).get("topic_priority", 0.0)),
+                topic_priority_bonus=float(
+                    _feature(row).get("topic_priority_bonus", 0.0)
+                ),
+                topic_coverage_bonus=float(
+                    _feature(row).get("topic_coverage_bonus", 0.0)
+                ),
+                selection_order_bonus=float(
+                    _feature(row).get("selection_order_bonus", 0.0)
+                ),
+                contribution_claims=_feature(row).get("contribution_claims"),
+                article_evidence=_feature(row).get("article_evidence"),
+                topic_support=_feature(row).get("topic_support"),
+            )),
+        )
+        for row, score, label in labeled
+    ]
+    # Immutable per-run impression log: APPEND this run's slate (never
+    # overwrites prior runs, unlike write_digest). This is the A/B substrate,
+    # so it records more than the final slate:
+    #  * For the RESEARCH section we log the scored candidate POOL (top
+    #    RESEARCH_CANDIDATE_POOL_CAP by final score) with selected=True when the
+    #    item made the final `labeled` slate and False otherwise — so an
+    #    alternative ranker can be scored against the identical candidate set.
+    #  * For the OTHER sections we log only the selected slate (selected=True),
+    #    matching the prior behavior.
+    # Position is the 0-based rank; within research it is the rank in the
+    # score-ordered candidate pool, elsewhere the rank within the section slate.
+    RESEARCH_CANDIDATE_POOL_CAP = 100
+    _selected_ids = {int(row.id) for row, _s, _l in labeled}
+    _impressions: list[
+        tuple[str, int, int, float | None, bool, str, float | None, float | None]
+    ] = []
+    # Use the latest feature score: optional enrichment updates that value
+    # after the original `scored` list is built.
+    _research_scored = [
+        (row, float(_feature(row).get("final_score", score)))
+        for row, score in scored
+        if (getattr(row, "section", "") or "") == "research"
+    ]
+    _research_scored.sort(key=lambda pair: pair[1], reverse=True)
+    # Log the top-CAP research candidates by final score PLUS every selected
+    # research item, even if it ranks below the cap (source balancing /
+    # exploration / last-resort fill can select items past position CAP). This
+    # preserves the invariant that every displayed research item has an
+    # impression row with selected=True. Appended tail items keep score order.
+    _research_pool = _research_scored[:RESEARCH_CANDIDATE_POOL_CAP]
+    _pool_ids = {int(row.id) for row, _s in _research_pool}
+    for row, score in _research_scored[RESEARCH_CANDIDATE_POOL_CAP:]:
+        if int(row.id) in _selected_ids and int(row.id) not in _pool_ids:
+            _research_pool.append((row, score))
+            _pool_ids.add(int(row.id))
+    for pos, (row, score) in enumerate(_research_pool):
+        _feat = _feature(row)
+        _impressions.append(
             (
-                label,
+                "research",
                 int(row.id),
+                pos,
                 float(score),
-                _with_publication_versions(row, breakdown_payload(
-                    row,
-                    float(_feature(row).get("topic_score", score)),
-                    learned_score=float(_feature(row).get("learned_score", 0.0)),
-                    reason_penalty=float(_feature(row).get("reason_penalty", 0.0)),
-                    final_score=float(score),
-                    rank_score=float(score),
-                    confidence_score=float(
-                        _feature(row).get("confidence_score", score)
-                    ),
-                    negative_interest_penalty=float(
-                        _feature(row).get("negative_interest_penalty", 0.0)
-                    ),
-                    selection_reason=_selection_reason(row, _feature(row)),
-                    scoring_mode=str(_feature(row).get("scoring_mode", "cosine")),
-                    primary_facet=str(_feature(row).get("primary_facet", "")),
-                    secondary_facets=list(
-                        _feature(row).get("secondary_facets", []) or []
-                    ),
-                    primary_facet_score=float(
-                        _feature(row).get("primary_facet_score", 0.0)
-                    ),
-                    topic_priority=float(_feature(row).get("topic_priority", 0.0)),
-                    topic_priority_bonus=float(
-                        _feature(row).get("topic_priority_bonus", 0.0)
-                    ),
-                    topic_coverage_bonus=float(
-                        _feature(row).get("topic_coverage_bonus", 0.0)
-                    ),
-                    selection_order_bonus=float(
-                        _feature(row).get("selection_order_bonus", 0.0)
-                    ),
-                    contribution_claims=_feature(row).get("contribution_claims"),
-                    article_evidence=_feature(row).get("article_evidence"),
-                    topic_support=_feature(row).get("topic_support"),
-                )),
+                int(row.id) in _selected_ids,
+                str(_feat.get("primary_facet", "")),
+                float(_feat.get("primary_facet_score", 0.0)),
+                float(_feat.get("topic_score", score)),
             )
-            for row, score, label in labeled
-        ]
-        # Immutable per-run impression log: APPEND this run's slate (never
-        # overwrites prior runs, unlike write_digest). This is the A/B substrate,
-        # so it records more than the final slate:
-        #  * For the RESEARCH section we log the scored candidate POOL (top
-        #    RESEARCH_CANDIDATE_POOL_CAP by final score) with selected=True when the
-        #    item made the final `labeled` slate and False otherwise — so an
-        #    alternative ranker can be scored against the identical candidate set.
-        #  * For the OTHER sections we log only the selected slate (selected=True),
-        #    matching the prior behavior.
-        # Position is the 0-based rank; within research it is the rank in the
-        # score-ordered candidate pool, elsewhere the rank within the section slate.
-        RESEARCH_CANDIDATE_POOL_CAP = 100
-        _selected_ids = {int(row.id) for row, _s, _l in labeled}
-        _impressions: list[
-            tuple[str, int, int, float | None, bool, str, float | None, float | None]
-        ] = []
-        # Use the latest feature score: optional enrichment updates that value
-        # after the original `scored` list is built.
-        _research_scored = [
-            (row, float(_feature(row).get("final_score", score)))
-            for row, score in scored
-            if (getattr(row, "section", "") or "") == "research"
-        ]
-        _research_scored.sort(key=lambda pair: pair[1], reverse=True)
-        # Log the top-CAP research candidates by final score PLUS every selected
-        # research item, even if it ranks below the cap (source balancing /
-        # exploration / last-resort fill can select items past position CAP). This
-        # preserves the invariant that every displayed research item has an
-        # impression row with selected=True. Appended tail items keep score order.
-        _research_pool = _research_scored[:RESEARCH_CANDIDATE_POOL_CAP]
-        _pool_ids = {int(row.id) for row, _s in _research_pool}
-        for row, score in _research_scored[RESEARCH_CANDIDATE_POOL_CAP:]:
-            if int(row.id) in _selected_ids and int(row.id) not in _pool_ids:
-                _research_pool.append((row, score))
-                _pool_ids.add(int(row.id))
-        for pos, (row, score) in enumerate(_research_pool):
-            _feat = _feature(row)
-            _impressions.append(
-                (
-                    "research",
-                    int(row.id),
-                    pos,
-                    float(score),
-                    int(row.id) in _selected_ids,
-                    str(_feat.get("primary_facet", "")),
-                    float(_feat.get("primary_facet_score", 0.0)),
-                    float(_feat.get("topic_score", score)),
-                )
-            )
-        # Selected non-research items, positioned within their section slate.
-        _section_pos: dict[str, int] = {}
-        for row, score, _label in labeled:
-            section = row.section or ""
-            if section == "research":
-                continue  # already covered by the research candidate pool above
-            pos = _section_pos.get(section, 0)
-            _section_pos[section] = pos + 1
-            _feat = _feature(row)
-            _impressions.append(
-                (
-                    section,
-                    int(row.id),
-                    pos,
-                    float(score),
-                    True,
-                    str(_feat.get("primary_facet", "")),
-                    float(_feat.get("primary_facet_score", 0.0)),
-                    float(_feat.get("topic_score", score)),
-                )
-            )
-        _audits: dict[str, list[dict]] = {
-            "missed_top_journals": top_journal_audit,
-            "reading_mode_overflow": reading_mode_overflow,
-            "learned_profile": [learned_recovery.audit],
-            "candidate_funnel": [funnel_audit],
-            "interest_coverage": _interest_coverage_audit(ranking_snapshot),
-            # An ordinary same-day rebrew must clear a catch-up briefing that
-            # was created by an earlier explicit backfill.
-            "catch_up_synthesis": [],
-            "runtime": [{"stage_durations_ms": dict(timings),
-                         "summary": summary_diagnostics}],
-        }
-        # Catch-up briefing: only on gap runs, grouping the backlog into themes.
-        catch_up_timeout = None
-        if expected_summary_backend in {"api", "anthropic"}:
-            catch_up_timeout = max(0.0, section_settings.llm_summary_budget_seconds
-                                   - (time.monotonic() - starts["summary"]))
-            if summary_diagnostics.get("provider_stopped"):
-                catch_up_timeout = 0.0
-        if window_days > 2:
-            try:
-                _synth = synthesize_catch_up(
-                    selected_rows, window_days, profile=profile, settings=section_settings,
-                    timeout=catch_up_timeout,
-                    **({'should_cancel': should_cancel} if should_cancel is not None else {}),
-                )
-                if _synth:
-                    _audits["catch_up_synthesis"] = [
-                        {"days": window_days, "text": _synth}
-                    ]
-            except BrewCancelled:
-                raise
-            except Exception as _e:  # noqa: BLE001
-                logger.warning("catch-up synthesis write failed: %s", _e)
-        check_cancel()
-        stage_start("publication")
-        check_cancel()
-        publish_digest(
-            digest_id,
-            _labeled_rows,
-            _feature_rows,
-            _impressions,
-            model_version=RANKER_VERSION,
-            audits=_audits,
-            run_id=run_id,
-            ranking_snapshot=ranking_snapshot,
-            summaries={rid: text for rid, text in new_summaries.items() if text},
-            summary_signatures=new_signatures,
-            summary_backends=summary_backends,
         )
-        published = True
-        stage_done("publication")
-        _emit(progress_callback, "published", {"digest_id": digest_id})
-        # Refresh Pip after every successful publish, including a same-day
-        # rebrew whose funnel happens to have the same counts. Comparing card
-        # text alone cannot identify that a new run replaced the audit rows.
+    # Selected non-research items, positioned within their section slate.
+    _section_pos: dict[str, int] = {}
+    for row, score, _label in labeled:
+        section = row.section or ""
+        if section == "research":
+            continue  # already covered by the research candidate pool above
+        pos = _section_pos.get(section, 0)
+        _section_pos[section] = pos + 1
+        _feat = _feature(row)
+        _impressions.append(
+            (
+                section,
+                int(row.id),
+                pos,
+                float(score),
+                True,
+                str(_feat.get("primary_facet", "")),
+                float(_feat.get("primary_facet_score", 0.0)),
+                float(_feat.get("topic_score", score)),
+            )
+        )
+    _audits: dict[str, list[dict]] = {
+        "missed_top_journals": top_journal_audit,
+        "reading_mode_overflow": reading_mode_overflow,
+        "learned_profile": [learned_recovery.audit],
+        "candidate_funnel": [funnel_audit],
+        "interest_coverage": _interest_coverage_audit(ranking_snapshot),
+        # An ordinary same-day rebrew must clear a catch-up briefing that
+        # was created by an earlier explicit backfill.
+        "catch_up_synthesis": [],
+        "runtime": [{"stage_durations_ms": dict(timings),
+                     "summary": summary_diagnostics}],
+    }
+    # Catch-up briefing: only on gap runs, grouping the backlog into themes.
+    catch_up_timeout = None
+    if expected_summary_backend in {"api", "anthropic"}:
+        catch_up_timeout = max(0.0, section_settings.llm_summary_budget_seconds
+                               - (time.monotonic() - starts["summary"]))
+        if summary_diagnostics.get("provider_stopped"):
+            catch_up_timeout = 0.0
+    if window_days > 2:
         try:
-            from .tea_break import daily_tea_deck
-
-            daily_tea_deck(date.fromisoformat(digest_id), refresh=True)
-        except Exception as _e:  # noqa: BLE001 - a tea card never invalidates a brew
-            logger.warning("tea deck refresh failed: %s", _e)
-        # The pinned items got their promised extra evaluation in THIS ranking;
-        # consume them only now that the digest is durably written, so a failed
-        # brew does not silently burn the reader's "save for tomorrow".
-        if carryover_ids_evaluated:
-            try:
-                clear_carryover_items(carryover_ids_evaluated)
-            except Exception as _e:  # noqa: BLE001
-                logger.warning("carryover cleanup failed: %s", _e)
-    else:
-        logger.info(
-            "digest %s already has a sent row; skipping write_digest to preserve sent_at",
-            digest_id,
-        )
-
-    health_summary: list[dict] | None = None
-    try:
-        summary = health.weekly_summary()
-        # The sources this brew fetched: calls moved into Funding count, and
-        # other countries' funders do not.
-        enabled_sources = {spec.name for spec in _fetched_sources(section_settings)}
-        summary = [
-            row for row in summary if str(row.get("source") or "") in enabled_sources
-        ]
-        if summary and health.should_show(summary):
-            health_summary = summary
-    except Exception as e:  # noqa: BLE001
-        logger.warning("health.weekly_summary failed: %s", e)
-
-    warnings: list[str] = []
-    stage_start("render")
-    try:
-        html = render_digest(digest_id, sections, health_summary=health_summary)
-        _emit(
-            progress_callback,
-            "render_done",
-            {"digest_id": digest_id, "html_bytes": len(html)},
-        )
-        subject = f"DailyDigest {digest_id} [run:{run_id}]"
-        sent = send_digest(html, subject, dry_run=dry_run)
-        if sent and not dry_run and section_settings.resend_api_key and section_settings.digest_to:
-            mark_sent(digest_id, run_id=run_id,
-                      labeled_items=[(label, int(row.id)) for row, _score, label in labeled])
-        elif (not sent and not dry_run and section_settings.resend_api_key
-              and section_settings.digest_to):
-            warnings.append("The digest is saved locally, but email delivery was not confirmed.")
-    except Exception:  # noqa: BLE001 - committed reading remains available
-        if not published:
+            _synth = synthesize_catch_up(
+                selected_rows, window_days, profile=profile, settings=section_settings,
+                timeout=catch_up_timeout,
+                **({'should_cancel': should_cancel} if should_cancel is not None else {}),
+            )
+            if _synth:
+                _audits["catch_up_synthesis"] = [
+                    {"days": window_days, "text": _synth}
+                ]
+        except BrewCancelled:
             raise
-        logger.exception("Digest %s is published; preview or delivery failed", digest_id)
-        warnings.append("The digest is saved locally, but preview or delivery could not complete.")
-    finally:
-        stage_done("render")
+        except Exception as _e:  # noqa: BLE001
+            logger.warning("catch-up synthesis write failed: %s", _e)
+    check_cancel()
+    stage_start("publication")
+    check_cancel()
+    publish_digest(
+        digest_id,
+        _labeled_rows,
+        _feature_rows,
+        _impressions,
+        model_version=RANKER_VERSION,
+        audits=_audits,
+        run_id=run_id,
+        ranking_snapshot=ranking_snapshot,
+        summaries={rid: text for rid, text in new_summaries.items() if text},
+        summary_signatures=new_signatures,
+        summary_backends=summary_backends,
+    )
+    stage_done("publication")
+    _emit(progress_callback, "published", {"digest_id": digest_id})
+    # Refresh Pip after every successful publish, including a same-day
+    # rebrew whose funnel happens to have the same counts. Comparing card
+    # text alone cannot identify that a new run replaced the audit rows.
+    try:
+        from .tea_break import daily_tea_deck
+
+        daily_tea_deck(date.fromisoformat(digest_id), refresh=True)
+    except Exception as _e:  # noqa: BLE001 - a tea card never invalidates a brew
+        logger.warning("tea deck refresh failed: %s", _e)
+    # The pinned items got their promised extra evaluation in THIS ranking;
+    # consume them only now that the digest is durably written, so a failed
+    # brew does not silently burn the reader's "save for tomorrow".
+    if carryover_ids_evaluated:
+        try:
+            clear_carryover_items(carryover_ids_evaluated)
+        except Exception as _e:  # noqa: BLE001
+            logger.warning("carryover cleanup failed: %s", _e)
 
     total_items = sum(len(v) for v in sections.values())
     try:
@@ -2420,7 +2341,5 @@ def run_all(
     except Exception as e:  # noqa: BLE001
         logger.warning("retention maintenance failed: %s", e)
     result = {"digest_id": digest_id, "total_items": total_items, "dry_run": dry_run}
-    if warnings:
-        result["warnings"] = warnings
     _emit(progress_callback, "done", result)
     return digest_id

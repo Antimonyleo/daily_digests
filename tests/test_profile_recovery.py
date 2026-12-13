@@ -228,8 +228,6 @@ def brew(monkeypatch):
     monkeypatch.setattr(pipeline, "score_items", lambda *args, **kwargs: [])
     monkeypatch.setattr(pipeline, "pick_top_per_section", lambda *args, **kwargs: [])
     monkeypatch.setattr(pipeline, "summarize_items", lambda *args, **kwargs: {})
-    monkeypatch.setattr(pipeline, "render_digest", lambda *args, **kwargs: "<html>ready</html>")
-    monkeypatch.setattr(pipeline, "send_digest", lambda *args, **kwargs: False)
     from dailydigest.rank import calibrate
     monkeypatch.setattr(calibrate, "fit_calibrator", lambda: None)
     monkeypatch.setattr(profile_mod, "build_attribution_context", lambda profile: None)

@@ -193,7 +193,6 @@ def _capture_pool_days(monkeypatch, gap: int) -> list[int]:
     monkeypatch.setattr(pipeline_mod, "score_items", lambda *a, **k: [])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda *a, **k: [])
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda *a, **k: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda *a, **k: False)
     return captured
 
 

@@ -719,7 +719,6 @@ def test_run_all_persists_summaries_for_web_view(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [(items[0], 0.9)])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: scored)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {rows[0].id: "Persisted summary."})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: True)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -821,7 +820,6 @@ def test_run_all_enriches_only_candidates_that_clear_free_gates(
         "summarize_items",
         lambda selected, profile=None: {int(row.id): "summary" for row in selected},
     )
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda *_args, **_kwargs: False)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -922,7 +920,6 @@ def test_run_all_author_boost_keeps_served_score_within_unit_range(
         "summarize_items",
         lambda selected, profile=None: {int(row.id): "summary" for row in selected},
     )
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda *_args, **_kwargs: False)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1017,9 +1014,6 @@ def test_run_all_gives_carryover_items_one_more_pass_then_consumes(monkeypatch, 
         "summarize_items",
         lambda rows, profile=None: {int(rows[0].id): "s"} if rows else {},
     )
-    monkeypatch.setattr(
-        pipeline_mod, "send_digest", lambda html, subject, dry_run=False: True
-    )
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1103,7 +1097,6 @@ def test_run_all_logs_research_candidate_pool_with_selected_flags(monkeypatch, t
     monkeypatch.setattr(pipeline_mod, "score_items", score_items)
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", pick_top_per_section)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: True)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1200,7 +1193,6 @@ def test_run_all_impressions_carry_primary_facet_and_topic_score(monkeypatch, tm
     monkeypatch.setattr(pipeline_mod, "_score_items_for_pipeline", _score_for_pipeline)
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", pick_top_per_section)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: True)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1293,7 +1285,6 @@ def test_run_all_logs_selected_research_item_below_pool_cap(monkeypatch, tmp_pat
     monkeypatch.setattr(pipeline_mod, "score_items", score_items)
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", pick_top_per_section)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: True)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1314,32 +1305,8 @@ def test_run_all_logs_selected_research_item_below_pool_cap(monkeypatch, tmp_pat
         assert impressions[tail_id].position == 100
 
 
-def test_non_dry_run_skips_when_digest_already_sent(monkeypatch, tmp_path):
-    from dailydigest import pipeline as pipeline_mod
-
-    store_mod = _reset_store(tmp_path, monkeypatch)
-    digest_id = "2026-05-05"
-    sent_at = datetime(2026, 5, 5, tzinfo=timezone.utc)
-
-    with store_mod.session_scope() as s:
-        s.add(store_mod.DigestRow(id=digest_id, item_count=1, sent_at=sent_at))
-
-    monkeypatch.setattr(pipeline_mod, "_digest_id", lambda: digest_id)
-    monkeypatch.setattr(
-        pipeline_mod,
-        "ingest_all",
-        lambda progress_callback=None, days=2: (_ for _ in ()).throw(AssertionError("ingest called")),
-    )
-    monkeypatch.setattr(
-        pipeline_mod,
-        "send_digest",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("send called")),
-    )
-
-    assert pipeline_mod.run_all(dry_run=False) == digest_id
-
-
-def test_dry_run_after_sent_digest_refreshes_preview_and_preserves_sent_at(monkeypatch, tmp_path):
+def test_brew_after_an_emailed_digest_rebuilds_it_and_preserves_sent_at(monkeypatch, tmp_path):
+    # Email is frozen: a digest emailed by an older version is rebuilt like any other.
     from dailydigest import pipeline as pipeline_mod
 
     store_mod = _reset_store(tmp_path, monkeypatch)
@@ -1388,9 +1355,8 @@ def test_dry_run_after_sent_digest_refreshes_preview_and_preserves_sent_at(monke
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [(items[0], 0.9)])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: scored)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {rows[0].id: "New summary."})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: False)
 
-    pipeline_mod.run_all(dry_run=True)
+    pipeline_mod.run_all()
 
     with store_mod.session_scope() as s:
         digest = s.get(store_mod.DigestRow, digest_id)
@@ -1404,7 +1370,7 @@ def test_dry_run_after_sent_digest_refreshes_preview_and_preserves_sent_at(monke
         assert new.item_label == "R1"
 
 
-def test_run_all_does_not_mark_sent_when_send_digest_returns_false(monkeypatch, tmp_path):
+def test_brew_never_marks_a_digest_sent(monkeypatch, tmp_path):
     from dailydigest import pipeline as pipeline_mod
 
     store_mod = _reset_store(tmp_path, monkeypatch)
@@ -1441,13 +1407,14 @@ def test_run_all_does_not_mark_sent_when_send_digest_returns_false(monkeypatch, 
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [(items[0], 0.9)])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: scored)
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {rows[0].id: "Summary."})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: False)
 
     pipeline_mod.run_all(dry_run=False)
 
     with store_mod.session_scope() as s:
         digest = s.get(store_mod.DigestRow, digest_id)
         assert digest.sent_at is None
+    # Email is frozen: a brew writes no email preview file either.
+    assert not list(tmp_path.rglob("digest-*.html"))
 
 
 def test_run_all_auto_backfill_when_days_missed(monkeypatch, tmp_path):
@@ -1481,7 +1448,6 @@ def test_run_all_auto_backfill_when_days_missed(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: [])
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: False)
 
     pipeline_mod.run_all(dry_run=True)
 
@@ -1512,7 +1478,6 @@ def test_run_all_explicit_backfill_days_overrides_auto(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: [])
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: False)
 
     pipeline_mod.run_all(dry_run=True, backfill_days=7)
 
@@ -1540,7 +1505,6 @@ def test_run_all_empty_digest_emits_done_with_zero_items(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline_mod, "score_items", lambda items, _pv, _downweight, reason_penalty_map=None: [])
     monkeypatch.setattr(pipeline_mod, "pick_top_per_section", lambda scored, _caps, **_kwargs: [])
     monkeypatch.setattr(pipeline_mod, "summarize_items", lambda rows, profile=None: {})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda html, subject, dry_run=False: False)
     monkeypatch.setattr(
         pipeline_mod,
         "apply_reading_mode",

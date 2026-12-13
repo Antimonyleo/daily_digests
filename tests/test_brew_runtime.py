@@ -118,28 +118,10 @@ def offline_brew(monkeypatch):
     monkeypatch.setattr(pipeline, "score_items", lambda *args, **kwargs: [])
     monkeypatch.setattr(pipeline, "pick_top_per_section", lambda *args, **kwargs: [])
     monkeypatch.setattr(pipeline, "summarize_items", lambda *args, **kwargs: {})
-    monkeypatch.setattr(pipeline, "render_digest", lambda *args, **kwargs: "<html>ready</html>")
-    monkeypatch.setattr(pipeline, "send_digest", lambda *args, **kwargs: False)
     from dailydigest.rank import calibrate, profile
     monkeypatch.setattr(calibrate, "fit_calibrator", lambda: None)
     monkeypatch.setattr(profile, "build_attribution_context", lambda profile: None)
     return digest_id
-
-
-@pytest.mark.parametrize("operation", ["render_digest", "send_digest"])
-def test_post_publication_failure_reports_ready_digest(monkeypatch, offline_brew, operation):
-    def fail(*args, **kwargs):
-        raise OSError("preview disk unavailable")
-
-    monkeypatch.setattr(pipeline, operation, fail)
-    events = []
-    assert pipeline.run_all(dry_run=True, progress_callback=lambda stage, payload:
-                            events.append((stage, payload))) == offline_brew
-    assert any(stage == "published" for stage, _ in events)
-    assert events[-1][0] == "done"
-    assert events[-1][1]["warnings"]
-    with store.session_scope() as session:
-        assert session.get(store.DigestRow, offline_brew).item_count == 0
 
 
 def test_pre_publication_failure_preserves_existing_digest(monkeypatch, offline_brew):
@@ -214,7 +196,7 @@ def test_progress_names_encoding_before_it_runs(monkeypatch, offline_brew):
     durations = {payload["name"]: payload["duration_ms"] for stage, payload in events
                  if stage == "stage_done"}
     assert {"ingestion", "profile_encoding", "deduplication", "ranking", "summary",
-            "publication", "render"} <= durations.keys()
+            "publication"} <= durations.keys()
     assert all(value >= 0 for value in durations.values())
 
 

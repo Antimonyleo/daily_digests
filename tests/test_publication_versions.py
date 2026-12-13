@@ -322,7 +322,6 @@ def test_brew_serves_one_version_records_the_link_and_leaves_rows_untouched(monk
     monkeypatch.setattr(pipeline_mod, "_build_neg_centroid", None)
     monkeypatch.setattr(pipeline_mod, "summarize_items",
                         lambda selected, profile=None: {int(item.id): "summary" for item in selected})
-    monkeypatch.setattr(pipeline_mod, "send_digest", lambda *_args, **_kwargs: False)
 
     pipeline_mod.run_all(dry_run=True)
 
