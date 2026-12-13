@@ -49,7 +49,7 @@ A digest that would otherwise be short now takes more than one paper from journa
 
 The cap itself stays where it is whenever listed sources fill the digest. For November 18–24, the repaired PNAS feed yielded 93 distinct papers. Together with the personalized topic searches, that produced 101 candidates for soft matter and 113 for quantum materials. The existing and wider cap used the same candidates and scores. Both settings selected the same four papers in the same order for each interest. The earlier comparison also showed no change among displayed picks. [Paired comparison tool](../src/dailydigest/rank/source_budget_evaluation.py)
 
-The November form contains seven papers per interest, four displayed and three sampled omissions. Each card shows the title, opening abstract text, and a link to the paper. All six sampled omissions passed the quality check and were excluded by the topic threshold. If a reader prefers one, that identifies a specific case for reviewing the threshold. No independent reader has submitted ratings. [Study preparation and analysis](../src/dailydigest/rank/reader_study.py)
+The November form contains seven papers per interest, four displayed and three sampled omissions. Each card shows the title, opening abstract text, and a link to the paper. All six sampled omissions passed the quality check and were excluded by the topic threshold. If a reader prefers one, that identifies a specific case for reviewing the threshold. No independent reader has submitted ratings. [Study preparation and analysis](../experiments/ranking/reader_study.py)
 
 In November, five soft-matter and thirteen quantum-materials candidates passed the eligibility checks and still missed the displayed lists. The December study samples eligible omissions separately so readers can judge those cases.
 
@@ -57,7 +57,7 @@ In November, five soft-matter and thirteen quantum-materials candidates passed t
 
 A separate archived window contained 617 candidate URLs from eight public sources. Both journal caps produced the same twelve papers in the same order for each of the two example profiles. The independent recount confirmed both results. The captured pools included all five articles listed for those dates in the [Nature Physics archive](https://www.nature.com/nphys/research-articles?year=2026). That coverage check applies only to the five listed DOIs.
 
-For each field the new form includes the first five picks, two eligible omissions and two omissions from each of the topic and quality gates. It has no reader submissions yet. These identical slates can reveal missed useful papers but cannot establish a preference between the caps. Keep the current settings. [Study procedure and limits](ranking-studies.md)
+For each field the new form includes the first five picks, two eligible omissions and two omissions from each of the topic and quality gates. It has no reader submissions yet. These identical slates can reveal missed useful papers but cannot establish a preference between the caps. Keep the current settings. [Study procedure and limits](../experiments/ranking/README-studies.md)
 
 Replaying the same public documents through the browser CPU cache in half and single precision changed no eligibility decisions or displayed order for either profile. Across 1,208 scored pairs, the largest topic-score change was 0.0000523. The nearest single-precision score was 0.000620 from the 0.65 floor. This sample leaves closer boundary cases open.
 

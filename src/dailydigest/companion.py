@@ -360,9 +360,6 @@ def _schedule_once(store, settings, lock, status, source_path, *, now=None, stop
 
             overrides = {key: private_path(getattr(configured, key)) for key in
                          ("db_path", "profile_path", "opportunity_profile_path")}
-            for key in ("contribution_reranker_path", "contribution_encoder_dir", "semantic_model_dir"):
-                value = getattr(configured, key)
-                overrides[key] = private_path(value) if value else ""
             overrides.update(sources_path=str(source_path), user_tz=configured.user_tz or "UTC",
                              imap_user="", imap_password="")
             # Browser uploads select the provider; they cannot redirect a server

@@ -1,11 +1,10 @@
 import { loadPyodide } from './node_modules/pyodide/pyodide.mjs';
-import { AutoTokenizer, AutoModel, AutoModelForSequenceClassification, Tensor, env } from './node_modules/@huggingface/transformers/dist/transformers.min.js';
+import { AutoTokenizer, AutoModel, Tensor, env } from './node_modules/@huggingface/transformers/dist/transformers.min.js';
 import { prepareBertBatch } from './bge-tokenizer.mjs';
 import { computeCapabilities, computeSelection, createEmbeddingEngine, formatComputeProgress, guardGPUModel } from './compute.mjs';
 
 import { createSnapshotWriter, validateRecoverySnapshot, validateStoredSnapshot, capturePrivateSnapshot } from './storage.mjs';
 import { createBrowserHttpBridge } from './http.mjs';
-import { createSemanticEngine } from './semantic.mjs';
 import { warmableLoader, withEmbeddingMemo } from './embedding-memo.mjs';
 import { defaultComputeMode } from './cpu-startup.mjs';
 import { createPublicEmbeddingCache } from './public-embeddings.mjs';
@@ -355,23 +354,6 @@ async function initialize() {
     }), { shouldCancel: () => Boolean(state.py.globals.get('browser_cancelled')()) });
     // Absolute same-origin paths bypass env.localModelPath without enabling
     // remote models or racing embedding loads by changing their global root.
-    const semanticPath = new URL('semantic-matcher', new URL('./assets/semantic-models/', self.location.href)).pathname;
-    let semanticStarted = 0;
-    const semanticEngine = createSemanticEngine({
-      loadTokenizer: () => AutoTokenizer.from_pretrained(semanticPath, { local_files_only: true }),
-      loadModel: options => AutoModelForSequenceClassification.from_pretrained(semanticPath, {
-        ...options, local_files_only: true,
-      }),
-      makeTensor: (data, dims) => new Tensor('int64', data, dims),
-      shouldCancel: () => Boolean(state.py.globals.get('browser_cancelled')()),
-      progress: info => {
-        const compute = { ...info, phase: info.phase === 'scoring' ? 'encoding' : info.phase,
-          elapsed_ms: performance.now() - semanticStarted, backend: 'CPU · local topic matching' };
-        self.postMessage({ type: 'progress', stage: info.phase === 'loading' ? 'Loading topic matcher'
-          : info.phase === 'complete' ? 'Topic matching complete' : 'Matching research topics',
-        message: formatComputeProgress(compute), compute });
-      },
-    });
     // Vectors for the catch-up file's older days are downloaded only after a
     // returning reader's brew has used that file.
     let catchUpActive = false;
@@ -385,13 +367,9 @@ async function initialize() {
     globalThis.browserUseCatchUpComparisons = () => { catchUpActive = true; };
     // Same arguments as the engine's own CPU load, so the session is the one it would create.
     const warmModel = () => { if (engine.device === 'wasm') cpuModel.warm({ device: 'wasm', dtype: 'fp32' }); };
-    state = { py, engine, semanticEngine, capabilities, publicEmbeddings, catchUpEmbeddings, warmModel };
+    state = { py, engine, capabilities, publicEmbeddings, catchUpEmbeddings, warmModel };
     globalThis.browserYield = () => new Promise(resolve => setTimeout(resolve, 0));
     globalThis.browserEmbed = texts => publicEmbeddings.embed(texts);
-    globalThis.browserSemanticScore = async payload => {
-      semanticStarted = performance.now();
-      return JSON.stringify(await semanticEngine.score(JSON.parse(payload)));
-    };
     globalThis.browserEmbeddingBackend = () => engine.cacheBackend;
     companion = savedCompanion || null;
     globalThis.browserCompanionSupports = backend => Boolean(companion?.endpoint && ['api', 'anthropic', 'claude_cli', 'codex_cli'].includes(backend) && companion.capabilities?.summarize?.includes(backend));

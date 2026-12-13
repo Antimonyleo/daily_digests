@@ -780,37 +780,6 @@ def install_companion_providers(summarize, supports, call, identity=lambda _back
         pipeline.effective_summary_backend = selected_backend
 
 
-def install_semantic_backend(alignment, browser_score, run_sync):
-    """Replace native model loading with the worker's lazy local JS scorer."""
-    class BrowserSemanticBackend:
-        def score_records(self, records, *, check_cancel=None):
-            from dailydigest.brew import BrewCancelled
-
-            def check():
-                if check_cancel is not None:
-                    check_cancel()
-                if browser_cancelled():
-                    raise BrewCancelled('Brew stopped before publication.')
-
-            check()
-            try:
-                result = run_sync(browser_score(json.dumps(records)))
-            except Exception:
-                check()
-                raise
-            check()
-            return json.loads(result)
-
-    backend = BrowserSemanticBackend()
-
-    def build_backend(model_dir=None):
-        # All browser calls use the pinned shipped model. Preserve identity so
-        # the native pair cache remains useful across repeated brews.
-        return backend
-
-    alignment._build_backend = build_backend
-
-
 def install_browser():
     global _WEB
     install_state_tracking()
@@ -822,7 +791,7 @@ def install_browser():
     import starlette.responses
     from filelock import SoftFileLock
     from pyodide.ffi import run_sync, to_js
-    from js import (browserEmbed, browserSemanticScore, browserYield, browserCompanion, browserCompanionSupports,
+    from js import (browserEmbed, browserYield, browserCompanion, browserCompanionSupports,
                     browserCompanionIdentity)
     try:
         from js import browserEmbeddingBackend
@@ -830,9 +799,7 @@ def install_browser():
         # Previously cached CPU-only workers can still load the new runtime.
         browserEmbeddingBackend = lambda: 'browser-onnx'
     from dailydigest import job_lock
-    from dailydigest.rank import embed, semantic_alignment
-
-    install_semantic_backend(semantic_alignment, browserSemanticScore, run_sync)
+    from dailydigest.rank import embed
 
     # Neither native file locks nor Python threads exist in the WASM process.
     # navigator.locks excludes other browser tabs before this app is installed.

@@ -17,13 +17,11 @@ SELECTION_SETTINGS = (
     "research_final_score_min_keep", "adaptive_relevance_floor",
 )
 RANKING_SETTINGS = SELECTION_SETTINGS + (
-    "semantic_matching",
     "min_topic_relevance", "negative_interest_weight", "negative_interest_margin",
     "research_quality_weight", "venue_relevance_credit", "topic_priority_bonus_scale",
     "topic_coverage_bonus_scale", "within_day_dedupe", "within_day_dedupe_threshold",
     "citation_enrichment", "venue_quality_weight", "exploration_slots", "embed_model", "embed_backend",
     "contribution_order_strength",
-    "contribution_reranker_weight",
     "embed_query_prefix", "embed_doc_prefix",
 )
 

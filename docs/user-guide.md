@@ -377,14 +377,6 @@ preprints. Add aliases and describe useful papers in each interest's search
 details to clarify ambiguous terms; no model guarantees literature coverage or
 verifies scientific validity.
 
-An experimental local joint topic check is available with `SEMANTIC_MATCHING=true`
-but disabled by default: it has not demonstrated an additional selection gain.
-It checks up to 48 papers, records partial text coverage, preserves existing
-quality/preference scores, and never vetoes an otherwise-related paper. First use
-caches about 92 MB of public weights; reader text stays local. `SEMANTIC_MODEL_DIR`
-can provision the exact pinned files offline. Normal brewing avoids this download
-and computation. The improved relevance gate remains active in either mode.
-
 Every new brew captures the complete local candidate pool, rejected stages,
 scores, source classifications, profile, selection settings, source diagnostics,
 and final display order in a compressed local run record. Rebrewing the same day
@@ -452,15 +444,6 @@ preserves explicit DOI fields/links and date provenance. New local run captures
 include the venue-impact weight, resolved enrichment inputs, and applied boosts;
 older captures retain their original selection replay scope.
 
-Two scope experiments ran in October 2026: an embedding classifier that labelled
-papers core, context or off-interest, and a pairwise cross-encoder variant.
-Neither justified enabling: synthetic thresholds rejected valid real papers,
-while provisional real-abstract calibration still produced many false core
-labels. Their runners were removed in December 2026 and remain in git history;
-`rank/scope.py` and `rank/pair_scope.py` stay because the contribution reranker
-below uses them, and `tests/fixtures/research_scope_benchmark.json` remains the
-fictional corpus for the browser fixture.
-
 The contribution follow-up adds a small local text-evidence signal in
 `rank/contribution.py`. It distinguishes stated engineering/method contributions
 from natural mechanisms, applications and reviews, and records supporting
@@ -471,56 +454,10 @@ and eligibility remain intact. On the inspected October snapshot this heuristic
 did not improve the selected slate, so it is not a recommended serving setting.
 Local summaries use the same evidence to explain contributions and context.
 
-The learned contribution reranker in `rank/contribution_ranker.py` trains fixed
-pairwise comparisons of core, context and off-interest papers from calibration
-families. Its score changes final research scores through a fixed 70% contribution
-signal / 30% original-score mixture. It retains raw topic gates, source limits
-and incomplete-abstract neutrality; the signal is not a probability or a measure
-of scientific quality. Calibration folds separate paper families before fitting
-scalers and pairs. Only explicitly designated calibration examples fit its
-coefficients or score scale. Previously assessed papers may become calibration
-data in a subsequent experiment with a separate, unseen evaluation set.
-
-Evaluate existing local logits without a database, provider call or live brew:
-
-```bash
-uv run python scripts/experiment_contribution_ranker.py \
-  --benchmark /tmp/labeled-scope.json --scores /tmp/raw-pairs.jsonl \
-  --manifest /tmp/pair-scoring-manifest.json --snapshot /tmp/day.json \
-  --fresh-labels /tmp/blind-labels.json --output /tmp/new-contribution-report.json \
-  --artifact /tmp/new-contribution-artifact.json
-```
-
-Normal ranking stays unchanged until both `CONTRIBUTION_RERANKER_PATH` and
-`CONTRIBUTION_ENCODER_DIR` explicitly identify an evaluated artifact and its local
-ONNX assets. `CONTRIBUTION_RERANKER_WEIGHT` defaults to `0.7`; setting it to `0`
-disables this path. Serving verifies the reader's interest profile and exact
-encoder/runtime identity, scores before within-day duplicate selection, and
-persists the model fingerprint and signal with selected-item explanations.
-Configured-model failures abort before replacing the digest. No model downloads
-or automatic activation occur. CPU inference scores 24 pairs per eligible
-research article and can add substantial brew time; the offline runner uses
-cached logits. Offline replay preserves captured duplicate eligibility and
-topic/coverage bonuses, so it cannot prove full live-pipeline parity.
-
-On the single October 2 captured pool, a separate 56-paper assessment improved
-balanced tier-pair ordering accuracy from 59.1% to 74.2% on 52 definitive
-families. A separate post-selection scope audit found 9 core, 1 context and
-1 uncertain paper versus 5 core, 4 context and 2 off-interest papers at the same
-11-paper budget. These are analyst scope assessments, not reader usefulness or
-article-quality results; context/off-interest separation and unrepresented
-facets remain limitations. The experiment does not enable itself.
-
-A subsequent frozen comparison expanded calibration to 275 definitive families
-and assessed 53 newly blinded papers (48 definitive). On the same new holdout,
-balanced tier-pair ordering was 67.5% for original scores, 78.2% for the previous
-learned artifact, 79.4% for expanded training with the full abstract, and 74.5%
-for expanded training with extracted author claims. The expanded model's 1.18
-point gain affected only context/off-interest ordering; an exploratory paired
-family bootstrap interval was -3.61 to +5.84 points. This does not establish
-superiority. Claim-focused input also restored a known off-interest paper to
-the replayed slate and is not recommended for ranking. Only one independent
-captured day and no completed reader usefulness judgments were available.
+The October–December ranking experiments (the cross-encoder topic check, the
+learned contribution reranker and the blinded reader-study tools) are frozen in
+[`experiments/ranking/`](../experiments/ranking/README.md). They are not packaged,
+deployed or tested; normal ranking never used them by default.
 
 `rank/contribution_claims.py` retains exact author statements and their stated
 task/object for inspection; introducing a method does not imply core relevance.
@@ -605,13 +542,5 @@ Longer abstracts are retained and profile-driven OpenAlex searches include
 preprints. Add aliases and describe useful papers in each interest's search
 details to clarify ambiguous terms; no model guarantees literature coverage or
 verifies scientific validity.
-
-An experimental local joint topic check is available with `SEMANTIC_MATCHING=true`
-but disabled by default: it has not demonstrated an additional selection gain.
-It checks up to 48 papers, records partial text coverage, preserves existing
-quality/preference scores, and never vetoes an otherwise-related paper. First use
-caches about 92 MB of public weights; reader text stays local. `SEMANTIC_MODEL_DIR`
-can provision the exact pinned files offline. Normal brewing avoids this download
-and computation. The improved relevance gate remains active in either mode.
 
 For contributor checks, release notes, and curated-source maintenance, see the [developer guide](development.md).

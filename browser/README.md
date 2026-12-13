@@ -544,32 +544,9 @@ falling into the unknown bucket. CS preprints use the same publication-status
 policy as other fields. Explicit zero allowances remain zero, including fallback
 selection. Venue priors do not verify article validity or scientific alignment.
 
-The cross-field evaluation fixture contains 96 provisional metadata judgments
-across eight scenarios. Its retrospective split is not independent expert gold,
-and retrieved pools cannot establish upstream recall. Use
-`python -m dailydigest.rank.cross_field_evaluation --help` for offline replay.
-A failed semantic experiment is retained as evidence rather than enabled.
-
-An optional experimental local topic check processes at most 48 research
-papers, balanced across interests and including current ranking leaders. It uses
-explicit per-interest descriptions and aliases; it does not invent a reader's
-intended meaning. A separate pinned model (~92 MB) loads on first use and runs on
-the CPU, even when embedding acceleration is selected. Native and browser paths
-share the same title-preserving first/middle/last token windows and coverage flags.
-Long descriptions retain the named topic and report partial coverage when bounded.
-
-This check modestly lowers selection priority on strong model disagreement or
-recovers a strongly matched borderline paper. It preserves eligibility for
-otherwise-related papers, original quality/preference scores and all source-quality
-floors and quotas. Journal reputation no longer admits otherwise off-topic work.
-Raw logits are not relevance probabilities, and the check does not reliably
-distinguish background mentions from the paper's contribution. Missing/unchecked
-evidence keeps the existing ranking; a failed model pass stops publication.
-The stronger score-replacement experiment and a slower NLI alternative were not
-promoted after adversarial evaluation. `SEMANTIC_MATCHING=false` is the default:
-the additional model has not demonstrated a separate selection gain, so normal
-brewing avoids downloading/loading it. The corrected venue-independent topic
-gate remains active. No online model provider receives reader text for checks.
+Ranking experiments that were never enabled by default (cross-encoder topic
+check, contribution reranker, reader studies) are frozen in `experiments/ranking/`
+and are not part of the browser build.
 
 The browser toolbar follows the reading desk's theme. Backup shows site
 storage estimates and the last backup-export attempt on this device. Separate

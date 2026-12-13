@@ -1,9 +1,7 @@
 """Scheduled filesystem jobs remain owned when the service stops."""
-import base64
 from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -17,8 +15,6 @@ from tests.test_browser_companion import scheduler_snapshot
 
 
 def test_stop_during_export_does_not_publish_snapshot(settings, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-    from tests.test_browser_companion import scheduler_snapshot
 
     store = companion._state_store(tmp_path / 'store')
     previous = scheduler_snapshot()
@@ -105,61 +101,6 @@ def test_queued_scheduler_can_stop_without_waiting_for_another_request(settings,
     finally:
         lock.release()
         thread.join(2)
-
-
-@pytest.mark.parametrize('model_location', ['host', 'data', 'windows'])
-def test_uploaded_semantic_model_directory_stays_inside_private_workspace(
-    settings, tmp_path, monkeypatch, model_location,
-):
-    host = tmp_path / 'private-host-model'
-    host.mkdir()
-    marker = host / 'untouched.txt'
-    marker.write_text('private host model must not be used')
-    configured_path = str(host) if model_location == 'host' else 'data/semantic-verifier'
-    snapshot = json.loads(scheduler_snapshot())
-    uploaded_env = base64.b64decode(snapshot['files']['.env'])
-    snapshot['files']['.env'] = base64.b64encode(
-        uploaded_env + f'SEMANTIC_MATCHING=true\nSEMANTIC_MODEL_DIR={configured_path}\n'.encode()
-    ).decode()
-    snapshot['files']['data/semantic-verifier/config.json'] = base64.b64encode(b'{}').decode()
-    previous = json.dumps(snapshot)
-    if model_location == 'windows':
-        from pathlib import PureWindowsPath
-
-        relative_to = Path.relative_to
-
-        def windows_relative_name(path, *args, **kwargs):
-            result = relative_to(path, *args, **kwargs)
-            if path.name == 'config.json' and path.parent.name == 'semantic-verifier':
-                return PureWindowsPath(*result.parts)
-            return result
-
-        monkeypatch.setattr(Path, 'relative_to', windows_relative_name)
-    store = companion._state_store(tmp_path / 'store')
-    companion._write_private(store / 'snapshot.json', previous)
-    calls = []
-
-    def native_cli(command, *, cwd, env, **kwargs):
-        calls.append(command)
-        assert model_location != 'host', 'Host model path reached native subprocess'
-        assert env['SEMANTIC_MODEL_DIR'] == str(Path(cwd) / 'data/semantic-verifier')
-        assert (Path(env['SEMANTIC_MODEL_DIR']) / 'config.json').read_bytes() == b'{}'
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(companion, '_run_scheduled_process', native_cli)
-    status = {}
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / 'sources.yaml',
-                             now=datetime(2026, 10, 17, 8, tzinfo=timezone.utc))
-    if model_location == 'host':
-        assert status['last_status'] == 'failed'
-        assert status['error_type'] == 'ValueError'
-        assert calls == []
-        assert (store / 'snapshot.json').read_text() == previous
-    else:
-        assert status['last_status'] == 'success'
-        assert len(calls) == 1
-        assert json.loads((store / 'snapshot.json').read_text()) == snapshot
-    assert marker.read_text() == 'private host model must not be used'
 
 
 @pytest.mark.parametrize('reads_configuration', [True, False])

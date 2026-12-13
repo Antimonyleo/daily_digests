@@ -60,7 +60,7 @@ async function main() {
   // environment is mounted, and no routes, feeds or model providers are run.
   const compiled = compileImportedPython(py, await readFile(resolve(site, 'assets/app.zip')),
     ['network', 'filelock', 'dailydigest.web', 'dailydigest.summarize',
-      'dailydigest.rank.embed', 'dailydigest.rank.semantic_alignment']);
+      'dailydigest.rank.embed']);
   await writeFile(resolve(site, 'assets/app.zip'), compiled.app);
   await writeFile(resolve(site, 'assets/startup-bytecode.zip'), compiled.bytecode);
   console.log(JSON.stringify(compiled.report));

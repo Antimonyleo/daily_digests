@@ -1334,10 +1334,8 @@ def breakdown_payload(
     topic_priority_bonus: float = 0.0,
     topic_coverage_bonus: float = 0.0,
     selection_order_bonus: float = 0.0,
-    contribution_rerank: dict[str, Any] | None = None,
     contribution_claims: dict[str, Any] | None = None,
     article_evidence: dict[str, Any] | None = None,
-    topic_alignment: dict[str, Any] | None = None,
     topic_support: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a JSON-serializable rank explanation for persistence/UI."""
@@ -1385,16 +1383,12 @@ def breakdown_payload(
         "topic_coverage_bonus": round(float(topic_coverage_bonus), 4),
         "selection_order_bonus": round(float(selection_order_bonus), 4),
     }
-    if contribution_rerank is not None:
-        payload["contribution_rerank"] = dict(contribution_rerank)
     if contribution_claims is not None:
         payload["contribution_claims"] = dict(contribution_claims)
     if article_evidence is not None:
         payload["article_evidence"] = dict(article_evidence)
     if topic_support is not None:
         payload["topic_support"] = dict(topic_support)
-    if topic_alignment is not None:
-        payload["topic_alignment"] = dict(topic_alignment)
     return payload
 
 

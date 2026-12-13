@@ -115,14 +115,6 @@ jobs:
       # Always runs: the full browser acceptance below reads these fixtures.
       - name: Prepare isolated browser acceptance fixtures
         run: uv run python browser/make_test_fixture.py --output .full-review/browser-launch-2026-10-13
-      - name: Offline reader study in English and Chinese
-        if: ${{ steps.scope.outputs.full == 'true' }}
-        run: |
-          for language in en zh; do
-            DAILYDIGEST_STUDY=".full-review/browser-launch-2026-10-13/study-$language.html" \
-              DAILYDIGEST_STUDY_CHECK=".full-review/study-$language-ci" \
-              node browser/verify-reader-study.mjs
-          done
       - name: Settings priorities and hidden validation
         if: ${{ steps.scope.outputs.full == 'true' }}
         env:
@@ -177,7 +169,6 @@ jobs:
           task_preview_pid=$!
           trap 'kill "$task_preview_pid" 2>/dev/null || true' EXIT
           node browser/verify-browser.mjs
-          node browser/verify-semantic.mjs
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: browser/dist

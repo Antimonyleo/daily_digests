@@ -27,7 +27,7 @@ RANK_FUNCTIONS = {
     "_apply_final_score_cutoff", "_available",
 }
 SETTINGS = (
-    "semantic_matching", "research_quality_weight", "venue_relevance_credit", "max_preprint_research_frac",
+    "research_quality_weight", "venue_relevance_credit", "max_preprint_research_frac",
     "max_low_impact_research_frac", "low_impact_relevance_floor", "research_final_score_floor_frac",
     "research_final_score_min_keep", "adaptive_section_sizes", "min_topic_relevance",
     "min_news_quality", "min_opportunity_relevance", "adaptive_relevance_floor",

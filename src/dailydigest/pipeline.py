@@ -1027,39 +1027,17 @@ def _dynamic_section_caps(
     return caps
 
 
-def _apply_topic_alignment(scored, features, profile, settings, *, check_cancel=None):
-    """Run the bounded local matcher before eligibility, preserving raw scores.
-
-    An explicitly configured experimental reranker takes precedence. Failure
-    propagates so an interrupted model pass cannot publish a partial digest.
-    """
-    if not getattr(settings, "semantic_matching", False) or getattr(settings, "contribution_reranker_path", ""):
-        return scored
-    from .rank.semantic_alignment import apply_topic_alignment
-
-    return apply_topic_alignment(
-        scored, features, profile, model_dir=getattr(settings, "semantic_model_dir", "") or None,
-        check_cancel=check_cancel,
-    )
-
-
 def _research_relevant(row, feature, topic_floor, *, adaptive=True):
     """One eligibility rule shared by filtering and adaptive section counts."""
-    match = feature.get("topic_alignment") or {}
-    logit = match.get("logit")
     if not adaptive:
         return True
     topic = feature.get("topic_score")
     if topic is None:
         return True
     negative = float(feature.get("negative_interest_penalty", 0.0) or 0.0)
-    # Quality selection still uses the original topic cosine. A strong joint
-    # match may rescue only a borderline embedding miss, never a negative vote
-    # preference or a low-quality-source floor.
-    rescue = logit is not None and float(logit) >= 4.0 and negative == 0.0 and float(topic) >= topic_floor - .08
     # Publication reputation orders already relevant work. It cannot prove
-    # personal topic fit, including when the optional model is disabled.
-    return rescue or float(topic) - negative >= topic_floor
+    # personal topic fit.
+    return float(topic) - negative >= topic_floor
 
 
 def _filter_off_topic(
@@ -1272,17 +1250,6 @@ def _apply_topic_selection_preferences(
                 ordering_bonus[idx] = ordering_bonus.get(idx, 0.0) + coverage_bonus
                 feat["topic_coverage_bonus"] = round(coverage_bonus, 4)
 
-    # A generic retrieval model can miss specialized terminology. Disagreement
-    # lowers priority modestly; it never proves an otherwise-related paper is
-    # out of scope. Incomplete text cannot support even this negative nudge.
-    for idx, (row, _score) in enumerate(scored):
-        if (row.section or "") != "research":
-            continue
-        feat = features.get(_row_feature_key(row), {})
-        match = feat.get("topic_alignment") or {}
-        if match.get("complete") is True and float(match.get("logit", 0.0)) < -9.5:
-            ordering_bonus[idx] = ordering_bonus.get(idx, 0.0) - .06
-
     for idx, bonus in ordering_bonus.items():
         feat = features.get(_row_feature_key(scored[idx][0]), {})
         feat["selection_order_bonus"] = round(bonus, 4)
@@ -1294,22 +1261,6 @@ def _apply_topic_selection_preferences(
             reverse=True,
         )
     ]
-
-
-def _apply_semantic_reranking(scored, features, profile, settings):
-    artifact = getattr(settings, 'contribution_reranker_path', '')
-    model_dir = getattr(settings, 'contribution_encoder_dir', '')
-    weight = float(getattr(settings, 'contribution_reranker_weight', .7))
-    if (not artifact and not model_dir) or weight == 0:
-        return scored
-    if not artifact or not model_dir:
-        raise ValueError('Contribution reranking requires both local paths')
-    from .rank.semantic_rerank import LocalContributionReranker
-
-    # A configured-model failure aborts this brew before replacing its digest.
-    return LocalContributionReranker(artifact, model_dir, profile).rerank(
-        scored, features, weight=weight,
-    )
 
 
 def _apply_contribution_ordering(scored, features, profile, settings):
@@ -1965,9 +1916,6 @@ def run_all(
     # before the separate citation adjustment and within-day dedupe.
     pickable = _filter_actionable_opportunities(scored, opportunity_profile)
     after_actionable = list(pickable)
-    pickable = _apply_topic_alignment(
-        pickable, score_features, profile, section_settings, check_cancel=check_cancel,
-    )
     pickable = _filter_off_topic(pickable, score_features)
     after_topic = list(pickable)
 
@@ -1983,11 +1931,6 @@ def run_all(
                 feature["source_bucket"] = source_bucket(row)
     except Exception as _e:  # noqa: BLE001
         logger.warning("citation enrichment failed: %s", _e)
-
-    # Contribution scores choose the representative of a near-duplicate cluster.
-    pickable = _apply_semantic_reranking(
-        pickable, score_features, profile, section_settings,
-    )
 
     # Within-day near-duplicate suppression (research only): among the research
     # candidates, decide which topical near-duplicates to drop so a cluster of
@@ -2275,10 +2218,8 @@ def run_all(
                     selection_order_bonus=float(
                         _feature(row).get("selection_order_bonus", 0.0)
                     ),
-                    contribution_rerank=_feature(row).get("contribution_rerank"),
                     contribution_claims=_feature(row).get("contribution_claims"),
                     article_evidence=_feature(row).get("article_evidence"),
-                    topic_alignment=_feature(row).get("topic_alignment"),
                     topic_support=_feature(row).get("topic_support"),
                 )),
             )

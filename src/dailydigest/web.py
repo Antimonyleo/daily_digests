@@ -640,9 +640,7 @@ def _breakdown_payload(row: ItemRow, persisted: dict | None = None) -> dict:
                 "penalty": _bar_pct(float(persisted.get("penalty") or 0.0)),
             },
         }
-        if isinstance(persisted.get("contribution_rerank"), dict):
-            payload["contribution_rerank"] = dict(persisted["contribution_rerank"])
-        for field in ('contribution_claims', 'article_evidence', 'topic_alignment', 'topic_support'):
+        for field in ('contribution_claims', 'article_evidence', 'topic_support'):
             if isinstance(persisted.get(field), dict):
                 payload[field] = dict(persisted[field])
         return payload

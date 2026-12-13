@@ -30,9 +30,9 @@ were changed by this consolidation.
 
 ## Offline ranking studies
 
-Use the [paired trial and reader study guide](ranking-studies.md) to freeze a
-comparison, verify the counts, check a publisher listing and prepare a blinded
-form. Keep raw decisions and submitted ratings out of version control.
+The paired-trial and reader-study tools are frozen in
+[`experiments/ranking/`](../experiments/ranking/README.md); see its README to
+revive them. Keep raw decisions and submitted ratings out of version control.
 
 ## Checks and releases
 

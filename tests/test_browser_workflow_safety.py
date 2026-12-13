@@ -59,12 +59,10 @@ def test_release_exercises_both_browser_kernels_before_upload():
     runs = '\n'.join(step.get('run', '') for step in steps)
     assert 'prototypes/browser-compute/browser.test.mjs' in runs
     assert 'node browser/verify-browser.mjs' in runs
-    assert 'node browser/verify-semantic.mjs' in runs
-    acceptance = next(i for i, step in enumerate(steps) if 'node browser/verify-semantic.mjs' in step.get('run', ''))
+    acceptance = next(i for i, step in enumerate(steps) if 'node browser/verify-browser.mjs' in step.get('run', ''))
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-pages-artifact@'))
     assert acceptance < upload
-    # Both kernels must use the served project subpath, including the matcher
-    # whose standalone default differs from the full browser acceptance tool.
+    # Acceptance must use the served project subpath.
     assert steps[acceptance].get("env", {}).get("DAILYDIGEST_BROWSER_URL") == "http://127.0.0.1:8767/daily_digests/"
 
 

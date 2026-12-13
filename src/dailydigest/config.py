@@ -77,15 +77,6 @@ class Settings(BaseSettings):
     # Optional local contribution-evidence ordering; zero preserves current
     # ordering. This leaves raw relevance/quality scores and eligibility intact.
     contribution_order_strength: float = Field(default=0.0, ge=0.0, le=0.1)
-    # Optional experimental local topic verification. Offline testing has not
-    # established an extra selection benefit, so normal brewing avoids its cost.
-    semantic_matching: bool = False
-    semantic_model_dir: str = ""
-    # Explicit local learned reranker. Empty paths keep normal ranking unchanged.
-    # Provision an evaluated artifact and its exact encoder assets together.
-    contribution_reranker_path: str = ''
-    contribution_encoder_dir: str = ''
-    contribution_reranker_weight: float = Field(default=0.7, ge=0.0, le=1.0)
     # Scale of the topic-priority selection nudge. Multiplied by a normalized
     # per-interest priority (0..1) after the relevance and quality gates. It
     # never changes stored final scores or eligibility. Max nudge = scale*1.0.

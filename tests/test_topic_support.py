@@ -129,11 +129,3 @@ def test_secondary_evidence_uses_canonical_interest_not_retrieval_keyword(keywor
 @pytest.mark.parametrize('ranking', [{}, {'primary_facet': 'RNA delivery'}])
 def test_missing_abstract_is_visible_without_opening_details(ranking):
     assert 'Title only; fit needs checking' in _render_match({'abstract': '', 'ranking': ranking})
-
-
-def test_disagreeing_topic_models_are_visible_before_details():
-    html = _render_match({'abstract': 'Supplied abstract.', 'ranking': {
-        'primary_facet': 'RNA delivery', 'topic_alignment': {'uncertain': True, 'complete': True},
-    }})
-    assert 'Topic fit is uncertain' in html
-    assert 'topic-support' in html
