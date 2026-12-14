@@ -23,7 +23,7 @@ def test_windows_launchers_use_frozen_sync_and_localhost():
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell parser check runs on Windows CI.")
-@pytest.mark.parametrize("name", ["start.ps1", "install.ps1"])
+@pytest.mark.parametrize("name", ["start.ps1", "install.ps1", "get.ps1"])
 def test_powershell_launchers_parse_on_windows(name):
     shell = shutil.which("pwsh") or shutil.which("powershell")
     assert shell is not None

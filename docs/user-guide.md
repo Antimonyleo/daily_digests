@@ -14,6 +14,24 @@ The optional [Companion](companion-guide.md) adds scheduling and integrations to
 
 ## Install the local app
 
+### Mac or Linux: one line
+
+1. Open **Terminal**. On a Mac, press Command + Space, type `Terminal`, and press Return.
+2. Paste this line and press Return:
+
+   ```bash
+   curl -LsSf https://raw.githubusercontent.com/Antimonyleo/daily_digests/main/scripts/get.sh | sh
+   ```
+
+3. Text scrolls for about two minutes. When it says **DailyDigest is starting**,
+   the app opens in your browser. Keep that window open while you read.
+
+It installs into `DailyDigest` in your home folder, adds **DailyDigest** to
+Applications (Mac) or your app menu (Linux), and never asks for your password.
+Next time, open it from there. To remove it, delete that folder.
+
+On Windows, or to choose the folder yourself, use the steps below.
+
 ### 1. Get DailyDigest
 
 Either download the repository as a ZIP from GitHub and extract it, or clone it:

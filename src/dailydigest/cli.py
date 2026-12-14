@@ -421,11 +421,11 @@ def start(
 
     _require_loopback_bind(host, allow_remote)
     url = f"http://{host}:{port}"
-    typer.echo(f"Starting DailyDigest at {url}")
-    if no_browser:
-        typer.echo("First run? Open the URL to use the setup wizard. Press Ctrl-C to stop.")
-    else:
-        typer.echo("First run? The browser will open the setup wizard. Press Ctrl-C to stop.")
+    where = f"Open {url} in your browser." if no_browser else "It opens in your browser in a moment."
+    typer.echo(
+        f"\nDailyDigest is starting. {where}\n"
+        "Keep this window open while you read; close it to stop DailyDigest.\n"
+    )
 
     if not no_browser:
         # Defer the browser open ~1.5s so uvicorn has time to bind the port.
@@ -434,7 +434,8 @@ def start(
         # post-shutdown.
         threading.Timer(1.5, lambda: webbrowser.open(f"{url}/")).start()
 
-    uvicorn.run("dailydigest.web:app", host=host, port=port, log_level="info")
+    # "warning" keeps the window readable: no line per page request.
+    uvicorn.run("dailydigest.web:app", host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":
