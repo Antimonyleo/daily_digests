@@ -70,7 +70,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from . import desktop_link, health, schedule, updates
+from . import desktop_link, folder_backup, health, schedule, updates
 from .article_figure import display_figure
 from . import votes as votes_mod
 from .config import SETTINGS, get_settings, reload_settings, section_enabled, settings_env_path
@@ -2475,6 +2475,64 @@ def _morning_hour() -> int | None:
         return None
 
 
+def _backup_view() -> dict | None:
+    """What Settings shows for the backup folder; None in the website."""
+    if BROWSER_MODE:
+        return None
+    state = folder_backup.load(get_settings())
+    last, summary, detail = state["last"], "Off", ""
+    if state["folder"]:
+        summary = "After every brew"
+        if last:
+            try:
+                moment = datetime.fromisoformat(last["at"]).astimezone()
+                when = f"{moment.day} {moment:%b %H:%M}"  # %-d is not portable to Windows
+            except (KeyError, TypeError, ValueError):
+                when = ""
+            if last.get("ok"):
+                detail = f"Last copy {when}."
+            else:
+                summary, detail = "Last backup failed", f"{when}: {last.get('error') or 'unknown error'}"
+    return {"folder": state["folder"], "summary": summary, "detail": detail, "keep": folder_backup.KEEP}
+
+
+@app.post("/backup-folder")
+async def backup_folder_choose(request: Request) -> JSONResponse:
+    """Choose the folder for automatic backups ("" turns them off)."""
+    _require_csrf(request)
+    if BROWSER_MODE:
+        raise HTTPException(status_code=404, detail="Backups to a folder need the desktop app.")
+    try:
+        folder = str((await request.json()).get("folder") or "")
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="Send the folder as JSON.") from exc
+    try:
+        folder_backup.choose(folder, get_settings())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(_backup_view())
+
+
+@app.post("/backup-folder/now")
+def backup_folder_now(request: Request) -> JSONResponse:
+    """Copy the reading desk to the chosen folder now."""
+    _require_csrf(request)
+    if BROWSER_MODE:
+        raise HTTPException(status_code=404, detail="Backups to a folder need the desktop app.")
+    settings = get_settings()
+    if not folder_backup.load(settings)["folder"]:
+        raise HTTPException(status_code=409, detail="Choose a folder first.")
+    try:
+        process_lock = acquire_compute_lock(settings.db_path)
+    except ComputeBusyError as exc:
+        raise HTTPException(status_code=409, detail="A brew is running. It makes a copy when it finishes.") from exc
+    try:
+        folder_backup.back_up_now(settings)
+    finally:
+        process_lock.release()
+    return JSONResponse(_backup_view())
+
+
 @app.post("/schedule")
 def schedule_save(request: Request, enabled: bool = False, hour: int = 7) -> JSONResponse:
     """Turn the operating-system morning digest on or off for this install."""
@@ -2934,6 +2992,7 @@ def setup_get(request: Request) -> Response:
             "csrf_token": _CSRF_TOKEN,
             "browser_mode": BROWSER_MODE,
             "morning_hour": _morning_hour(),
+            "backup": _backup_view(),
             "website_links": _website_links(request),
         },
     )
@@ -3053,6 +3112,7 @@ async def setup_post(request: Request) -> Response:
                 "csrf_token": _CSRF_TOKEN,
                 "browser_mode": BROWSER_MODE,
                 "morning_hour": _morning_hour(),
+                "backup": _backup_view(),
                 "website_links": _website_links(request),
             },
             status_code=400,

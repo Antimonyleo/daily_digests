@@ -4,6 +4,20 @@ A backup is an explicit local operation. DailyDigest does not upload backups,
 restore files automatically, or migrate an existing installation during restore.
 Keep the backup somewhere private outside the active `data/` directory.
 
+## Automatic backups to a folder
+
+In the desktop app, open **Settings → Backups**, enter a folder (for example a
+synced `Documents` folder), and press **Save folder**. After every brew,
+including the morning digest, DailyDigest copies its database and profiles to
+`DailyDigest-<UTC time>` in that folder and keeps the newest 10; it removes only
+its own older copies, and only after the new one verifies. **Back up now** makes
+one immediately. Saved keys (`.env`) are not copied. If a copy fails, for
+example because the folder is on a disconnected drive, Settings says so and the
+brew itself is unaffected. Each copy has the same layout and `manifest.json` as
+a manual backup below, so the same verification and recovery steps apply.
+
+The website keeps its own backups: **More → Backup & transfer**.
+
 ## Make a backup
 
 1. Stop the DailyDigest server and disable any scheduled brew or other process

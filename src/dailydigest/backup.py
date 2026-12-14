@@ -15,7 +15,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 _SIDECARS = ("profile.yaml", "opportunities.yaml", "vote_reasons.json", "sources.local.yaml",
              "ui_prefs.json")
@@ -139,3 +139,63 @@ def create_backup(
         os.fsync(output.fileno())
     pending_manifest.replace(target / "manifest.json")
     return target
+
+
+def complete_backup(path: Path, database: Path) -> bool:
+    """True only for a finished backup of ``database`` whose files match its manifest."""
+    manifest = path / "manifest.json"
+    if manifest.is_symlink():
+        return False
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        files = data["files"]
+        if (data["format_version"] != 1 or data["complete"] is not True
+                or files[f"data/{database.name}"]["source"] != str(database.resolve())):
+            return False
+        for name, info in files.items():
+            file = path / name
+            if (file.resolve() != file or not file.is_relative_to(path) or not file.is_file()
+                    or file.stat().st_size != info["bytes"]):
+                return False
+            with file.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != info["sha256"]:
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def back_up_reader(folder: Path, name: str, settings: Any, *, keep: int,
+                   ours: Callable[[Path], bool], inside_data: bool = False) -> Path | None:
+    """Copy the reader's database and profiles to ``folder/name``; keep the newest ``keep``.
+
+    Returns None when there is no database yet. Only verified copies that
+    ``ours`` recognizes are ever removed, and only after the new one verifies.
+    """
+    database = Path(settings.db_path)
+    if not database.is_file():
+        return None
+    data_dir = database.parent.resolve()
+    if folder.is_symlink():
+        raise ValueError("Backup folder must not be a symlink")
+    included = {data_dir / sidecar for sidecar in _SIDECARS}
+
+    def extra(path: str) -> list[Path]:
+        # Profiles kept elsewhere, or in data/ under another name, are copied
+        # too; the sidecars in data/ are already included.
+        candidate = Path(path)
+        return [candidate] if candidate.is_file() and candidate.resolve() not in included else []
+
+    folder.mkdir(mode=0o700, exist_ok=True)
+    copied = create_backup(data_dir, folder / name, database_name=database.name,
+                           profile_paths=extra(settings.profile_path),
+                           config_paths=extra(settings.opportunity_profile_path),
+                           allow_subfolder=inside_data)
+    if not complete_backup(copied, database):
+        raise ValueError("Could not verify the completed backup")
+    if ours(copied):
+        older = sorted(path for path in folder.iterdir()
+                       if path < copied and ours(path) and complete_backup(path, database))
+        for stale in older[:max(0, len(older) + 1 - keep)]:
+            shutil.rmtree(stale, ignore_errors=True)
+    return copied

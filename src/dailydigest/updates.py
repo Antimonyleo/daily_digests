@@ -364,26 +364,9 @@ def _automatic_backup(path: Path) -> bool:
 
 
 def _complete_reader_backup(path: Path, database: Path) -> bool:
-    manifest = path / "manifest.json"
-    if manifest.is_symlink():
-        return False
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        files = data["files"]
-        if (data["format_version"] != 1 or data["complete"] is not True
-                or files[f"data/{database.name}"]["source"] != str(database.resolve())):
-            return False
-        for name, info in files.items():
-            file = path / name
-            if (file.resolve() != file or not file.is_relative_to(path) or not file.is_file()
-                    or file.stat().st_size != info["bytes"]):
-                return False
-            with file.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != info["sha256"]:
-                    return False
-        return True
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
+    from .backup import complete_backup
+
+    return complete_backup(path, database)
 
 
 def backup_reader_data(name: str, settings: Any = None) -> Path | None:
@@ -394,7 +377,7 @@ def backup_reader_data(name: str, settings: Any = None) -> Path | None:
     when there is no database yet. The brew locks are held during an update,
     so only a rating or save made in the same second can be missed.
     """
-    from .backup import _SIDECARS, create_backup
+    from .backup import back_up_reader
 
     if settings is None:
         from .config import get_settings
@@ -403,33 +386,11 @@ def backup_reader_data(name: str, settings: Any = None) -> Path | None:
     database = Path(settings.db_path)
     if not database.is_file():
         return None
-    data_dir = database.parent.resolve()
-    folder = data_dir / DATA_BACKUP_DIR
+    folder = database.parent.resolve() / DATA_BACKUP_DIR
     if folder.is_symlink():
         raise ValueError("Update backup directory must not be a symlink")
-    included = {data_dir / name for name in _SIDECARS}
-
-    def extra(path: str) -> list[Path]:
-        # Profiles kept elsewhere, or in data/ under another name, are copied
-        # too; the sidecars in data/ are already included.
-        candidate = Path(path)
-        return [candidate] if candidate.is_file() and candidate.resolve() not in included else []
-
-    # Separate folders, so two profiles with the same file name never collide.
-    folder.mkdir(mode=0o700, exist_ok=True)
-    copied = create_backup(data_dir, folder / name, database_name=database.name,
-                           profile_paths=extra(settings.profile_path),
-                           config_paths=extra(settings.opportunity_profile_path),
-                           allow_subfolder=True)
-    # Only a verified SQLite copy with its final manifest can replace a backup.
-    if not _complete_reader_backup(copied, database):
-        raise ValueError("Could not verify the completed update backup")
-    if _automatic_backup(copied):
-        older = sorted(path for path in folder.iterdir()
-                       if path < copied and _automatic_backup(path) and _complete_reader_backup(path, database))
-        for stale in older[:max(0, len(older) + 1 - KEEP_BACKUPS)]:
-            shutil.rmtree(stale, ignore_errors=True)
-    return copied
+    return back_up_reader(folder, name, settings, keep=KEEP_BACKUPS, ours=_automatic_backup,
+                          inside_data=True)
 
 
 def last_update_summary(root: Path, version: str) -> dict[str, Any] | None:

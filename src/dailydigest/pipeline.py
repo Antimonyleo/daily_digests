@@ -2214,6 +2214,14 @@ def run_all(
             logger.info("retention maintenance: %s", maintenance)
     except Exception as e:  # noqa: BLE001
         logger.warning("retention maintenance failed: %s", e)
+    # The desktop app's chosen backup folder, if any; a failure is recorded
+    # for Settings and never invalidates the brew.
+    try:
+        from .folder_backup import back_up_now
+
+        back_up_now(get_settings())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("folder backup failed: %s", e)
     result = {"digest_id": digest_id, "total_items": total_items, "dry_run": dry_run}
     _emit(progress_callback, "done", result)
     return digest_id

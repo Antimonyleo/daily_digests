@@ -126,6 +126,7 @@
   .morning-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
   .morning-row label { margin: 0; font-weight: 600; }
   .morning-row select { width: auto; }
+  #backup-path { flex: 1 1 260px; min-width: 0; width: auto; }
   .switch {
     position: relative; width: 42px; height: 24px; flex: 0 0 auto;
   }
@@ -637,6 +638,20 @@
       <p class="hint">Runs while you are logged in, with DailyDigest closed.</p>
       <p class="hint" id="morning-status" role="status" aria-live="polite"></p>
     </details>
+    {% set backup = backup | default(none) %}
+    {% if backup %}
+    <details class="settings-row settings-disclosure" id="backup-folder">
+      <summary><span>Backups</span><span class="settings-value" id="backup-current">{{ backup.summary }}</span></summary>
+      <div class="morning-row">
+        <label for="backup-path">Copy to folder</label>
+        <input id="backup-path" type="text" autocomplete="off" spellcheck="false" value="{{ backup.folder }}" placeholder="~/Documents/DailyDigest backups">
+        <button type="button" class="btn" id="backup-save">Save folder</button>
+        <button type="button" class="btn" id="backup-now"{% if not backup.folder %} hidden{% endif %}>Back up now</button>
+      </div>
+      <p class="hint">A copy after every brew; the newest {{ backup.keep }} stay. Saved keys are not copied.</p>
+      <p class="hint" id="backup-status" role="status" aria-live="polite">{{ backup.detail }}</p>
+    </details>
+    {% endif %}
     {% if website_links | default({}) %}
     <details class="settings-row settings-disclosure" id="website-link">
       <summary><span>Website</span><span class="settings-value">Use this app from the website</span></summary>
@@ -681,6 +696,35 @@
   }
   on.addEventListener("change", () => save(!on.checked));
   hour.addEventListener("change", () => { if (on.checked) save(true); });
+})();
+(function () {
+  const path = document.getElementById("backup-path");
+  if (!path) return;
+  const saveButton = document.getElementById("backup-save"), now = document.getElementById("backup-now");
+  const current = document.getElementById("backup-current"), status = document.getElementById("backup-status");
+  const token = document.querySelector('[name="_csrf_token"]').value;
+  async function send(url, body, busy) {
+    saveButton.disabled = now.disabled = path.disabled = true;
+    status.textContent = busy;
+    try {
+      const response = await fetch(url, {method: "POST", headers: {"X-CSRF-Token": token, "Content-Type": "application/json"},
+        body: body === undefined ? undefined : JSON.stringify(body)});
+      const view = await response.json();
+      if (!response.ok) throw new Error(view.detail || "The backup folder was not changed.");
+      path.value = view.folder;
+      current.textContent = view.summary;
+      status.textContent = view.detail || (view.folder ? "Saved. A copy is made after every brew." : "Backups are off.");
+      now.hidden = !view.folder;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      saveButton.disabled = now.disabled = path.disabled = false;
+    }
+  }
+  saveButton.addEventListener("click", () => send("/backup-folder", {folder: path.value}, "Checking the folder…"));
+  now.addEventListener("click", () => send("/backup-folder/now", undefined, "Copying…"));
+  // Enter saves the folder instead of submitting the whole Settings form.
+  path.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); saveButton.click(); } });
 })();
 </script>
 {% endif %}
@@ -1312,7 +1356,7 @@
   const bio = document.getElementById('bio'); profileGroup.querySelector('summary').after(document.querySelector('label[for="bio"]'), bio, document.getElementById('bio-hint'));
   const actions = document.querySelector('.settings-actions');
   actions.querySelector('button[type="submit"]').textContent = firstUse ? 'Brew' : 'Save changes';
-  const localRows = ['morning-digest', 'website-link'].map(id => document.getElementById(id)).filter(Boolean);
+  const localRows = ['morning-digest', 'backup-folder', 'website-link'].map(id => document.getElementById(id)).filter(Boolean);
   actions.before(sectionGroup, summaryGroup, ...localRows, authorGroup, advanced, profileGroup);
   const examples = document.querySelector('.example-start');
   if (examples) {

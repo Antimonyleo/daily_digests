@@ -9,6 +9,7 @@ You don’t need it to read, brew, rate or save on the website.
 | Brew, read, rate, save | Yes | Yes |
 | Summaries written by your signed-in Claude Code or Codex | No | Yes, and the website can use it too once connected |
 | A digest ready every morning with DailyDigest closed | No | Yes (Settings → Morning digest) |
+| A copy of your reading desk in a folder after every brew | No (download a backup instead) | Yes (Settings → Backups) |
 
 Install it with one line; see [Install the local app](user-guide.md#install-the-local-app).
 
@@ -48,6 +49,11 @@ once you have it.
 hour, even when DailyDigest is closed (launchd on macOS, a systemd user timer on
 Linux, Task Scheduler on Windows). The computer must be on and awake at that hour.
 Turning it off removes the job.
+
+## Backups
+
+**Settings → Backups** copies the reading desk to a folder you choose after every
+brew and keeps the newest 10. See [Local backup and recovery](local-recovery.md).
 
 ## Privacy
 

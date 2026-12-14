@@ -40,7 +40,7 @@ PENDING = ".import-pending"
 BACKUPS = "import-backups"
 READY = "READY"
 # Never moved aside by an import: backups, staging, and this install's link key.
-_KEEP = {PENDING, BACKUPS, "update-backups", TOKEN_FILE}
+_KEEP = {PENDING, BACKUPS, "update-backups", TOKEN_FILE, "backup-folder.json"}
 
 
 def _private_write(path: Path, data: bytes) -> None:

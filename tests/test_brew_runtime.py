@@ -249,3 +249,27 @@ def test_pipeline_forwards_stop_to_catch_up_and_preserves_previous_digest(monkey
         pipeline.run_all(dry_run=True, backfill_days=7, should_cancel=lambda: stop[0])
     with store.session_scope() as session:
         assert session.get(store.DigestRow, offline_brew).item_count == 7
+
+
+def test_a_published_brew_backs_up_to_the_chosen_folder_and_a_failed_one_does_not(monkeypatch, offline_brew):
+    from dailydigest import folder_backup
+
+    calls = []
+    monkeypatch.setattr(folder_backup, "back_up_now", lambda settings: calls.append(settings.db_path))
+    assert pipeline.run_all(dry_run=True) == offline_brew
+    assert len(calls) == 1
+
+    def fail(**kwargs):
+        raise RuntimeError("Research source coverage is degraded")
+
+    monkeypatch.setattr(pipeline, "ingest_all", fail)
+    with pytest.raises(RuntimeError):
+        pipeline.run_all(dry_run=True)
+    assert len(calls) == 1
+
+    def broken(settings):
+        raise OSError("Fixture disk failure")
+
+    monkeypatch.setattr(pipeline, "ingest_all", lambda **kwargs: 0)
+    monkeypatch.setattr(folder_backup, "back_up_now", broken)
+    assert pipeline.run_all(dry_run=True) == offline_brew  # a backup failure never fails the brew
