@@ -79,8 +79,8 @@ export function qualityAdjusted(f, base, Q = 1.4) {
 
 // Age penalty (negative = bonus for very new work), per section.
 export function freshness(f, now) {
-  if (!f.published) return 0;
-  const ageDays = Math.max(0, (now - Date.parse(f.published)) / 86400000);
+  if (!f.published_at) return 0;
+  const ageDays = Math.max(0, (now - Date.parse(f.published_at)) / 86400000);
   const ageHours = ageDays * 24;
   if (f.section === "research") {
     if (!f.date_known) return 0;

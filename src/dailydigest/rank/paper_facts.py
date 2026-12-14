@@ -16,12 +16,17 @@ from .source_quality import (
     _row_section,
     content_type,
     infer_source_quality,
+    is_high_quality_journal_source,
+    is_low_impact_research,
     is_preprint_source,
+    is_published_journal_source,
+    is_unlisted_journal,
     novelty_score,
     promotional_score,
     publication_date_is_known,
     should_skip_item,
     source_bucket,
+    source_diversity_key,
     venue_relevance_credit,
 )
 
@@ -47,8 +52,14 @@ def paper_facts(row: Any) -> dict[str, Any]:
         "label": publication_label(row) or "",
         "preprint": bool(is_preprint_source(row)),
         "ctype": content_type(row),
-        "published": published,
+        "published_at": published,
         "date_known": bool(publication_date_is_known(row)),
         "skip": bool(should_skip_item(row)),
         "venue_credit": round(float(venue_relevance_credit(row)), 6),
+        # Selection balance (rank/ranker.py _pick_research_balanced).
+        "published": bool(is_published_journal_source(row)),
+        "high_quality": bool(is_high_quality_journal_source(row)),
+        "low_impact": bool(is_low_impact_research(row)),
+        "unlisted": bool(is_unlisted_journal(row)),
+        "source_key": source_diversity_key(row),
     }

@@ -46,7 +46,7 @@ test("fusion keeps quality scores when ratings give no contrast", () => {
 test("research older than two days loses a little, brand-new work gains a little", () => {
   const now = Date.parse("2026-12-10T00:00:00Z");
   const f = (days) => ({ section: "research", date_known: true,
-    published: new Date(now - days * 86400000).toISOString() });
+    published_at: new Date(now - days * 86400000).toISOString() });
   assert.equal(freshness(f(1), now), -0.05);
   assert.equal(freshness(f(30), now), 0.08);
 });

@@ -1027,10 +1027,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "research",
-    "published": "2026-12-09T12:00:00+00:00",
+    "published_at": "2026-12-09T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.05
+    "venue_credit": 0.05,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "nature"
    }
   },
   {
@@ -1065,10 +1070,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "research",
-    "published": "2026-12-07T12:00:00+00:00",
+    "published_at": "2026-12-07T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.035
+    "venue_credit": 0.035,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "advanced materials"
    }
   },
   {
@@ -1103,10 +1113,15 @@
     "label": "Publication",
     "preprint": true,
     "ctype": "dataset",
-    "published": "2026-12-10T00:00:00+00:00",
+    "published_at": "2026-12-10T00:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "biorxiv"
    }
   },
   {
@@ -1141,10 +1156,15 @@
     "label": "Review",
     "preprint": false,
     "ctype": "review",
-    "published": "2026-12-01T12:00:00+00:00",
+    "published_at": "2026-12-01T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.035
+    "venue_credit": 0.035,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "advanced materials"
    }
   },
   {
@@ -1179,10 +1199,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "research",
-    "published": "2026-12-01T12:00:00+00:00",
+    "published_at": "2026-12-01T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": true,
+    "source_key": "coatings"
    }
   },
   {
@@ -1217,10 +1242,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "editorial",
-    "published": "2026-11-20T12:00:00+00:00",
+    "published_at": "2026-11-20T12:00:00+00:00",
     "date_known": true,
     "skip": true,
-    "venue_credit": 0.035
+    "venue_credit": 0.035,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "nature communications"
    }
   },
   {
@@ -1255,10 +1285,15 @@
     "label": "Perspective",
     "preprint": false,
     "ctype": "editorial",
-    "published": "2026-12-08T12:00:00+00:00",
+    "published_at": "2026-12-08T12:00:00+00:00",
     "date_known": true,
     "skip": true,
-    "venue_credit": 0.04
+    "venue_credit": 0.04,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "nature energy"
    }
   },
   {
@@ -1293,10 +1328,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "research",
-    "published": "2026-12-05T12:00:00+00:00",
+    "published_at": "2026-12-05T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": true,
+    "source_key": "journal of fictional studies"
    }
   },
   {
@@ -1331,10 +1371,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "research",
-    "published": "2026-12-09T00:00:00+00:00",
+    "published_at": "2026-12-09T00:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.05
+    "venue_credit": 0.05,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "science"
    }
   },
   {
@@ -1369,10 +1414,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "clinical",
-    "published": "2026-12-06T12:00:00+00:00",
+    "published_at": "2026-12-06T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.04
+    "venue_credit": 0.04,
+    "published": true,
+    "high_quality": true,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "acs nano"
    }
   },
   {
@@ -1407,10 +1457,15 @@
     "label": "Publication",
     "preprint": true,
     "ctype": "research",
-    "published": "2026-12-09T12:00:00+00:00",
+    "published_at": "2026-12-09T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "arxiv"
    }
   },
   {
@@ -1445,10 +1500,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "method",
-    "published": "2026-12-10T09:36:00+00:00",
+    "published_at": "2026-12-10T09:36:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "endpoints news"
    }
   },
   {
@@ -1483,10 +1543,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "editorial",
-    "published": "2026-12-08T12:00:00+00:00",
+    "published_at": "2026-12-08T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "bbc news"
    }
   },
   {
@@ -1521,10 +1586,15 @@
     "label": "Publication",
     "preprint": false,
     "ctype": "clinical",
-    "published": "2026-12-07T12:00:00+00:00",
+    "published_at": "2026-12-07T12:00:00+00:00",
     "date_known": true,
     "skip": false,
-    "venue_credit": 0.0
+    "venue_credit": 0.0,
+    "published": false,
+    "high_quality": false,
+    "low_impact": false,
+    "unlisted": false,
+    "source_key": "fda"
    }
   }
  ],
