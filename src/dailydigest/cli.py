@@ -6,6 +6,7 @@ import ipaddress
 import logging
 import os
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import typer
@@ -420,6 +421,12 @@ def start(
     import uvicorn
 
     _require_loopback_bind(host, allow_remote)
+    from .config import get_settings
+    from .desktop_link import apply_pending_import
+
+    backup = apply_pending_import(Path(get_settings().db_path).resolve().parent)
+    if backup is not None:
+        typer.echo(f"Brought over the website's reading desk. The previous one is in {backup}.")
     url = f"http://{host}:{port}"
     where = f"Open {url} in your browser." if no_browser else "It opens in your browser in a moment."
     typer.echo(

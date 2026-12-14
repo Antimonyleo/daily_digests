@@ -540,7 +540,7 @@ def _schedule_loop(stop, job):
 
 
 def create_app(*, token, allowed_origin="https://antimonyleo.github.io", settings=None,
-               state_dir=None, schedule=False):
+               state_dir=None, schedule=False, on_state_upload=None):
     origin = urlsplit(allowed_origin)
     if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.path
             or origin.query or origin.fragment or origin.username or origin.password):
@@ -597,7 +597,7 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
                                     headers={"Access-Control-Allow-Origin": allowed_origin,
                                              "Vary": "Origin", "Cache-Control": "no-store"})
             body = bytearray()
-            limit = MAX_STATE + 1024 * 1024 if request.url.path == "/state" else MAX_BODY
+            limit = MAX_STATE + 1024 * 1024 if request.url.path.endswith("/state") else MAX_BODY
             async for chunk in request.stream():
                 body.extend(chunk)
                 if len(body) > limit:
@@ -647,7 +647,7 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
                           getattr(settings, "digest_to", "")),
             "inbound": bool(getattr(settings, "imap_user", "") and
                             getattr(settings, "imap_password", "")),
-            "state": store is not None, "scheduler": schedule,
+            "state": store is not None or on_state_upload is not None, "scheduler": schedule,
             "scheduler_mode": "uploaded_browser_state" if schedule else "disabled",
         }, "scheduler_status": dict(schedule_status),
                 "provider_identities": {backend: provider_identity(backend) for backend in available}}
@@ -856,6 +856,11 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
     @app.put("/state")
     def write_state(payload: StateInput):
         validate_snapshot(payload.snapshot)
+        if on_state_upload is not None:
+            try:
+                return on_state_upload(payload.snapshot)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         with lock:
             _write_private(state_path(), payload.snapshot)
         return {"ok": True}

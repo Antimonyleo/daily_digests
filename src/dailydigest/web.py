@@ -70,7 +70,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from . import health, schedule, updates
+from . import desktop_link, health, schedule, updates
 from .article_figure import display_figure
 from . import votes as votes_mod
 from .config import SETTINGS, get_settings, reload_settings, section_enabled, settings_env_path
@@ -260,6 +260,20 @@ _MAX_RETAINED_RUNS = 32
 _RUN_LOCK = threading.Lock()
 _RUN_START_PERMITS: dict[str, tuple[str, float]] = {}
 BROWSER_MODE = False
+
+
+_LINK = desktop_link.LazyLinkApp(lambda: get_settings())
+
+
+async def _link_or_not_found(scope, receive, send):
+    """The website's connection to this desktop app; absent inside the website itself."""
+    if BROWSER_MODE:
+        await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+    else:
+        await _LINK(scope, receive, send)
+
+
+app.mount("/link", _link_or_not_found)
 _TRAIN_LOCK = threading.Lock()
 _TRAIN_JOB: dict[str, Any] = {"running": False, "last_result": None}
 _BREW_LOCK = threading.Lock()
@@ -2441,6 +2455,16 @@ def ui_prefs_save(request: Request, theme: str = "", display: str = "", pip: str
     return JSONResponse(prefs)
 
 
+def _website_links(request: Request) -> dict[str, str]:
+    """Links that open the website connected to this app; none inside the website itself."""
+    if BROWSER_MODE:
+        return {}
+    data_dir = Path(get_settings().db_path).resolve().parent
+    port = request.url.port or 8765
+    return {"connect": desktop_link.connect_url(data_dir, port),
+            "bring": desktop_link.connect_url(data_dir, port, bring=True)}
+
+
 def _morning_hour() -> int | None:
     """The scheduled morning-digest hour; None when off or in the website."""
     if BROWSER_MODE:
@@ -2910,6 +2934,7 @@ def setup_get(request: Request) -> Response:
             "csrf_token": _CSRF_TOKEN,
             "browser_mode": BROWSER_MODE,
             "morning_hour": _morning_hour(),
+            "website_links": _website_links(request),
         },
     )
     response.headers["Cache-Control"] = "no-store"
@@ -3028,6 +3053,7 @@ async def setup_post(request: Request) -> Response:
                 "csrf_token": _CSRF_TOKEN,
                 "browser_mode": BROWSER_MODE,
                 "morning_hour": _morning_hour(),
+                "website_links": _website_links(request),
             },
             status_code=400,
         )

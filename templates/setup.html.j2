@@ -122,6 +122,7 @@
   }
   .opportunity-advanced .hint { margin-bottom: 4px; }
   .opportunity-advanced .field-grid { margin-top: 4px; }
+  .from-website { margin: -4px 0 16px; color: var(--muted); }
   .morning-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
   .morning-row label { margin: 0; font-weight: 600; }
   .morning-row select { width: auto; }
@@ -250,6 +251,9 @@
   </nav>{% endif %}
   <h1>{{ 'Welcome to DailyDigest' if first_run | default(not form.topics) else 'DailyDigest settings' }}</h1>
   <p class="lede">{% if first_run | default(not form.topics) %}Add a few research interests below. Examples and priorities are optional.{% else %}Update your research interests and reading preferences.{% endif %}</p>
+  {% if (first_run | default(not form.topics)) and website_links | default({}) %}
+  <p class="from-website">Used DailyDigest on the website? <a href="{{ website_links.bring }}" target="_blank" rel="noopener">Bring it here</a></p>
+  {% endif %}
 
   {% if errors %}
 	  <div class="errors" role="alert" aria-live="assertive" tabindex="-1">
@@ -633,6 +637,14 @@
       <p class="hint">Runs while you are logged in, with DailyDigest closed.</p>
       <p class="hint" id="morning-status" role="status" aria-live="polite"></p>
     </details>
+    {% if website_links | default({}) %}
+    <details class="settings-row settings-disclosure" id="website-link">
+      <summary><span>Website</span><span class="settings-value">Use this app from the website</span></summary>
+      <p><a class="btn" href="{{ website_links.connect }}" target="_blank" rel="noopener">Connect the website</a></p>
+      <p><a href="{{ website_links.bring }}" target="_blank" rel="noopener">Bring the website’s reading desk here</a></p>
+      <p class="hint">Replaces this app’s topics, papers and ratings. The current ones are kept in data/import-backups.</p>
+    </details>
+    {% endif %}
     {% endif %}
 
     <div class="settings-actions">
@@ -1300,8 +1312,8 @@
   const bio = document.getElementById('bio'); profileGroup.querySelector('summary').after(document.querySelector('label[for="bio"]'), bio, document.getElementById('bio-hint'));
   const actions = document.querySelector('.settings-actions');
   actions.querySelector('button[type="submit"]').textContent = firstUse ? 'Brew' : 'Save changes';
-  const morningGroup = document.getElementById('morning-digest');
-  actions.before(sectionGroup, summaryGroup, ...(morningGroup ? [morningGroup] : []), authorGroup, advanced, profileGroup);
+  const localRows = ['morning-digest', 'website-link'].map(id => document.getElementById(id)).filter(Boolean);
+  actions.before(sectionGroup, summaryGroup, ...localRows, authorGroup, advanced, profileGroup);
   const examples = document.querySelector('.example-start');
   if (examples) {
     const choice = document.createElement('details'); choice.id = 'profile-examples'; choice.className = 'settings-help';
