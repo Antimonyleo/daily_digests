@@ -550,7 +550,7 @@
       <summary>How to summarize
         <span class="disclosure-note">Current choice: <span id="summary-current">{{ summary_labels.get(form.llm_backend, "Local extractive") }}</span></span>
       </summary>
-      {% if browser_mode %}<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. Signed-in Claude Code and Codex run on your computer, so the website needs the Companion for them (More, then Data &amp; compute).</p>
+      {% if browser_mode %}<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. Signed-in Claude Code and Codex run on your computer, so the website needs the desktop app for them (More, then Desktop app).</p>
       {% else %}<p class="hint">Local extractive summaries are made on this computer. The other methods send a short excerpt of each pick to the provider you choose.</p>{% endif %}
       <div class="backends">
         <label class="backend-opt" data-value="extractive">
@@ -1194,7 +1194,7 @@
       const label = radio.closest('label');
       let note = label.querySelector('[data-companion-note]');
       if (!note) { note = document.createElement('div'); note.className = 'desc'; note.dataset.companionNote = ''; label.append(note); }
-      note.textContent = available ? 'Runs through your connected Companion.' : 'On the website this needs the Companion, running on a computer where this command is signed in (More, then Data & compute).';
+      note.textContent = available ? 'Runs through your connected desktop app.' : 'On the website this needs the desktop app, on a computer where this command is signed in (More, then Desktop app).';
     }
   });
 
@@ -1301,7 +1301,7 @@
     for (const option of providerSelect.options) {
       option.dataset.label ||= option.textContent;
       option.disabled = [...radios].find(radio => radio.value === option.value)?.disabled || false;
-      option.textContent = option.disabled ? `${option.dataset.label} (needs Companion)` : option.dataset.label;
+      option.textContent = option.disabled ? `${option.dataset.label} (needs desktop app)` : option.dataset.label;
     }
     refresh();
   });

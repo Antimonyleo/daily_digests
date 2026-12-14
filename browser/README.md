@@ -652,15 +652,20 @@ summaries are prepared. It is not published or used as a replacement for the
 last good digest when work is cancelled or fails. The UI gives stage progress
 and measured text-comparison estimates rather than an invented total ETA.
 
-## Lightweight introduction and Companion guide
+## Lightweight introduction and desktop app page
 
 `example.html` is a fictional digest preview. Startup opens it in place, and
-direct visitors can choose **Start with your topics**. The separate Companion
-guide (`companion.html`) explains optional automation, setup, data transfer,
-and stopping the helper. Both guides use static HTML. The Companion scheduling
-checkbox prepares a command for the reader to run.
+direct visitors can choose **Start with your topics**. `desktop-app.html` shows
+what the free desktop app adds and the one-line install for Mac, Windows and
+Linux; its only script picks the reader's system and copies the command.
 
-`node browser/verify-onboarding.mjs` checks these pages and the command toggle at
+The desktop app connects the website itself: its **Connect the website** link
+opens this site with `#connect=<its /link address>&key=<its key>`. The page
+reads the key, removes it from the address bar, and connects. With `&bring=1`
+it then offers to send this reading desk to the app, which replaces the app's
+desk after keeping a backup. Saved API keys are never sent.
+
+`node browser/verify-onboarding.mjs` checks these pages and the desktop app panel at
 1280 px and 390 px using a local source-shell server. It also checks the return
 to both draft topics when the worker signals that the reading desk is ready.
 Set `DAILYDIGEST_ONBOARDING_SITE` to a built site to repeat the journey in

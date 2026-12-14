@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DailyDigest on your computer</title>
+<link rel="icon" href="./app-icon.svg">
+<style>
+  :root {
+    --green: #23694f; --green-soft: #eaf3ee; --ink: #1c2a24; --muted: #55655d; --line: #dfe5e1;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f6f7f5; color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { height: 56px; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s5); background: #fff; border-bottom: 1px solid var(--line); }
+  header .brand { font-weight: 700; margin-right: auto; color: var(--ink); font-size: 16px; padding: 0; }
+  header a { font-size: 14px; color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 8px; }
+  main { max-width: 680px; margin: 0 auto; padding: var(--s7) var(--s5) var(--s7); }
+  h1 { font-size: 30px; line-height: 1.2; letter-spacing: -0.01em; margin: 0 0 var(--s2); }
+  .lede { color: var(--muted); margin: 0; }
+  h2 { font-size: 19px; margin: var(--s7) 0 var(--s4); }
+  table { width: 100%; border-collapse: collapse; margin-top: var(--s6); font-size: 15px; }
+  th { text-align: left; font-size: 13px; font-weight: 600; color: var(--muted); padding: 0 var(--s3) var(--s2) 0; }
+  th:last-child { color: var(--green); }
+  td { padding: var(--s3) var(--s3) var(--s3) 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { font-weight: 600; width: 26%; }
+  td:nth-child(2) { color: var(--muted); width: 34%; }
+  .soon { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .os { display: inline-flex; padding: 3px; gap: 2px; background: #e9ece9; border-radius: 10px; }
+  .os button { border: 0; background: none; font: 600 14px system-ui, sans-serif; color: var(--muted); padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+  .os button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  ol.steps { list-style: none; counter-reset: s; margin: var(--s5) 0 0; padding: 0; display: grid; gap: var(--s5); }
+  ol.steps > li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; column-gap: var(--s3); }
+  ol.steps > li::before { content: counter(s); width: 28px; height: 28px; border-radius: 50%; background: var(--green); color: #fff; font: 600 14px/28px system-ui, sans-serif; text-align: center; }
+  ol.steps > li > div { padding-top: 2px; }
+  kbd { font: 600 13px system-ui, sans-serif; border: 1px solid #cfd6d2; border-bottom-width: 2px; border-radius: 6px; padding: 1px 6px; background: #fff; }
+  .cmd { display: flex; align-items: stretch; margin-top: var(--s3); border-radius: 10px; overflow: hidden; background: #1d2823; }
+  .cmd code { flex: 1; padding: var(--s3) var(--s4); color: #e3efe8; font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .cmd button { display: flex; align-items: center; gap: 6px; border: 0; background: var(--green); color: #fff; font: 600 14px system-ui, sans-serif; padding: 0 var(--s4); cursor: pointer; }
+  .cmd svg, .then svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .term { margin-top: var(--s3); border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: var(--s3) var(--s4); font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .term b { color: var(--green); }
+  ul.then { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s3); }
+  ul.then li { display: flex; gap: var(--s3); align-items: flex-start; }
+  ul.then svg { color: var(--green); margin-top: 3px; }
+  .fine { margin-top: var(--s7); padding-top: var(--s4); border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+  [hidden] { display: none !important; }
+  @media (max-width: 560px) {
+    header { padding: 0 var(--s4); } main { padding: var(--s6) var(--s4); }
+    h1 { font-size: 25px; }
+    td:first-child { width: auto; }
+    table, thead, tbody, tr, td, th { display: block; }
+    thead { display: none; }
+    tr { padding: var(--s3) 0; border-top: 1px solid var(--line); }
+    td { border: 0; padding: 0; width: auto !important; }
+    td:nth-child(2)::before { content: "Website: "; }
+    td:nth-child(3)::before { content: "App: "; color: var(--green); font-weight: 600; }
+  }
+</style></head><body>
+<header><a class="brand" href="./">DailyDigest</a><a href="./">Back to reading</a></header>
+<main>
+  <h1>DailyDigest on your computer</h1>
+  <p class="lede">Everything on this website, plus what a web page can’t do.</p>
+
+  <table>
+    <thead><tr><th></th><th>Website</th><th>Desktop app</th></tr></thead>
+    <tbody>
+      <tr><td>AI summaries</td><td>With a paid API key</td><td>With the Claude or ChatGPT plan you have</td></tr>
+      <tr><td>Daily digest</td><td>While this tab is open</td><td>Every morning, tab closed</td></tr>
+      <tr><td>Abstracts</td><td>Some journals block websites</td><td>Fetched by your computer <span class="soon">· soon</span></td></tr>
+      <tr><td>Zotero</td><td>Download a file</td><td>One click <span class="soon">· soon</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Install</h2>
+  <div class="os" role="group" aria-label="Your computer">
+    <button data-os="mac">Mac</button><button data-os="win">Windows</button><button data-os="linux">Linux</button>
+  </div>
+  <ol class="steps">
+    <li><div>
+      <span data-for="mac">Open <b>Terminal</b>: <kbd>Command</kbd> + <kbd>Space</kbd>, type “Terminal”, <kbd>Return</kbd>.</span>
+      <span data-for="win">Open <b>PowerShell</b>: press <kbd>Windows</kbd>, type “PowerShell”, <kbd>Enter</kbd>.</span>
+      <span data-for="linux">Open <b>Terminal</b>: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>.</span>
+    </div></li>
+    <li><div>Paste this line and press <kbd data-key>Return</kbd>.
+      <div class="cmd"><code data-cmd></code><button type="button" data-copy><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>Copy</button></div>
+    </div></li>
+    <li><div>About two minutes later DailyDigest opens in your browser. Keep the window open while you read.
+      <div class="term">+ websockets==16.0<br><b>DailyDigest is starting. It opens in your browser in a moment.</b></div>
+    </div></li>
+  </ol>
+
+  <h2>Then, in the app</h2>
+  <ul class="then">
+    <li><svg viewBox="0 0 24 24"><path d="M4 12h12M12 6l6 6-6 6"/></svg>Bring over your topics, papers and ratings from this website.</li>
+    <li><svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>Sign in with Claude or ChatGPT for summaries.</li>
+    <li><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Get a new digest every morning at 7:00.</li>
+  </ul>
+
+  <p class="fine">Free and open source. No password or admin rights. To remove it, delete the DailyDigest folder in your home folder.</p>
+</main>
+<script>
+  const CMD = {
+    mac: "curl -LsSf https://raw.githubusercontent.com/Antimonyleo/daily_digests/main/scripts/get.sh | sh",
+    linux: "curl -LsSf https://raw.githubusercontent.com/Antimonyleo/daily_digests/main/scripts/get.sh | sh",
+    win: 'powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Antimonyleo/daily_digests/main/scripts/get.ps1 | iex"',
+  };
+  function pick(os) {
+    document.querySelectorAll(".os button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.os === os)));
+    document.querySelectorAll("[data-for]").forEach(el => el.hidden = el.dataset.for !== os);
+    document.querySelector("[data-cmd]").textContent = CMD[os];
+    document.querySelector("[data-key]").textContent = os === "mac" ? "Return" : "Enter";
+  }
+  const ua = navigator.userAgent;
+  pick(new URLSearchParams(location.search).get("os") || (/Win/.test(ua) ? "win" : /Mac/.test(ua) ? "mac" : "linux"));
+  document.querySelectorAll(".os button").forEach(b => b.onclick = () => pick(b.dataset.os));
+  const copy = document.querySelector("[data-copy]");
+  copy.onclick = async () => {
+    const label = copy.lastChild;
+    try { await navigator.clipboard.writeText(document.querySelector("[data-cmd]").textContent); label.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(document.querySelector("[data-cmd]")); label.textContent = "Press Ctrl+C"; }
+    setTimeout(() => { label.textContent = "Copy"; }, 2500);
+  };
+</script>
+</body></html>

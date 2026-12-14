@@ -58,7 +58,6 @@ h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.15; }
 details { flex-shrink: 0; }
 summary { cursor: pointer; padding: 8px; }
 .data-tools { position: fixed; bottom: calc(var(--browser-bar-height, 48px) + 12px); right: 12px; width: 350px; max-width: calc(100vw - 24px); padding: 16px; background: #fff; border: 1px solid #dde3dc; border-radius: 8px; box-shadow: 0 12px 36px #15221b22; z-index: 100; line-height: 1.5; }
-.companion-command { display: block; overflow-wrap: anywhere; user-select: all; }
 .browser-bar:has(.storage-warning:not([hidden])) { flex-wrap: wrap; }
 .storage-warning { flex-basis: 100%; order: 10; padding-bottom: 6px; color: var(--down, #97351d); line-height: 1.4; }
 button, .file-button { display: inline-block; font: inherit; border: 1px solid #dde3dc; border-radius: 6px; padding: 10px; background: #e8f3ec; color: #174d39; cursor: pointer; margin: 4px 4px 4px 0; }
@@ -67,8 +66,6 @@ button:disabled, .file-button:has(input:disabled) { opacity: .5; cursor: default
 /* Notices open below the bar so Guide and More stay reachable. */
 .app-error { position: fixed; top: calc(var(--browser-bar-height, 53px) + 12px); left: 50%; transform: translateX(-50%); width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - var(--browser-bar-height, 53px) - 24px); overflow-y: auto; padding: 16px; background: #fff; border: 2px solid #256f52; border-radius: 8px; box-shadow: 0 12px 36px #15221b22; z-index: 110; }
 .app-error p { margin: 0 0 8px; overflow-wrap: anywhere; line-height: 1.5; }
-#companion-form label { display: block; margin: 8px 0 4px; }
-#companion-form input { width: 100%; padding: 9px; border: 1px solid #dde3dc; border-radius: 5px; font: inherit; }
 .companion-actions { display: flex; flex-direction: column; align-items: stretch; }
 .data-tools { max-height: calc(100dvh - var(--browser-bar-height, 48px) - 36px); overflow-y: auto; }
 :is(button, summary, .file-button):focus-visible, .file-button:focus-within { outline: 2px solid var(--accent, #256f52); outline-offset: 3px; }
@@ -137,7 +134,6 @@ body { color: var(--text); background: var(--bg); }
 .device-sections .storage-consent { max-height: none; border: 0; padding-inline: 0; }
 button, .file-button, input, select { border-color: var(--control-border); }
 input, select, textarea { background: var(--card); color: var(--text); }
-#companion-form input { background: var(--card); color: var(--text); border-color: var(--control-border); }
 .storage-location, .optional-label { font-size: 12px; color: var(--muted); }
 .backup-reminder { padding: 6px 14px; background: var(--gold-soft); color: var(--text); font-size: 14px; }
 .backup-reminder button { padding: 5px 9px; margin: 0; }
@@ -198,6 +194,5 @@ input, select, textarea { background: var(--card); color: var(--text); }
 .guide-page article { padding: 16px 0; border-bottom: 1px solid #bdcbbc; }
 .guide-page :focus-visible { outline: 2px solid #175b40; outline-offset: 4px; }
 
-#companion-schedule-command { margin-right: 6px; }
-.companion-steps label { display: block; margin-top: 12px; }
 #companion-menu a { color: var(--accent-strong, #175b40); text-underline-offset: .18em; }
+.browser-bar .app-connected { border-color: var(--accent); color: var(--accent-strong, #175b40); }

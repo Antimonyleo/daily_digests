@@ -151,12 +151,12 @@ store.write_impressions(digest_id, [('research', item_id, 0, 0.9)], model_versio
     return route.fulfill({status:200, contentType:'application/json', headers:cors,
       body:JSON.stringify(anthropic ? {content:[{type:'text', text:'OK'}]} : {choices:[{message:{content:'OK'}}]})});
   }
-  if (url.startsWith('http://127.0.0.1:8768/')) {
+  if (url.startsWith('http://127.0.0.1:8768/link')) {
     const request = route.request();
-    const path = new URL(url).pathname;
+    const path = new URL(url).pathname.replace(/^\/link/, '');
     const cors = { 'access-control-allow-origin': new URL(base).origin, 'access-control-allow-methods': 'GET,POST,PUT,OPTIONS', 'access-control-allow-headers': 'Content-Type,X-DailyDigest-Token' };
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
-    assert.equal(request.headers()['x-dailydigest-token'], 'fictional-acceptance-token', 'Companion requests require the configured authentication token.');
+    assert.equal(request.headers()['x-dailydigest-token'], 'fictional-acceptance-token-0123456789', 'Companion requests require the configured authentication token.');
     companionRequests.push({ path, method: request.method(), body: request.postData() });
     let result = { ok: true };
     if (path === '/health') result = { ok: true, capabilities: { summarize: companionBackends, email: true, inbound: true, state: true, scheduler: false }, provider_identities: Object.fromEntries(companionBackends.map(backend => [backend, companionProviderIdentity])) };
@@ -389,6 +389,14 @@ async function toggleMenu(id) {
   if (!await page.locator('#data-settings').evaluate(node => node.open)) await openDataSettings();
   await page.locator('#'+id+' > summary').click();
   if (open) await page.locator('#close-data-settings').click();
+}
+// Connect the way a reader does: the desktop app opens the website with its address and key.
+async function connectDesktopApp() {
+  await page.evaluate(link => { history.replaceState(null, '', link); location.reload(); },
+    base + '#connect=' + encodeURIComponent('http://127.0.0.1:8768/link') + '&key=fictional-acceptance-token-0123456789');
+  await startup();
+  await page.waitForFunction(() => !document.getElementById('app-connected').hidden);
+  assert.doesNotMatch(page.url(), /connect=|key=/, 'The key must leave the address bar.');
 }
 async function openCompanionMenu() {
   if (!await page.locator('#data-settings').evaluate(node => node.open)) await openDataSettings();
@@ -1618,53 +1626,42 @@ try {
     return { files: Object.keys(exported.files), confirmationDismissed: true, confirmedImportReloaded: true, credentialOmissionExplained: true };
   });
   await check('optional-companion-explicit-actions', async () => {
-    assert.equal(companionRequests.length, 0, 'No companion contact should occur before explicit setup.');
+    assert.equal(companionRequests.length, 0, 'No desktop app contact should occur before it is connected.');
     await route('/setup', '#interest-editor');
     await openSettingsGroup('summary-options');
     assert.equal(await frame().locator('input[name="llm_backend"][value="claude_cli"]').isDisabled(), true);
     assert.equal(await frame().locator('input[name="llm_backend"][value="codex_cli"]').isDisabled(), true);
-    assert.match(await frame().locator('[data-companion-note]').first().textContent(), /this needs the Companion/);
-    await openCompanionMenu();
-    await page.locator('#companion-endpoint').fill('http://127.0.0.1:8768');
-    await page.locator('#companion-token').fill('fictional-acceptance-token');
-    await page.locator('#companion-connect').click();
-    await page.waitForFunction(() => document.getElementById('companion-status').textContent.includes('Connected'));
+    assert.match(await frame().locator('[data-companion-note]').first().textContent(), /this needs the desktop app/);
+    await connectDesktopApp();
     assert.deepEqual(companionRequests.map(row => row.path), ['/health']);
+    await route('/setup', '#interest-editor');
+    await openSettingsGroup('summary-options');
     await frame().locator('input[name="llm_backend"][value="claude_cli"]:not([disabled])').waitFor({state:'attached'});
     assert.equal(await frame().locator('input[name="llm_backend"][value="codex_cli"]').isDisabled(), true);
-    assert.match(await frame().locator('[data-companion-note]').first().textContent(), /Runs through your connected Companion/);
+    assert.match(await frame().locator('[data-companion-note]').first().textContent(), /Runs through your connected desktop app/);
     await route('/', '.item[data-section="research"]');
-    assert.equal(await page.locator('#companion-token').inputValue(), '');
     const status = await page.evaluate(() => window.__rpc({ type: 'companion-status' }));
-    assert.doesNotMatch(status.body, /fictional-acceptance-token/);
-    assert.doesNotMatch(JSON.stringify(await snapshot()), /fictional-acceptance-token/);
-    await openCompanionMenu();
-    for (const action of ['email', 'push']) {
-      const confirmation = page.waitForEvent('dialog').then(dialog => dialog.accept());
-      await page.locator(`#companion-${action}`).click();
-      await confirmation;
-      await page.waitForFunction(() => !document.getElementById('companion-status').textContent.includes('Running requested'));
-    }
-    const email = companionRequests.find(row => row.path === '/email');
-    assert.ok(JSON.parse(email.body).html.includes('<html'), 'Email must use actual rendered digest HTML.');
-    assert.match(JSON.parse(email.body).subject, /\[run:[0-9a-f]{32}\]/i, 'Sent emails must retain their vote-label edition.');
-    assert.equal(JSON.parse(companionSnapshot).format, 'dailydigest-browser-v1');
-    await page.locator('#companion-inbound').click();
-    await page.waitForFunction(() => document.getElementById('companion-status').textContent.includes('Email feedback processed'));
-    assert.match(await page.locator('#companion-status').textContent(), /1 upvote, 0 downvotes/);
-    await frame().locator('.item[data-section="research"]').first().locator('.vote-btn[data-grade="70"][aria-pressed="true"]').waitFor();
-    assert.ok(companionRequests.some(row => row.path === '/inbound/ack'), 'Mailbox ACK must follow committed native browser feedback.');
-    const reload = page.waitForEvent('framenavigated', { predicate: changedFrame => changedFrame === page.mainFrame() });
-    await page.locator('#companion-pull').click(); await page.locator('#restore-proceed').click();
-    await reload; await startup();
-    await openCompanionMenu();
+    assert.doesNotMatch(status.body, /fictional-acceptance-token-0123456789/);
+    assert.doesNotMatch(JSON.stringify(await snapshot()), /fictional-acceptance-token-0123456789/);
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('pending-connect'))), false);
+    await page.locator('#app-connected').click();
+    assert.equal(await page.locator('#companion-menu').getAttribute('open'), '');
+    const confirmation = page.waitForEvent('dialog').then(dialog => dialog.accept());
+    await page.locator('#companion-push').click();
+    await confirmation;
+    await page.waitForFunction(() => document.getElementById('companion-status').textContent.includes('restarting'));
+    const pushed = JSON.parse(companionSnapshot);
+    assert.equal(pushed.format, 'dailydigest-browser-v1');
+    assert.equal(pushed.credentialsIncluded, false, 'Bringing the desk over never sends saved keys.');
+    assert.doesNotMatch(Buffer.from(pushed.files['.env'] || '', 'base64').toString(), /API_KEY|PASSWORD|SECRET|TOKEN/);
     await page.locator('#companion-disconnect').click();
-    await page.waitForFunction(() => document.getElementById('companion-status').textContent.includes('No Companion'));
-    assert.equal(await page.locator('#companion-email').isDisabled(), true);
+    await page.waitForFunction(() => document.getElementById('companion-status').textContent === 'Not connected.');
+    assert.equal(await page.locator('#app-connected').isHidden(), true);
+    assert.match(await page.locator('#companion-get a').getAttribute('href'), /^\.\/desktop-app\.html(\?build=\w+)?$/);
     await route('/setup', '#interest-editor');
     assert.equal(await frame().locator('input[name="llm_backend"][value="claude_cli"]').isDisabled(), true);
     await route('/', '.item[data-section="research"]');
-    return { mockedCompanion: true, requests: companionRequests.map(({ path, method }) => ({ path, method })), nativeEmailFeedbackApplied: true, nativeEmailFeedbackGrade: 70, mailboxAcknowledged: true, stateRestored: true, disconnected: true };
+    return { mockedDesktopApp: true, connectedFromLink: true, keyLeftAddressBar: true, requests: companionRequests.map(({ path, method }) => ({ path, method })), broughtOver: true, disconnected: true };
   });
   await check('pwa-project-subpath-and-install-control', async () => {
     await page.evaluate(() => document.getElementById('data-settings')?.close());
@@ -1689,12 +1686,7 @@ try {
   });
   await check('companion-api-dispatch-provenance-and-provider-cache', async () => {
     sourceMode = 'success'; companionBackends = ['api'];
-    await openCompanionMenu();
-    await page.locator('#companion-endpoint').fill('http://127.0.0.1:8768');
-    await page.locator('#companion-token').fill('fictional-acceptance-token');
-    await page.locator('#companion-connect').click();
-    await page.waitForFunction(() => document.getElementById('companion-status').textContent.includes('Connected'));
-    await page.locator('#companion-menu > summary').press('Escape');
+    await connectDesktopApp();
     await route('/setup', '#interest-editor');
     await openSettingsGroup('summary-options');
     await frame().locator('#summary-backend').selectOption('api');
@@ -1719,7 +1711,7 @@ try {
       assert.deepEqual(Object.keys(payload.profile).sort(), ['bio', 'keywords']);
       assert.ok(payload.profile.bio.length <= 400 && payload.profile.keywords.length <= 20);
       assert.ok(payload.items.every(row => row.abstract.length <= 1500 && first.some(selected => selected.id === row.id)));
-      assert.doesNotMatch(request.body, /fictional-acceptance-token|llm_api_key|digest\.db/);
+      assert.doesNotMatch(request.body, /fictional-acceptance-token-0123456789|llm_api_key|digest\.db/);
     }
     companionProviderIdentity = 'b'.repeat(64); companionSummaryMarker = 'Mock API B summary';
     const firstCalls = companionRequests.filter(row => row.path === '/summarize').length;

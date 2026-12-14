@@ -94,12 +94,16 @@ export function announcementKey(info) {
   return `encoding:${Math.floor(10 * (info.completed || 0) / Math.max(1, info.total || 1))}`;
 }
 
-export function companionStartCommand(origin, scheduled = false) {
-  const url = new URL(origin);
-  if (!['http:', 'https:'].includes(url.protocol) || url.origin !== origin || !/^[a-zA-Z0-9.:[\]-]+$/.test(url.host)) throw new Error('Use a website origin.');
-  const preview = url.protocol === 'http:';
-  if (preview && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('Use HTTPS outside localhost.');
-  return `uv run dd companion --allowed-origin ${url.origin}${preview ? ' --allow-local-preview' : ''}${scheduled ? ' --state-dir ./data/companion-state --schedule' : ''}`;
+// The desktop app's "Connect the website" link: #connect=<its /link address>&key=<its key>[&bring=1].
+export function parseConnectLink(hash) {
+  const params = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+  const endpoint = params.get('connect'), key = params.get('key');
+  if (!endpoint || !key || !/^[A-Za-z0-9_-]{32,}$/.test(key)) return null;
+  let url;
+  try { url = new URL(endpoint); } catch { return null; }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      || url.username || url.password || url.search || url.hash) return null;
+  return { endpoint: url.href.replace(/\/$/, ''), token: key, bring: params.get('bring') === '1' };
 }
 
 export function browserSupportError(environment = globalThis) {
@@ -550,6 +554,15 @@ async function boot() {
   const status = document.getElementById('status');
   const startupStatus = document.getElementById('startup-status');
   let ready = false, companionBackends = [], themeObserver, restoringBackup = false;
+  // Read the desktop app's key, then take it out of the address bar and history.
+  // This tab keeps it until it connects, in case it first reloads to take over from another tab.
+  const pendingConnectKey = `dailydigest:pending-connect:${location.pathname}`;
+  let connectLink = parseConnectLink(location.hash);
+  if (connectLink || /^#connect=/.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search);
+  try {
+    if (connectLink) sessionStorage.setItem(pendingConnectKey, JSON.stringify(connectLink));
+    else connectLink = JSON.parse(sessionStorage.getItem(pendingConnectKey) || 'null');
+  } catch { /* Connecting still works in this page load. */ }
   const dataSettings = document.getElementById('data-settings');
   const startupDataIntentKey = `dailydigest:startup-data-intent:${location.pathname}`;
   let dataControlsReady = false, pendingDataSection = null;
@@ -790,6 +803,7 @@ async function boot() {
   const fullDeskKey = `dailydigest:full-desk:${new URL('.', import.meta.url).pathname}`;
   let forceFullDesk = false;
   try { forceFullDesk = sessionStorage.getItem(fullDeskKey) === 'true'; sessionStorage.removeItem(fullDeskKey); } catch { /* optional intent */ }
+  if (connectLink) forceFullDesk = true; // Connecting needs the full desk, not the saved preview.
   const previewNotice = document.getElementById('reading-view-notice');
   let preview, previewFocus, readingHandoff;
   const interactiveSandbox = frame.getAttribute('sandbox');
@@ -1036,19 +1050,12 @@ async function boot() {
     tabActions.hidden = false; useThisTab.hidden = !handoff;
     setStatus(!handoff ? 'Switch to your other DailyDigest tab, or close it and Retry startup here.'
       : message || 'Switch to your other DailyDigest tab, or use this tab instead.');
+    // Opened from the desktop app to connect here: ask the other tab to hand over, once.
+    if (connectLink && handoff && !tabMoved && !connectSwitchAsked) { connectSwitchAsked = true; setTimeout(() => useThisTab.click()); }
   };
+  let connectSwitchAsked = false;
   const companionStatus = document.getElementById('companion-status');
-  const updateCompanionCommand = () => {
-    const scheduled = document.getElementById('companion-schedule-command').checked;
-    document.querySelector('.companion-command').textContent = companionStartCommand(location.origin, scheduled);
-    document.getElementById('companion-command-help').textContent = scheduled
-      ? 'Run from the DailyDigest folder, connect, then Send reading desk to Companion. It brews at the saved hour (8 am by default) and timezone while this computer is awake. Email is separate.'
-      : 'Run from the DailyDigest folder. Preparing a command does not install or start the helper.';
-  };
-  document.getElementById('companion-schedule-command').onchange = updateCompanionCommand;
-  updateCompanionCommand();
-  const companionEndpoint = document.getElementById('companion-endpoint');
-  const companionToken = document.getElementById('companion-token');
+  document.documentElement.dataset.controlsWired = ''; // Startup checks wait for this.
   const guideKey = `dailydigest:guide:${location.pathname}`;
   const guide = initializeQuickGuide({document,
     hasSeen: () => { try { return localStorage.getItem(guideKey) === 'seen'; } catch { return false; } },
@@ -1170,37 +1177,35 @@ async function boot() {
       companionBackends = result.capabilities?.summarize || [];
       sendCompanionCapabilities();
       const configured = Boolean(result.configured);
-      const capabilities = result.capabilities || {};
-      companionEndpoint.value = result.endpoint || '';
-      document.getElementById('companion-disconnect').disabled = !configured;
-      for (const capability of ['email', 'inbound', 'state']) {
-        const buttons = capability === 'state' ? ['push', 'pull'] : [capability];
-        for (const action of buttons) {
-          const button = document.getElementById(`companion-${action}`);
-          button.disabled = !configured || !capabilities[capability];
-          button.hidden = !configured || !capabilities[capability];
-        }
-      }
-      document.getElementById('sync-credentials').closest('label').hidden = !configured || !capabilities.state;
-      document.getElementById('companion-summary-help').hidden = !configured || !(capabilities.summarize || []).some(name => name !== 'extractive');
-      document.getElementById('companion-schedule-help').hidden = !configured || !capabilities.scheduler;
-      // Name what is missing and how to turn it on, so a quiet capability is not a mystery.
-      const services = [
-        ['summarize', 'summaries', 'sign in to claude or codex, or set an API key, on that computer'],
-        ['email', 'email', 'add RESEND_API_KEY, DIGEST_FROM and DIGEST_TO to its .env'],
-        ['inbound', 'email replies', 'add IMAP_USER and IMAP_PASSWORD to its .env'],
-        ['scheduler', 'scheduled brews', 'restart it with --state-dir and --schedule'],
-      ];
-      // Every Companion offers local extractive summaries; only AI providers count here.
-      const providerNames = { api: 'API', anthropic: 'Claude API', claude_cli: 'Claude Code', codex_cli: 'Codex' };
-      const providers = (capabilities.summarize || []).filter(name => providerNames[name]).map(name => providerNames[name]);
-      const has = key => key === 'summarize' ? providers.length > 0 : Boolean(capabilities[key]);
-      const ready = services.filter(([key]) => has(key)).map(([key, label]) => key === 'summarize' ? `${label} (${providers.join(', ')})` : label);
-      const missing = services.filter(([key]) => !has(key)).map(([, label, how]) => `${label} (${how})`);
-      companionStatus.textContent = configured
-        ? `Connected to ${result.endpoint}. Ready: ${ready.join(', ') || 'nothing yet'}.${missing.length ? ` Not set up: ${missing.join('; ')}.` : ''}`
-        : 'No Companion connected.';
+      document.getElementById('companion-connected').hidden = !configured;
+      document.getElementById('companion-get').hidden = configured;
+      document.getElementById('app-connected').hidden = !configured;
+      const names = { claude_cli: 'Claude Code', codex_cli: 'Codex', api: 'API', anthropic: 'Claude API' };
+      const providers = companionBackends.filter(name => names[name]).map(name => names[name]);
+      companionStatus.textContent = !configured ? 'Not connected.'
+        : providers.length ? `Connected. Summaries can use ${providers.join(' or ')}; choose it in Settings, Summaries.`
+          : 'Connected. For AI summaries, sign in to Claude Code or Codex on that computer.';
     } catch (error) { companionStatus.textContent = error.message; }
+  }
+  async function bringToApp() {
+    if (!confirm('Send this reading desk (topics, papers and ratings) to the desktop app? It replaces the app’s current one, which the app keeps as a backup.')) return;
+    const button = document.getElementById('companion-push');
+    button.disabled = true;
+    companionStatus.textContent = 'Sending your reading desk to the desktop app…';
+    try {
+      await settleRenderedEdits(frame);
+      await companionCall({ type: 'companion-push', includeCredentials: false });
+      companionStatus.textContent = 'Sent. The desktop app is restarting with this reading desk.';
+    } catch (error) { companionStatus.textContent = error.message; }
+    finally { button.disabled = false; }
+  }
+  async function connectDesktopApp(link) {
+    try {
+      await companionCall({ type: 'configure-companion', endpoint: link.endpoint, token: link.token });
+      await refreshCompanion();
+      document.getElementById('announcements').textContent = 'Connected to the desktop app.';
+      if (link.bring) { openDataSection('companion'); await bringToApp(); }
+    } catch (error) { openDataSection('companion'); companionStatus.textContent = error.message; }
   }
   let computeApplying = false;
   async function refreshCompute({ keepSelection = false } = {}) {
@@ -1378,8 +1383,10 @@ async function boot() {
       checkRelease();
       document.getElementById('export').disabled = false;
       document.getElementById('import').disabled = false;
-      document.getElementById('companion-connect').disabled = false;
-      refreshCompanion();
+      if (connectLink) {
+        try { sessionStorage.removeItem(pendingConnectKey); } catch { /* Already gone. */ }
+        connectDesktopApp(connectLink); connectLink = null;
+      } else refreshCompanion();
       refreshCompute();
       refreshStorageProtection();
       companionCall({ type: 'recovery-status' }).then(result => {
@@ -1658,51 +1665,17 @@ async function boot() {
     } catch (error) { report(new Error(`Backup import failed: ${error.message}`)); }
     finally { event.target.value = ''; }
   };
-  document.getElementById('companion-form').onsubmit = async (event) => {
-    event.preventDefault();
-    companionStatus.textContent = 'Checking companion capabilities…';
-    try {
-      await companionCall({ type: 'configure-companion', endpoint: companionEndpoint.value.trim(), token: companionToken.value });
-      companionToken.value = '';
-      await refreshCompanion();
-    } catch (error) { companionStatus.textContent = error.message; }
-  };
-  document.getElementById('copy-companion-command').onclick = async () => {
-    try { await navigator.clipboard.writeText(document.querySelector('.companion-command').textContent); companionStatus.textContent = 'Command copied. Run it in a terminal on your computer.'; }
-    catch { companionStatus.textContent = 'Select and copy the command above, then run it in a terminal.'; }
-  };
-  document.getElementById('shared-origin-warning').hidden = !location.hostname.endsWith('.github.io');
   document.getElementById('companion-disconnect').onclick = async () => {
-    try { await companionCall({ type: 'configure-companion', endpoint: '', token: '' }); companionToken.value = ''; await refreshCompanion(); }
+    try { await companionCall({ type: 'configure-companion', endpoint: '', token: '' }); await refreshCompanion(); }
     catch (error) { companionStatus.textContent = error.message; }
   };
-  for (const action of ['email', 'inbound', 'push', 'pull']) {
-    const button = document.getElementById(`companion-${action}`);
-    button.onclick = async () => {
-      if (action === 'email' && !confirm('Email your latest digest to the address set on your Companion?')) return;
-      const includeCredentials = action === 'push' && document.getElementById('sync-credentials').checked;
-      if (action === 'push' && !confirm(`Send your interests, ratings and reading history to your Companion? This replaces the copy it has. ${includeCredentials ? 'Saved API keys and passwords are included.' : 'Saved API keys and passwords stay here.'}`)) return;
-      if (action === 'pull' && !await confirmRestore('Replace the reading desk here with the Companion’s copy? Nothing is merged, so ratings made here since you last sent it are not in that copy.')) return;
-      button.disabled = true;
-      companionStatus.textContent = 'Running requested Companion action…';
-      try {
-        if (action === 'push') await settleRenderedEdits(frame);
-        if (action === 'pull') restoreProgress('Getting the Companion’s copy… Keep this tab open.');
-        const apply = () => companionCall({ type: `companion-${action}`, ...(action === 'pull' ? { overwrite: true } : {}), ...(action === 'push' ? { includeCredentials } : {}) });
-        const result = await (action === 'pull' ? replaceWithCopiesPaused(apply) : apply());
-        if (action === 'pull' && result.reload) { rememberImportNotice(result); location.reload(); return; }
-        if (action === 'inbound') {
-          const up = Number(result.votes_up || 0);
-          const down = Number(result.votes_down || 0);
-          const unresolved = Number(result.unresolved_messages || 0);
-          const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-          companionStatus.textContent = `Email feedback processed: ${plural(up, 'upvote')}, ${plural(down, 'downvote')}.${unresolved ? ` ${plural(unresolved, 'message')} need${unresolved === 1 ? 's' : ''} review.` : ''}${result.errors?.length ? ' ' + result.errors.join(' ') : ''}`;
-          if (up + down > 0) await navigate(activePath);
-        } else companionStatus.textContent = action === 'email' ? 'Latest digest sent.' : action === 'push' ? 'Reading desk sent to your Companion.' : 'Companion copy restored. Reload to open it.';
-      } catch (error) { restoreProgress(''); companionStatus.textContent = error.message; }
-      finally { button.disabled = false; }
-    };
-  }
+  document.getElementById('companion-push').onclick = bringToApp;
+  const openDesktopApp = () => {
+    if (!document.getElementById('app-connected').hidden) openDataSection('companion');
+    else window.open(document.querySelector('#companion-get a').href, '_blank', 'noopener');
+  };
+  document.getElementById('open-desktop-app').onclick = openDesktopApp;
+  document.getElementById('app-connected').onclick = () => openDataSection('companion');
   let tabChannel;
   try {
     if (typeof BroadcastChannel !== 'undefined') tabChannel = new BroadcastChannel(`dailydigest:tabs:${new URL('.', import.meta.url).pathname}`);
@@ -1805,7 +1778,7 @@ async function boot() {
     setStatus('Ready to read');
     document.getElementById('compute-support').textContent = 'Open controls to choose acceleration.';
     document.getElementById('compute-status').textContent = 'Computation is paused while you read the saved digest.';
-    companionStatus.textContent = 'Open controls to connect a Companion.';
+    companionStatus.textContent = 'Open controls to use the desktop app.';
     document.getElementById('backup-runtime-notice').hidden = false;
     checkRelease();
   } else {

@@ -16,6 +16,7 @@
     <p class="browser-status"><span id="status">Opening your reading desk…</span></p>
     <span id="announcements" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
     <button id="install" type="button" hidden title="Install a DailyDigest browser app shortcut">Install</button>
+    <button id="app-connected" class="app-connected" type="button" hidden>App connected</button>
     <button id="open-guide" type="button" disabled>Guide</button>
     <div class="more-menu">
       <button id="open-more" type="button" aria-expanded="false" aria-controls="more-menu" disabled>More<svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="m5 8 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -24,6 +25,7 @@
         <button id="open-backup" type="button" disabled>Backup &amp; transfer</button>
         <button id="open-restore" type="button" disabled>Restore backup</button>
         <button id="open-data-settings" type="button" disabled>Data &amp; compute</button>
+        <button id="open-desktop-app" type="button">Desktop app</button>
       </div>
     </div>
     <span id="storage-warning" class="storage-warning" role="alert" hidden></span>
@@ -104,9 +106,9 @@
     <section data-guide-step hidden>
       <h1 tabindex="-1">Optional tools</h1>
       <p><strong>Faster brewing.</strong> More, then Data &amp; compute, can use your GPU or several CPU cores, if your browser supports it.</p>
-      <p><strong>Companion.</strong> A web page can’t run programs on your computer, send email or brew after you close it. The Companion is a small helper you run on your own computer to do those jobs for this page: summaries with your Claude Code or Codex sign-in, emailing your digest, and brewing on a schedule. It is not remote access, and you don’t need it to read here.</p>
+      <p><strong>Desktop app.</strong> A web page can’t run programs on your computer or brew after you close it. The free desktop app can, and this page can use it for summaries once connected. You don’t need it to read here.</p>
       <p><strong>If startup fails,</strong> download the original data first, then restore a backup or start fresh. That file may contain credentials.</p>
-      <button type="button" data-guide-action="compute">Compute options</button><button type="button" data-guide-action="companion">Companion setup</button>
+      <button type="button" data-guide-action="compute">Compute options</button><button type="button" data-guide-action="companion">Desktop app</button>
     </section>
     <nav class="guide-navigation" aria-label="Quick guide"><button id="guide-previous" type="button">Previous</button><button id="guide-next" type="button">Next</button><button id="guide-finish" type="button" hidden>Done</button></nav>
   </dialog>
@@ -137,34 +139,13 @@
       </div>
     </details>
     <details id="companion-menu">
-      <summary>Companion <span class="optional-label">(optional)</span></summary>
+      <summary>Desktop app</summary>
       <div class="data-tools">
-        <p>Want your digest ready each morning? The optional Companion adds scheduled brews, email, and your chosen summary provider. Keep its computer on and awake.</p>
-        <p><a href="./companion.html" target="_blank" rel="noopener">Benefits, privacy, and setup guide (new tab)</a>. Reading, brewing, ratings, and saves work without it. Local app users do not need it.</p>
-        <ol class="companion-steps">
-          <li>Install DailyDigest on the computer that will do the work; the setup guide above explains providers and email.</li>
-          <li>Start the helper and leave it running: <code class="companion-command">uv run dd companion --allowed-origin https://antimonyleo.github.io</code><button id="copy-companion-command" type="button">Copy command</button> <label><input id="companion-schedule-command" type="checkbox"> Prepare a command for automatic morning brewing</label><p id="companion-command-help">Run from the DailyDigest folder. Preparing a command does not install or start the helper.</p></li>
-          <li>It prints an address (usually <code>http://127.0.0.1:8768</code>) and the path of a token file. Enter the address below, and paste the token from that file.</li>
-        </ol>
-        <p>For summaries, the Companion receives the same paper details and short profile any summary provider gets. Scheduled brews work on a copy of your reading desk that you send it; credentials stay out unless you include them. Connect only to a helper you trust.</p>
-        <p id="shared-origin-warning">Other sites under this github.io address share this browser’s storage, including any saved credentials. Keeping API keys on the Companion avoids that.</p>
-        <form id="companion-form">
-          <label for="companion-endpoint">Local server URL</label>
-          <input id="companion-endpoint" type="url" required placeholder="http://127.0.0.1:8768" autocomplete="url">
-          <label for="companion-token">Access token</label>
-          <input id="companion-token" type="password" required autocomplete="off">
-          <button id="companion-connect" disabled type="submit">Connect and test</button>
-          <button id="companion-disconnect" disabled type="button">Disconnect</button>
-        </form>
-        <p id="companion-status" role="status">No Companion connected.</p>
-        <p id="companion-summary-help" hidden>To use it for summaries, choose one of its providers under Settings, then Summaries. Its credentials stay on your computer.</p>
-        <p id="companion-schedule-help" hidden>Use Send reading desk to Companion to enable scheduled work from that copy. Keep the Companion running and its computer awake. Getting its copy back replaces the reading desk here (a recovery copy is kept), so ratings made here since your last send are lost from it.</p>
-        <div class="companion-actions">
-          <label><input id="sync-credentials" type="checkbox"> Include saved API keys and passwords when sending</label>
-          <button id="companion-email" disabled type="button">Send latest digest email</button>
-          <button id="companion-inbound" disabled type="button">Import email replies as ratings</button>
-          <button id="companion-push" disabled type="button">Send reading desk to Companion</button>
-          <button id="companion-pull" disabled type="button">Get Companion’s latest copy</button>
+        <p id="companion-status" role="status">Not connected.</p>
+        <p id="companion-get"><a href="./desktop-app.html" target="_blank" rel="noopener">What it adds, and how to install it</a></p>
+        <div id="companion-connected" class="companion-actions" hidden>
+          <button id="companion-push" type="button">Bring this reading desk to the app</button>
+          <button id="companion-disconnect" type="button">Disconnect</button>
         </div>
       </div>
     </details>

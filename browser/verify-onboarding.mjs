@@ -107,18 +107,19 @@ try {
    const page=await context.newPage();
    for(const width of [1280,390]) {
     await page.setViewportSize({width,height:900});
-    for(const file of ['example.html','companion.html']) {
+    for(const file of ['example.html','desktop-app.html']) {
      await page.goto(base+file);
-     assert.equal(await page.locator('script').count(),0);
+     // Only the desktop app page runs a script: picking your system and the Copy button.
+     assert.equal(await page.locator('script').count(),file==='desktop-app.html'?1:0);
      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
      await page.screenshot({path:`${output}/${name}-${width}-${file}.png`,fullPage:true});
     }
     await page.goto(base);
     const unsupported=await page.evaluate(()=>!WebAssembly.Suspending||!WebAssembly.promising||!navigator.locks);
     if(unsupported){await page.getByText(/Local brewing is unavailable/).first().waitFor();report.checks.push(`${name}: honest unsupported-browser fallback`);continue;}
-    // Default CPU preparation may reload once. Wait for this origin’s setup
-    // command, which is initialized only after that preparation finishes.
-    await page.waitForFunction(()=>document.querySelector('.companion-command').textContent.includes(location.origin));
+    // Default CPU preparation may reload once. Wait for the controls, which
+    // are wired only after that preparation finishes.
+    await page.waitForFunction(()=>'controlsWired' in document.documentElement.dataset);
     const draft=page.getByRole('textbox',{name:'What would you like to read about?'});
     await draft.fill('Quantum materials\nSoft matter physics');
     const example=page.getByRole('link',{name:/See an example digest/});
@@ -146,17 +147,14 @@ try {
     assert.equal(context.pages().length,1);
     await page.locator('#open-more').click();await page.locator('#open-data-settings').click();
     await page.locator('#companion-menu > summary').click();
-    assert.doesNotMatch(await page.locator('.companion-command').innerText(),/--schedule/);
     const messagesBefore=await page.evaluate(()=>window.__workerPosts.length);
-    await page.locator('#companion-schedule-command').check();
-    assert.match(await page.locator('.companion-command').innerText(),/--state-dir .\/data\/companion-state --schedule/);
-    await page.locator('#companion-schedule-command').uncheck();
-    assert.doesNotMatch(await page.locator('.companion-command').innerText(),/--schedule/);
-    assert.equal(await page.evaluate(()=>window.__workerPosts.length),messagesBefore,'Preparing a command must not start work or send state');
+    assert.match(await page.locator('#companion-get a').getAttribute('href'),/^\.\/desktop-app\.html(\?build=\w+)?$/);
+    assert.equal(await page.locator('#companion-connected').isVisible(),false);
+    assert.equal(await page.evaluate(()=>window.__workerPosts.length),messagesBefore,'Opening the panel must not start work or send state');
     assert.ok(await page.locator('#data-settings').evaluate(el=>el.scrollWidth<=el.clientWidth));
     await page.screenshot({path:`${output}/${name}-${width}-companion-panel.png`,fullPage:true});
     await page.keyboard.press('Escape');assert.equal(await page.locator('#data-settings').isVisible(),false);
-    report.checks.push(`${name} ${width}px: static guides, optional scheduling command, dialog Escape, no horizontal overflow`);
+    report.checks.push(`${name} ${width}px: static guides, desktop app panel, dialog Escape, no horizontal overflow`);
    }
    if (builtSite && name==='chromium') {
      await checkBuiltFirstUse(browser,['quantum materials','soft matter physics']);

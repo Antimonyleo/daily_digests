@@ -379,13 +379,13 @@ function snapshotCopyControls(action, frame, snapshotState = () => null) {
     showLastBackup(){},setStatus(){},restoreProgress(){},report:error=>errors.push(error.message)};
   const start=action==='download' ? source.indexOf("  document.getElementById('export').onclick =")
     : action==='raw' ? source.indexOf("  document.getElementById('recovery-export').onclick =")
-      : source.indexOf("  for (const action of ['email', 'inbound', 'push', 'pull'])");
+      : source.indexOf("  async function bringToApp() {");
   const end=action==='download' ? source.indexOf('  async function restoreBackup',start)
     : action==='raw' ? source.indexOf("  document.getElementById('retained-recovery').onclick",start)
-      : source.indexOf('  let tabChannel;',start);
+      : source.indexOf('  async function connectDesktopApp',start);
   assert.ok(start>=0 && end>start,'Exercise the actual snapshot-copy handler');
   runInNewContext(source.slice(start,end),context);
-  return {copies,captured,errors,companionStatus,click:nodes[action==='download'?'export':action==='raw'?'recovery-export':'companion-push'].onclick};
+  return {copies,captured,errors,companionStatus,click:action==='push'?()=>context.bringToApp():nodes[action==='download'?'export':'recovery-export'].onclick};
 }
 
 for(const action of ['download','push']) {
