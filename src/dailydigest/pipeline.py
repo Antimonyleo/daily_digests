@@ -648,7 +648,8 @@ def _fill_from_doi_indexes(items: list[Item], specs: list[Any], settings: Settin
         views = [{"title": item.title, "abstract": item.abstract, "url": item.url,
                   "external_id": item.external_id, "metadata": dict(item.metadata or {})} for item in papers]
         checked: set[str] = set()
-        summary = fill_missing_abstracts(views, open_copies=True, deadline_seconds=30.0, checked=checked)
+        summary = fill_missing_abstracts(views, open_copies=True, deadline_seconds=30.0, checked=checked,
+                                         read_pages=True)
         for item, view in zip(papers, views, strict=True):
             if doi_of(view) in checked:
                 view["metadata"]["doi_lookup_on"] = today.isoformat()

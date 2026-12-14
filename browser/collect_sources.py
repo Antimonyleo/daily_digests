@@ -391,7 +391,8 @@ def fill_abstracts(report, get_json=None):
              if record.get("status") == "ok" and record.get("kind") == "rss"
              for row in record.get("items", [])]
     try:
-        report["abstract_fill"] = fill_missing_abstracts(items, get_json, open_copies=True)
+        report["abstract_fill"] = fill_missing_abstracts(items, get_json, open_copies=True,
+                                                         read_pages=get_json is None)
     except Exception as exc:
         report["abstract_fill"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
     return report

@@ -5,9 +5,15 @@ Science, NEJM and similar eTOC feeds publish a citation line ("Science, Volume
 in the feed, and public scholarly indexes hold the abstract the publisher
 deposited. Only DOIs are sent; no reader profile, ranking or credentials.
 
-OpenAlex is asked first in batches of up to 50 DOIs; Crossref is asked one DOI
-at a time for papers OpenAlex has no abstract for. Every lookup is bounded and
-best-effort: a failure leaves the feed's own record unchanged.
+OpenAlex is asked first in batches of up to 50 DOIs. For papers it has no
+abstract for, Crossref and then Europe PMC are asked one DOI at a time, and
+last the publisher's own article page is read once, with a plain request
+that names DailyDigest. A page is used only when it marks itself as a research
+paper and carries the abstract in its metadata; a page that refuses the
+request is recorded as blocked, never worked around. Corrections, issue
+front matter and similar notices have no abstract and are not looked up past
+OpenAlex. Every lookup is bounded and best-effort: a failure leaves the feed's
+own record unchanged, and a paper still without an abstract records why.
 
 Feeds that do carry abstracts still say nothing about free copies, so the same
 OpenAlex lookup can add an open copy to those papers and change nothing else.
@@ -22,19 +28,39 @@ from urllib.parse import quote
 
 OPENALEX_WORKS = "https://api.openalex.org/works"
 CROSSREF_WORKS = "https://api.crossref.org/works/"
+EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+DOI_RESOLVER = "https://doi.org/"
 # Shorter text after feed headers are removed is treated as missing. Real
 # abstracts run to hundreds of characters; teasers and citation lines do not.
 MIN_ABSTRACT_CHARS = 80
 _BATCH = 50
 _MAX_DOIS = 400
 _MAX_CROSSREF = 40
+_MAX_EUROPE_PMC = 100
+_EUROPE_PMC_BATCH = 25
+_MAX_PAGES = 20
+_MAX_PAGE_BYTES = 3 * 1024 * 1024
 _MAX_COPY_DOIS = 4000
 _MAX_BYTES = 8 * 1024 * 1024
 # Crossref's public pool allows 5 single-DOI requests a second, one at a time.
 # Requests are sequential and spaced to stay under it; a 429 from either index
 # ends that index's lookups for this run.
 CROSSREF_INTERVAL = 0.25
+PAGE_INTERVAL = 1.0
 _TAG = re.compile(r"<[^>]+>")
+# Notices with no abstract of their own: not worth a request past OpenAlex.
+_NO_ABSTRACT_TYPES = {"erratum", "paratext", "retraction", "editorial", "letter"}
+_NO_ABSTRACT_TITLE = re.compile(
+    r"^\s*(?:erratum|errata|correction|corrigendum|author correction|publisher correction|retraction"
+    r"|expression of concern|issue information|in this issue|in other journals|in science journals"
+    r"|editors?[’']? choice)\b", re.I)
+# Springer Nature files news, comment and highlights under "d"-numbered DOIs
+# (10.1038/d41586-...); its papers use "s"-numbered ones.
+_MAGAZINE_DOI = re.compile(r"10\.1038/d\d{5}-", re.I)
+# Article pages whose metadata names a research paper and holds its abstract.
+_RESEARCH_PAGE_TYPES = {"OriginalPaper", "ReviewPaper"}
+_BLOCKED_STATUS = {401, 403, 429, 503}
+_CHALLENGE = re.compile(r"cf-chl|challenge-platform|captcha|Just a moment\.\.\.|Access Denied", re.I)
 
 
 def doi_of(item: dict) -> str | None:
@@ -110,6 +136,52 @@ def http_get_json(timeout: float = 20.0) -> Callable[[str, dict | None], dict]:
     return get
 
 
+def http_get_page(timeout: float = 15.0) -> Callable[[str], tuple[int, str, str]]:
+    """GET a publisher page through doi.org: (status, final host, start of the HTML).
+
+    Redirects are followed (doi.org always redirects); the request names
+    DailyDigest and never imitates a browser.
+    """
+    import httpx
+
+    client = httpx.Client(follow_redirects=True, max_redirects=8, trust_env=False, timeout=timeout,
+                          headers={"User-Agent": "DailyDigest/0.1 (reads one article page for its abstract)",
+                                   "Accept": "text/html"})
+
+    def get(url: str) -> tuple[int, str, str]:
+        with client.stream("GET", url) as response:
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > _MAX_PAGE_BYTES:
+                    break
+            return response.status_code, response.url.host or "", body.decode("utf-8", errors="replace")
+
+    return get
+
+
+_META = re.compile(r"<meta\s+[^>]*?(?:name|property)\s*=\s*[\"']([^\"']+)[\"'][^>]*?content\s*=\s*[\"']([^\"']*)[\"']", re.I)
+
+
+def page_abstract(html_text: str) -> str:
+    """The abstract an article page declares in its metadata, if it says it is a research paper."""
+    import html
+
+    meta: dict[str, str] = {}
+    for name, content in _META.findall(html_text[:400_000]):
+        meta.setdefault(name.casefold(), html.unescape(content))
+    if abstract := meta.get("citation_abstract", ""):
+        return _crossref_abstract(abstract)
+    if meta.get("dc.type") in _RESEARCH_PAGE_TYPES:
+        return _crossref_abstract(meta.get("dc.description", ""))
+    return ""
+
+
+def _no_abstract_expected(doi: str, title: str, work_type: str | None) -> bool:
+    return ((work_type or "").casefold() in _NO_ABSTRACT_TYPES or bool(_NO_ABSTRACT_TITLE.match(title or ""))
+            or bool(_MAGAZINE_DOI.match(doi)))
+
+
 def _rate_limited(error: Exception) -> bool:
     return getattr(getattr(error, "response", None), "status_code", None) == 429
 
@@ -164,10 +236,31 @@ def lookup_open_copies(dois: Iterable[str], get_json: Callable[[str, dict | None
     return found, stats
 
 
+def _paced(dois: list[str], interval: float, deadline: float):
+    """Yield DOIs one at a time, spaced by ``interval``, until the deadline."""
+    sent = None
+    for doi in dois:
+        if sent is not None and (pause := sent + interval - time.monotonic()) > 0:
+            if sent + interval >= deadline:
+                return
+            time.sleep(pause)
+        if time.monotonic() >= deadline:
+            return
+        sent = time.monotonic()
+        yield doi
+
+
 def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
            deadline_seconds: float = 90.0, checked: set | None = None,
-           deadline: float | None = None) -> tuple[dict[str, dict], dict]:
-    """Return {doi: {abstract, source, work_type, best_oa_location}} and counts."""
+           deadline: float | None = None, titles: dict[str, str] | None = None,
+           get_page: Callable[[str], tuple[int, str, str]] | None = None,
+           skip_openalex: bool = False) -> tuple[dict[str, dict], dict]:
+    """Return {doi: {abstract, source, work_type, best_oa_location, missing}} and counts.
+
+    ``missing`` says why a paper that should have an abstract still has none:
+    ``{"reason": "blocked", "host": ...}`` when the publisher's page refused
+    the request, else ``{"reason": "unavailable"}``.
+    """
     from .publications import normalize_doi, open_access_location
 
     wanted = list(dict.fromkeys(dois))[:_MAX_DOIS]
@@ -175,8 +268,8 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
         deadline = time.monotonic() + deadline_seconds
     found: dict[str, dict] = {}
     stats = {"requests": 0, "failed_requests": 0}
-    for doi, work in _openalex_works(wanted, get_json, "doi,type,abstract_inverted_index,best_oa_location",
-                                     deadline, stats, checked):
+    for doi, work in ([] if skip_openalex else _openalex_works(
+            wanted, get_json, "doi,type,abstract_inverted_index,best_oa_location", deadline, stats, checked)):
         facts = {"abstract": _openalex_abstract(work.get("abstract_inverted_index")),
                  "source": "OpenAlex"}
         if isinstance(work.get("type"), str) and work["type"].strip():
@@ -184,16 +277,14 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
         if location := open_access_location(work.get("best_oa_location")):
             facts["best_oa_location"] = location
         found[doi] = facts
-    crossref = [doi for doi in wanted if not found.get(doi, {}).get("abstract")][:_MAX_CROSSREF]
-    sent = None
-    for doi in crossref:
-        if sent is not None and (pause := sent + CROSSREF_INTERVAL - time.monotonic()) > 0:
-            if sent + CROSSREF_INTERVAL >= deadline:
-                break
-            time.sleep(pause)
-        if time.monotonic() >= deadline:
-            break
-        sent = time.monotonic()
+    titles = titles or {}
+    answered: dict[str, int] = {}  # how many per-DOI sources actually answered
+
+    def still_missing() -> list[str]:
+        return [doi for doi in wanted if not found.get(doi, {}).get("abstract")
+                and not _no_abstract_expected(doi, titles.get(doi, ""), found.get(doi, {}).get("work_type"))]
+
+    for doi in _paced(still_missing()[:_MAX_CROSSREF], CROSSREF_INTERVAL, deadline):
         stats["requests"] += 1
         try:
             record = get_json(CROSSREF_WORKS + quote(doi, safe=""), None).get("message")
@@ -205,20 +296,78 @@ def lookup(dois: Iterable[str], get_json: Callable[[str, dict | None], dict], *,
                 stats["rate_limited"] = stats.get("rate_limited", 0) + 1
                 break
             continue
+        answered[doi] = answered.get(doi, 0) + 1
         if abstract := _crossref_abstract(record.get("abstract")):
             found.setdefault(doi, {}).update(abstract=abstract, source="Crossref")
+    # Europe PMC answers one search for many DOIs about as fast as for one.
+    europe = still_missing()[:_MAX_EUROPE_PMC]
+    europe_limited = False
+    for start in range(0, len(europe), _EUROPE_PMC_BATCH):
+        if time.monotonic() >= deadline or europe_limited:
+            break
+        chunk = europe[start:start + _EUROPE_PMC_BATCH]
+        query = {"query": " OR ".join(f'DOI:"{doi}"' for doi in chunk), "resultType": "core",
+                 "format": "json", "pageSize": str(4 * len(chunk))}
+        results = None
+        for _attempt in range(2):  # its search times out now and then; one retry
+            if time.monotonic() >= deadline:
+                break
+            stats["requests"] += 1
+            try:
+                results = (get_json(EUROPE_PMC, query).get("resultList") or {}).get("result")
+                if not isinstance(results, list):
+                    raise ValueError("Europe PMC response has no results")
+                break
+            except Exception as error:
+                results = None
+                stats["failed_requests"] += 1
+                if europe_limited := _rate_limited(error):
+                    break
+        if results is None:
+            continue
+        for doi in chunk:
+            answered[doi] = answered.get(doi, 0) + 1
+        for record in results:
+            if not isinstance(record, dict) or (doi := normalize_doi(record.get("doi"))) not in chunk:
+                continue
+            if not found.get(doi, {}).get("abstract") and (abstract := _crossref_abstract(record.get("abstractText"))):
+                found.setdefault(doi, {}).update(abstract=abstract, source="Europe PMC")
+    if get_page is not None:
+        for doi in _paced(still_missing()[:_MAX_PAGES], PAGE_INTERVAL, deadline):
+            stats["page_requests"] = stats.get("page_requests", 0) + 1
+            facts = found.setdefault(doi, {})
+            try:
+                status, host, text = get_page(DOI_RESOLVER + quote(doi, safe="/"))
+            except Exception:
+                stats["failed_requests"] += 1
+                continue
+            if status in _BLOCKED_STATUS or (status == 200 and _CHALLENGE.search(text[:20000])):
+                facts["page"] = {"reason": "blocked", "host": host}
+            elif status == 200 and (abstract := page_abstract(text)):
+                facts.update(abstract=abstract, source="publisher page", page_host=host)
+            elif status == 200:
+                facts["page"] = {"reason": "unavailable"}
+    # Say why only when every source was actually asked and answered; a failed
+    # or skipped request leaves the reason unknown, so nothing is recorded.
+    for doi in still_missing():
+        facts = found.setdefault(doi, {})
+        if answered.get(doi, 0) == 2 and (get_page is None or "page" in facts):
+            facts["missing"] = facts.get("page") or {"reason": "unavailable"}
+        facts.pop("page", None)
     return found, stats
 
 
 def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds: float = 90.0,
-                           open_copies: bool = False, checked: set | None = None) -> dict:
+                           open_copies: bool = False, checked: set | None = None,
+                           get_page=None, read_pages: bool = False) -> dict:
     """Mutate item dicts in place; return counts for the collection report.
 
     A filled item keeps its feed record and gains the indexed abstract with its
     source in ``metadata.abstract_source``. Article type and an open copy are
     added only when the feed did not already declare them. With ``open_copies``,
     papers whose feed has a real abstract are also asked for an open copy, and
-    gain nothing else.
+    gain nothing else. A paper still without an abstract gains
+    ``metadata.abstract_missing`` saying why (see ``lookup``).
     """
     pending: dict[str, list[dict]] = {}
     copies: dict[str, list[dict]] = {}
@@ -236,12 +385,21 @@ def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds
     locations: dict[str, dict] = {}
     try:
         get_json = get_json or http_get_json()
+        if read_pages and get_page is None:
+            get_page = http_get_page()
+        titles = {doi: rows[0].get("title", "") for doi, rows in pending.items()}
         deadline = time.monotonic() + deadline_seconds
-        for run, wanted, target in ((lookup, pending, found), (lookup_open_copies, copies, locations)):
-            if time.monotonic() >= deadline or summary.get("openalex_rate_limited"):
+        # The one batched copy request goes first, so the slower per-DOI
+        # abstract lookups cannot use up its share of the time budget.
+        for run, wanted, target in ((lookup_open_copies, copies, locations), (lookup, pending, found)):
+            if time.monotonic() >= deadline:
                 break
+            if run is lookup_open_copies and summary.get("openalex_rate_limited"):
+                continue
             if wanted:
-                answers, stats = run(wanted, get_json, deadline=deadline, checked=checked)
+                extra = {"titles": titles, "get_page": get_page if read_pages else None,
+                         "skip_openalex": bool(summary.get("openalex_rate_limited"))} if run is lookup else {}
+                answers, stats = run(wanted, get_json, deadline=deadline, checked=checked, **extra)
                 target.update(answers)
                 for key, count in stats.items():
                     summary[key] = summary.get(key, 0) + count
@@ -256,8 +414,14 @@ def fill_missing_abstracts(items: list[dict], get_json=None, *, deadline_seconds
                 continue
             if abstract := _usable(facts.get("abstract", ""), item.get("title", "")):
                 item["abstract"] = abstract
-                metadata["abstract_source"] = {"name": facts["source"], "doi": doi}
+                metadata["abstract_source"] = {"name": facts["source"], "doi": doi,
+                                               **({"host": facts["page_host"]} if facts.get("page_host") else {})}
+                metadata.pop("abstract_missing", None)
                 summary["filled"] += 1
+            elif facts.get("missing"):
+                metadata["abstract_missing"] = facts["missing"]
+                summary["blocked" if facts["missing"]["reason"] == "blocked" else "unavailable"] = \
+                    summary.get("blocked" if facts["missing"]["reason"] == "blocked" else "unavailable", 0) + 1
             if facts.get("work_type") and not metadata.get("work_type"):
                 metadata["work_type"] = facts["work_type"]
             if facts.get("best_oa_location") and not metadata.get("best_oa_location"):

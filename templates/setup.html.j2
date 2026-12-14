@@ -485,7 +485,7 @@
         {% if browser_mode %}Verify article types online{% else %}Look up paper details online{% endif %}
       </label>
       {% if browser_mode %}<p class="hint" id="article-type-hint">Looks up each pick’s DOI in Europe PMC and Crossref to tell reviews, comments and corrections apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p>
-      {% else %}<p class="hint" id="article-type-hint">Looks up DOIs in OpenAlex, Europe PMC and Crossref. Journal papers get the abstract and free copy their feed leaves out, and each pick’s article type is checked, so reviews, comments and corrections are told apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p>{% endif %}
+      {% else %}<p class="hint" id="article-type-hint">Looks up DOIs in OpenAlex, Europe PMC and Crossref; when none has a paper’s abstract, its page on the publisher’s site is read once. Journal papers get the abstract and free copy their feed leaves out, and each pick’s article type is checked, so reviews, comments and corrections are told apart from research papers. Only DOIs are sent, and publisher sites see your computer’s address as when you open a paper; your profile and ratings stay here.</p>{% endif %}
       <div class="opportunity-profile" id="opportunity-profile"
            {% if form.include_opportunities != "true" and form.include_events != "true" %}hidden{% endif %}>
         <h3>Your details for funding and event matching</h3>

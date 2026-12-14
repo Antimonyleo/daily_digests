@@ -144,8 +144,17 @@ digest date** for screen readers.
 
 You can paste a paper’s DOI or its doi.org link into the digest search or
 **Saved reading**. Saved also searches titles, authors, abstracts, and summaries.
-Open a paper’s details to reread its stored abstract. When the source lists
-a separate open copy, the card links to it. Removing a paper from a filtered
+Open a paper’s details to reread its stored abstract. Some journal feeds (Science,
+NEJM, Nature and others) leave the abstract out; DailyDigest then looks the DOI
+up in OpenAlex, Crossref and Europe PMC and, if none has it, reads the paper’s
+page on the publisher’s site once, using the abstract only when the page marks
+itself as a research paper. Details name where a filled abstract came from. When
+no abstract can be found, Details say why: for example that the publisher’s site
+blocks automated access (Science, NEJM, PNAS, ACS and Wiley journals do) and the
+indexes don’t have it yet. DailyDigest never works around a site that refuses.
+Corrections, issue front matter and news pieces have no abstract and are not
+looked up. In the desktop app this needs **Look up paper details online**.
+When the source lists a separate open copy, the card links to it. Removing a paper from a filtered
 search removes its saved versions together. **Undo** restores each version with
 its original saved date and place in the library.
 

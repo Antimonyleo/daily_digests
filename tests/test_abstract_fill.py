@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from dailydigest.abstract_fill import (
-    CROSSREF_WORKS, MIN_ABSTRACT_CHARS, OPENALEX_WORKS, fill_missing_abstracts, missing_abstract_doi,
+    CROSSREF_WORKS, EUROPE_PMC, MIN_ABSTRACT_CHARS, OPENALEX_WORKS, fill_missing_abstracts, missing_abstract_doi,
 )
 
 SPEC = importlib.util.spec_from_file_location('collector_fill', Path(__file__).parents[1] / 'browser/collect_sources.py')
@@ -36,9 +36,10 @@ def inverted(text):
 class FakeIndex:
     """Records requests; answers from fixed OpenAlex works and Crossref messages."""
 
-    def __init__(self, works=(), crossref=None, fail=False):
+    def __init__(self, works=(), crossref=None, fail=False, europe_pmc=None):
         self.works = {work['doi'].removeprefix('https://doi.org/'): work for work in works}
         self.crossref = crossref or {}
+        self.europe_pmc = europe_pmc or {}
         self.fail = fail
         self.calls = []
 
@@ -49,6 +50,10 @@ class FakeIndex:
         if url == OPENALEX_WORKS:
             requested = params['filter'].removeprefix('doi:').split('|')
             return {'results': [self.works[doi] for doi in requested if doi in self.works]}
+        if url == EUROPE_PMC:
+            asked = [term.removeprefix('DOI:"').removesuffix('"') for term in params['query'].split(' OR ')]
+            return {'resultList': {'result': [{'doi': doi.upper(), 'abstractText': self.europe_pmc[doi]}
+                                              for doi in asked if doi in self.europe_pmc]}}
         doi = url.removeprefix(CROSSREF_WORKS).replace('%2F', '/')
         if doi in self.crossref:
             return {'message': self.crossref[doi]}
@@ -119,7 +124,9 @@ def test_a_lookup_failure_changes_nothing_and_is_counted():
     before = json.loads(json.dumps(items))
     summary = fill_missing_abstracts(items, FakeIndex(fail=True))
     assert items == before
-    assert summary['filled'] == 0 and summary['failed_requests'] == summary['requests'] == 4
+    # One OpenAlex batch, Crossref per DOI, one Europe PMC batch tried twice; no
+    # reason is recorded for a paper whose lookups failed.
+    assert summary['filled'] == 0 and summary['failed_requests'] == summary['requests'] == 6
 
 
 def test_feed_declared_type_and_open_copy_are_kept():
@@ -308,7 +315,7 @@ def test_crossref_requests_are_spaced_under_its_public_rate_limit(monkeypatch):
     index = FakeIndex([work(f'10.1056/nejmoa000{i}', abstract=None) for i in range(4)])
 
     def timed(url, params=None):
-        if url != OPENALEX_WORKS:
+        if url.startswith(CROSSREF_WORKS):
             sent.append(clock.now)
         clock.now += 0.05
         return index(url, params)
@@ -330,9 +337,12 @@ def test_a_crossref_429_ends_crossref_lookups_for_the_run():
     items = [toc_item(f'10.1056/nejmoa000{i}') for i in range(4)]
     before = json.loads(json.dumps(items))
     summary = fill_missing_abstracts(items, limited)
-    assert [url for url, _ in index.calls if url != OPENALEX_WORKS] == [CROSSREF_WORKS + '10.1056%2Fnejmoa0000']
-    assert summary['rate_limited'] == 1 and summary['failed_requests'] == 1 and summary['filled'] == 0
+    assert [url for url, _ in index.calls if url.startswith(CROSSREF_WORKS)] == [CROSSREF_WORKS + '10.1056%2Fnejmoa0000']
+    # Europe PMC is a separate service: asked once, and its own 429 ends its lookups.
+    assert sum(url == EUROPE_PMC for url, _ in index.calls) == 1
+    assert summary['rate_limited'] == 1 and summary['failed_requests'] == 2 and summary['filled'] == 0
     assert [item['abstract'] for item in items] == [item['abstract'] for item in before]
+    assert not any('abstract_missing' in item['metadata'] for item in items)  # unknown, not "unavailable"
 
 
 def test_an_openalex_429_ends_its_batches_but_still_asks_crossref(monkeypatch):
@@ -370,8 +380,8 @@ def test_429_is_shared_between_abstract_and_copy_passes():
     assert stats["rate_limited"] == 1
 
 
-@pytest.mark.parametrize("elapsed, expected_openalex_calls", [(0.5, 2), (1.0, 1)])
-def test_copy_pass_shares_time_budget_but_not_crossref_limit(monkeypatch, elapsed, expected_openalex_calls):
+@pytest.mark.parametrize("elapsed", [0.5, 1.0])
+def test_slow_abstract_lookups_cannot_starve_the_copy_pass(monkeypatch, elapsed):
     from dailydigest import abstract_fill
 
     clock = FakeClock()
@@ -387,5 +397,146 @@ def test_copy_pass_shares_time_budget_but_not_crossref_limit(monkeypatch, elapse
 
     items = [toc_item("10.1126/fixture.1"), toc_item("10.1126/fixture.2", abstract=ABSTRACT)]
     stats = fill_missing_abstracts(items, fetch, deadline_seconds=1.0, open_copies=True)
-    assert len(calls) == expected_openalex_calls
+    assert calls == ["doi,best_oa_location", "doi,type,abstract_inverted_index,best_oa_location"]
     assert stats["rate_limited"] == 1
+
+
+def _answered(doi):
+    """Crossref knows the DOI but holds no abstract, as for most journal DOIs."""
+    return {doi: {'DOI': doi}}
+
+
+def test_europe_pmc_fills_what_openalex_and_crossref_lack_in_batched_searches(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    dois = [f'10.1038/s41586-026-{i:05d}-1' for i in range(30)]
+    items = [toc_item(doi) for doi in dois]
+    index = FakeIndex(crossref={doi: {'DOI': doi} for doi in dois}, europe_pmc={dois[0]: f'<p>{ABSTRACT}</p>'})
+    summary = fill_missing_abstracts(items, index)
+    assert items[0]['abstract'] == ABSTRACT and summary['filled'] == 1
+    assert items[0]['metadata']['abstract_source'] == {'name': 'Europe PMC', 'doi': dois[0]}
+    assert sum(url == EUROPE_PMC for url, _ in index.calls) == 2  # 25 DOIs per search
+    assert items[29]['metadata']['abstract_missing'] == {'reason': 'unavailable'}
+
+
+def test_notices_without_abstracts_are_not_looked_up_past_openalex(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    titles = ['Erratum for the Research Article “Height does matter”', 'Issue Information',
+              'Author Correction: Food systems', 'In Other Journals']
+    items = [toc_item(f'10.1126/science.n{i}', title=title) for i, title in enumerate(titles)]
+    items.append(toc_item('10.1126/science.n9', title='A typed notice'))
+    items.append(toc_item('10.1038/d41586-026-00008-8', title='A fictional news story'))
+    index = FakeIndex([work('10.1126/science.n9', abstract=None, kind='erratum')])
+    pages = []
+    summary = fill_missing_abstracts(items, index, get_page=lambda url: pages.append(url), read_pages=True)
+    assert [url for url, _ in index.calls] == [OPENALEX_WORKS] and pages == []
+    assert summary['filled'] == 0 and not any('abstract_missing' in item['metadata'] for item in items)
+
+
+def _page(kind, description, **extra):
+    tags = ''.join(f'<meta name="{name}" content="{value}"/>' for name, value in
+                   {'dc.type': kind, 'dc.description': description, **extra}.items())
+    return f'<html><head>{tags}</head><body>Article</body></html>'
+
+
+def test_a_publisher_page_is_used_only_when_it_declares_a_research_paper(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    research, news = '10.1038/s41586-026-00002-2', '10.1038/s41587-026-00003-3'
+    pages = {research: _page('OriginalPaper', ABSTRACT.replace('fictional', 'fictional &amp; tidy')),
+             news: _page('News', 'A teaser sentence about a fictional finding that runs long enough to pass the length bar.')}
+    requested = []
+
+    def get_page(url):
+        requested.append(url)
+        return 200, 'www.nature.com', pages[url.removeprefix('https://doi.org/')]
+
+    items = [toc_item(research), toc_item(news)]
+    index = FakeIndex(crossref={**_answered(research), **_answered(news)})
+    summary = fill_missing_abstracts(items, index, get_page=get_page, read_pages=True)
+    assert requested == [f'https://doi.org/{research}', f'https://doi.org/{news}']
+    assert items[0]['abstract'] == ABSTRACT.replace('fictional', 'fictional & tidy')
+    assert items[0]['metadata']['abstract_source'] == {'name': 'publisher page', 'doi': research,
+                                                       'host': 'www.nature.com'}
+    assert items[1]['abstract'] == CITATION
+    assert items[1]['metadata']['abstract_missing'] == {'reason': 'unavailable'}
+    assert summary['filled'] == 1 and summary['unavailable'] == 1
+
+
+@pytest.mark.parametrize('status, body', [(403, 'Forbidden'), (200, '<title>Just a moment...</title>')])
+def test_a_publisher_that_refuses_the_request_is_recorded_as_blocked(monkeypatch, status, body):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    doi = '10.1056/nejmoa0001'
+    item = toc_item(doi)
+    calls = []
+
+    def get_page(url):
+        calls.append(url)
+        return status, 'www.nejm.org', body
+
+    summary = fill_missing_abstracts([item], FakeIndex(crossref=_answered(doi)), get_page=get_page, read_pages=True)
+    assert len(calls) == 1  # asked once, never retried or worked around
+    assert item['abstract'] == CITATION
+    assert item['metadata']['abstract_missing'] == {'reason': 'blocked', 'host': 'www.nejm.org'}
+    assert summary['blocked'] == 1
+
+
+def test_a_failed_page_request_leaves_the_reason_unknown(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    doi = '10.1038/s41586-026-00004-4'
+    item = toc_item(doi)
+
+    def get_page(url):
+        raise OSError('timed out')
+
+    fill_missing_abstracts([item], FakeIndex(crossref=_answered(doi)), get_page=get_page, read_pages=True)
+    assert 'abstract_missing' not in item['metadata']
+
+
+def test_publisher_pages_are_read_only_when_asked(monkeypatch):
+    from dailydigest import abstract_fill
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    monkeypatch.setattr(abstract_fill, 'http_get_page', lambda: pytest.fail('no page reader by default'))
+    doi = '10.1038/s41586-026-00005-5'
+    item = toc_item(doi)
+    fill_missing_abstracts([item], FakeIndex(crossref=_answered(doi)))
+    assert item['metadata']['abstract_missing'] == {'reason': 'unavailable'}
+
+
+def test_details_name_a_publisher_page_source_and_say_why_an_abstract_is_missing(tmp_path, monkeypatch):
+    from dailydigest import abstract_fill, store, web
+    from dailydigest.models import Item
+    from tests.test_web import _request
+
+    monkeypatch.setattr(abstract_fill, 'time', FakeClock())
+    profile = tmp_path / 'profile.yaml'
+    profile.write_text('name: Ada\nbio: Researcher.\nkeywords: []\ndownweight: []\n')
+    monkeypatch.setattr(web, '_get_profile_path', lambda: profile)
+    monkeypatch.setattr(web, '_digest_id', lambda: '2026-12-05')
+    store.init_db()
+    from_page, blocked = toc_item('10.1038/s41586-026-00006-6', title='Paper from its page'), \
+        toc_item('10.1056/nejmoa0007', title='Paper behind a block')
+    pages = {from_page['metadata']['doi']: (200, 'www.nature.com', _page('OriginalPaper', ABSTRACT)),
+             blocked['metadata']['doi']: (403, 'www.nejm.org', 'Forbidden')}
+    fill_missing_abstracts([from_page, blocked], FakeIndex(crossref={
+        **_answered(from_page['metadata']['doi']), **_answered(blocked['metadata']['doi'])}),
+        get_page=lambda url: pages[url.removeprefix('https://doi.org/')], read_pages=True)
+    store.upsert_items([Item.model_validate(from_page), Item.model_validate(blocked)])
+    with store.session_scope() as session:
+        for label, row in zip(('R1', 'R2'), session.query(store.ItemRow).order_by(store.ItemRow.id), strict=True):
+            row.digest_id, row.score, row.item_label = '2026-12-05', .8, label
+        session.add(store.DigestRow(id='2026-12-05', item_count=2))
+    html = web.index(_request()).body.decode()
+    assert 'Abstract <span class="abstract-source">via nature.com article page</span>' in html
+    assert ('Not available: nejm.org blocks automated access to its pages, and OpenAlex, Crossref '
+            'and Europe PMC don’t have it yet.') in html
+    assert html.count('article-abstract-missing') == 1

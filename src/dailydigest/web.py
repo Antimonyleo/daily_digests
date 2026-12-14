@@ -779,10 +779,28 @@ def _display_summary(summary: str | None, section: str = "", row: Any = None) ->
 
 
 def _abstract_source(metadata: dict) -> str:
-    """Name the index that supplied an abstract the journal's feed left out."""
+    """Name the index or site that supplied an abstract the journal's feed left out."""
     source = metadata.get("abstract_source")
     name = source.get("name") if isinstance(source, dict) else None
-    return name if name in {"OpenAlex", "Crossref"} else ""
+    if name == "publisher page":
+        host = str(source.get("host") or "").removeprefix("www.")
+        return f"{host} article page" if re.fullmatch(r"[a-z0-9.-]{3,80}", host) else ""
+    return name if name in {"OpenAlex", "Crossref", "Europe PMC"} else ""
+
+
+def _abstract_missing(metadata: dict) -> str:
+    """Why a paper has no abstract, when every source was asked and answered."""
+    missing = metadata.get("abstract_missing")
+    if not isinstance(missing, dict):
+        return ""
+    searched = "OpenAlex, Crossref and Europe PMC don’t have it yet"
+    if missing.get("reason") == "blocked":
+        host = str(missing.get("host") or "").removeprefix("www.")
+        if re.fullmatch(r"[a-z0-9.-]{3,80}", host):
+            return f"Not available: {host} blocks automated access to its pages, and {searched}."
+    if missing.get("reason") in {"blocked", "unavailable"}:
+        return f"Not available: {searched}, and the publisher’s page shows none."
+    return ""
 
 
 def _finding_label(section: str, publication: str = "") -> str:
@@ -1085,6 +1103,7 @@ def _load_today(
                     "summary": display_summary,
                     "abstract": display_abstract,
                     "abstract_source": _abstract_source(item_metadata(row)),
+                    "abstract_missing": "" if display_abstract else _abstract_missing(item_metadata(row)),
                     # The card already shows the whole abstract: Details need not repeat it.
                     "abstract_on_card": bool(display_abstract) and " ".join(
                         (summary_fields.get("Key finding") or display_summary or "").split()
@@ -2536,7 +2555,9 @@ def _morning_hour() -> int | None:
 
 
 def _megabytes(size: int) -> str:
-    return f"{size / 1_000_000_000:.1f} GB" if size >= 1_000_000_000 else f"{max(1, round(size / 1_000_000))} MB"
+    if size >= 1_000_000_000:
+        return f"{size / 1_000_000_000:.1f} GB"
+    return f"{round(size / 1_000_000)} MB" if size >= 1_000_000 else "under 1 MB"
 
 
 def _backup_view() -> dict | None:
