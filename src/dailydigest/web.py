@@ -2535,6 +2535,10 @@ def _morning_hour() -> int | None:
         return None
 
 
+def _megabytes(size: int) -> str:
+    return f"{size / 1_000_000_000:.1f} GB" if size >= 1_000_000_000 else f"{max(1, round(size / 1_000_000))} MB"
+
+
 def _backup_view() -> dict | None:
     """What Settings shows for the backup folder; None in the website."""
     if BROWSER_MODE:
@@ -2550,7 +2554,11 @@ def _backup_view() -> dict | None:
             except (KeyError, TypeError, ValueError):
                 when = ""
             if last.get("ok"):
-                detail = f"Last copy {when}."
+                kept = folder_backup.copies(state["folder"])
+                total = sum(path.stat().st_size for path in kept if path.is_file())
+                detail = f"Last copy {when}." + (
+                    f" {len(kept)} {'copy' if len(kept) == 1 else 'copies'} kept, {_megabytes(total)} in all."
+                    if kept else "")
             else:
                 summary, detail = "Last backup failed", f"{when}: {last.get('error') or 'unknown error'}"
     return {"folder": state["folder"], "summary": summary, "detail": detail, "keep": folder_backup.KEEP}

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -53,18 +55,37 @@ def test_a_chosen_folder_gets_a_verified_copy_after_each_brew_and_keeps_the_newe
         state = folder_backup.back_up_now(settings, now=T0 + timedelta(hours=hours))
         assert state["last"]["ok"] is True
 
-    copies = sorted(path.name for path in target.iterdir() if path.name.startswith("DailyDigest-"))
-    assert copies == ["DailyDigest-20261214T080000Z", "DailyDigest-20261214T090000Z"]
+    names = sorted(path.name for path in target.iterdir())
+    assert names == ["DailyDigest-20261214T080000Z.zip", "DailyDigest-20261214T090000Z.zip", "My notes"]
     assert (target / "My notes").is_dir()
-    newest = target / copies[-1]
-    manifest = json.loads((newest / "manifest.json").read_text())
-    assert manifest["complete"] is True and manifest["credentials_included"] is False
-    assert (newest / "data" / "profile.yaml").read_text() == "keywords: [DNA origami]\n"
-    assert not any(path.name == ".env" for path in newest.rglob("*"))
-    assert "secret-fixture-key" not in "".join(p.read_text(errors="ignore") for p in newest.rglob("*") if p.is_file())
+    newest = target / names[1]
+    assert newest.stat().st_mode & 0o077 == 0  # private to the reader
+    with zipfile.ZipFile(newest) as archive:
+        assert archive.testzip() is None
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["complete"] is True and manifest["credentials_included"] is False
+        assert archive.read("data/profile.yaml").decode() == "keywords: [DNA origami]\n"
+        assert not any(Path(name).name == ".env" for name in archive.namelist())
+        assert b"secret-fixture-key" not in b"".join(archive.read(name) for name in archive.namelist())
+        for relative, record in manifest["files"].items():  # same verification as a manual backup
+            assert hashlib.sha256(archive.read(relative)).hexdigest() == record["sha256"]
 
     page = _text_payload(web.setup_get(_request("GET", "/setup")))
-    assert 'id="backup-folder"' in page and "Last copy" in page
+    assert 'id="backup-folder"' in page and "Last copy" in page and "2 copies kept" in page
+
+
+def test_a_copy_interrupted_mid_way_is_cleaned_up_by_the_next_one(app, tmp_path):
+    web, settings, _data = app
+    target = tmp_path / "Backups"
+    target.mkdir()
+    _choose(web, str(target))
+    (target / ".DailyDigest-20261213T070000Z.partial").mkdir()
+    (target / "DailyDigest-20261213T070000Z.zip.partial").write_bytes(b"cut off")
+    (target / "DailyDigest-20261213T060000Z.zip").write_bytes(b"not ours to judge")  # unreadable: kept
+
+    assert folder_backup.back_up_now(settings, now=T0)["last"]["ok"] is True
+    assert sorted(path.name for path in target.iterdir()) == [
+        "DailyDigest-20261213T060000Z.zip", "DailyDigest-20261214T070000Z.zip"]
 
 
 @pytest.mark.parametrize("folder,message", [
@@ -125,7 +146,7 @@ def test_back_up_now_needs_csrf_a_folder_and_no_running_brew(app, tmp_path, monk
         held.release()
     view = json.loads(web.backup_folder_now(_request("POST", "/backup-folder/now", headers=headers)).body)
     assert view["detail"].startswith("Last copy")
-    assert len(list(target.glob("DailyDigest-*/manifest.json"))) == 1
+    assert len(list(target.glob("DailyDigest-*.zip"))) == 1
 
     assert _choose(web, "")["summary"] == "Off"
 

@@ -53,8 +53,8 @@ Turning it off removes the job.
 
 ## Backups
 
-**Settings → Backups** copies the reading desk to a folder you choose after every
-brew and keeps the newest 10. See [Local backup and recovery](local-recovery.md).
+**Settings → Backups** saves a zipped copy of the reading desk to a folder you
+choose after every brew and keeps the newest 10. See [Local backup and recovery](local-recovery.md).
 
 ## Privacy
 

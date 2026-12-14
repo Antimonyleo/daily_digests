@@ -648,7 +648,7 @@
         <button type="button" class="btn" id="backup-save">Save folder</button>
         <button type="button" class="btn" id="backup-now"{% if not backup.folder %} hidden{% endif %}>Back up now</button>
       </div>
-      <p class="hint">A copy after every brew; the newest {{ backup.keep }} stay. Saved keys are not copied.</p>
+      <p class="hint">A zipped copy after every brew; the newest {{ backup.keep }} stay and older ones are removed. Saved keys are not copied.</p>
       <p class="hint" id="backup-status" role="status" aria-live="polite">{{ backup.detail }}</p>
     </details>
     {% endif %}

@@ -8,13 +8,18 @@ Keep the backup somewhere private outside the active `data/` directory.
 
 In the desktop app, open **Settings → Backups**, enter a folder (for example a
 synced `Documents` folder), and press **Save folder**. After every brew,
-including the morning digest, DailyDigest copies its database and profiles to
-`DailyDigest-<UTC time>` in that folder and keeps the newest 10; it removes only
-its own older copies, and only after the new one verifies. **Back up now** makes
-one immediately. Saved keys (`.env`) are not copied. If a copy fails, for
-example because the folder is on a disconnected drive, Settings says so and the
-brew itself is unaffected. Each copy has the same layout and `manifest.json` as
-a manual backup below, so the same verification and recovery steps apply.
+including the morning digest, DailyDigest writes one file,
+`DailyDigest-<UTC time>.zip`, to that folder and keeps the newest 10; it
+removes only its own older copies, and only after the new one verifies.
+Settings shows how many copies are kept and how much space they use (about
+half the size of `data/digest.db` each). **Back up now** makes one
+immediately. Saved keys (`.env`) are not copied. If a copy fails, for example
+because the folder is on a disconnected drive, Settings says so and the brew
+itself is unaffected. A copy interrupted mid-way is removed by the next one.
+
+To recover, unzip a copy into a new folder: it has the same layout and
+`manifest.json` as a manual backup below, so the same verification and
+recovery steps apply.
 
 The website keeps its own backups: **More → Backup & transfer**.
 
