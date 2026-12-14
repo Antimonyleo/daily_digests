@@ -1115,7 +1115,21 @@ try {
     const contents = await readFile(`${output}/calendar.ics`, 'utf8');
     assert.match(contents, /BEGIN:VCALENDAR/);
     assert.equal(await page.evaluate(() => location.hash), readingHash, 'Calendar export must preserve the reading route for reload.');
-    return { historyEntries: historyCount, calendar: true, display: 'compact', theme: 'dark' };
+    await openSection('research');
+    const paper = frame().locator('.item[data-section="research"]').first();
+    const paperHash = await page.evaluate(() => location.hash);
+    await paper.locator('.item-more > summary').click();
+    assert.equal(await paper.locator('.zotero-save').count(), 0, 'The website cannot reach Zotero directly.');
+    const zoteroEvent = page.waitForEvent('download');
+    await paper.locator('a.zotero-file').click();
+    const ris = await zoteroEvent;
+    assert.equal(ris.suggestedFilename(), 'dailydigest.ris');
+    await ris.saveAs(`${output}/paper.ris`);
+    const record = await readFile(`${output}/paper.ris`, 'utf8');
+    assert.match(record, /^TY {2}- (JOUR|UNPB)\r\n/);
+    assert.match(record, /\r\nTI {2}- \S/);
+    assert.equal(await page.evaluate(() => location.hash), paperHash, 'Zotero export must preserve the reading route for reload.');
+    return { historyEntries: historyCount, calendar: true, zotero: true, display: 'compact', theme: 'dark' };
   });
   await check('real-browser-mutation-and-impression-checkpoints', async () => {
     await route('/', '.item[data-section="research"]');

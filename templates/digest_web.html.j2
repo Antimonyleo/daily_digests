@@ -748,6 +748,7 @@
             </button>
             {% endif %}
               <button class="copy-summary btn" type="button">Copy summary</button>
+              {% if section.key == "research" %}{% set zotero_id = item.id %}{% include "_zotero_button.html.j2" %}{% endif %}
             </div>
           </details></div><span class="copy-status" role="status"></span></div>
       </div>

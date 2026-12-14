@@ -1330,11 +1330,16 @@ async function boot() {
         && path.split('?')[0] === '/setup' && (headers.get('content-type') || '').toLowerCase().split(';')[0].trim() === 'text/html'
         && /<form\b[^>]*\baction=["']\/setup["'][^>]*>/i.test(response.body);
       if (response.status >= 400 && !setupValidation) throw new Error(httpErrorMessage(response));
-      if ((headers.get('content-type') || '').includes('text/calendar')) {
-        download(response.body, 'text/calendar', 'dailydigest.ics');
+      const file = (headers.get('content-type') || '').includes('text/calendar')
+        ? ['text/calendar', 'dailydigest.ics', 'Calendar exported.']
+        : (headers.get('content-type') || '').includes('application/x-research-info-systems')
+          ? ['application/x-research-info-systems', 'dailydigest.ris', 'Zotero file downloaded. Open it to add the paper to Zotero.']
+          : null;
+      if (file) {
+        download(response.body, file[0], file[1]);
         history.replaceState(null, '', '#' + activePath);
         if (frame.hidden) await navigate(activePath);
-        else setStatus('Calendar exported.');
+        else setStatus(file[2]);
         return;
       }
       if (!(headers.get('content-type') || '').includes('text/html')) throw new Error('Expected a DailyDigest page.');
@@ -1474,7 +1479,7 @@ async function boot() {
       }
       else if (data.type === 'navigate') {
         const path = localPath(data.path, activePath);
-        if (/^\/calendar\/[^/]+\.ics$/.test(path) || location.hash === '#' + path) navigate(path);
+        if (/^\/(?:calendar\/[^/]+\.ics|zotero\/[^/]+\.ris)$/.test(path) || location.hash === '#' + path) navigate(path);
         else location.hash = path;
       }
       else if (data.type === 'replace-route') history.replaceState(null, '', '#' + localPath(data.path));

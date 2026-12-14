@@ -227,6 +227,12 @@ the digest itself. It reaches the end when the bottom of the recommendation card
 enters the reading area, independent of the setup and diagnostic panels around it.
 It updates when you expand sections, filter picks, or change the display density.
 
+Each paper's **More** menu (and each saved paper) can send it to Zotero. In the
+desktop app, **Save to Zotero** adds it to the collection selected in Zotero,
+with title, authors, journal, date, DOI and abstract; Zotero must be open. On
+the website, **Download for Zotero** gives an `.ris` file that Zotero imports
+when you open it. No PDF is downloaded either way.
+
 Funding and event cards show the official source, current status, deadline,
 available amount when stated, location/date for events, and a conservative
 eligibility assessment. Use **Add to calendar** to download a standard `.ics`

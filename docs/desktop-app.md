@@ -10,6 +10,7 @@ You don’t need it to read, brew, rate or save on the website.
 | Summaries written by your signed-in Claude Code or Codex | No | Yes, and the website can use it too once connected |
 | A digest ready every morning with DailyDigest closed | No | Yes (Settings → Morning digest) |
 | A copy of your reading desk in a folder after every brew | No (download a backup instead) | Yes (Settings → Backups) |
+| Add a paper to Zotero | Download an RIS file and open it | One click, with Zotero open (More → Save to Zotero) |
 
 Install it with one line; see [Install the local app](user-guide.md#install-the-local-app).
 

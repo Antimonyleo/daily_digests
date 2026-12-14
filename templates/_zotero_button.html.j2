@@ -1,0 +1,3 @@
+{# One paper to Zotero: straight into the desktop app's running Zotero, or an RIS file on the website. #}
+{% if browser_mode | default(false) %}<a class="btn zotero-file" href="/zotero/{{ zotero_id }}.ris">Download for Zotero</a>
+{%- else %}<button class="btn zotero-save" type="button" data-zotero="{{ zotero_id }}" data-csrf="{{ csrf_token }}">Save to Zotero</button>{% endif %}

@@ -1,0 +1,25 @@
+(() => {
+  // Desktop app only: the server hands the paper to Zotero on this computer.
+  document.querySelectorAll('.zotero-save').forEach(button => {
+    button.addEventListener('click', async () => {
+      const item = button.closest('.item, .saved-card');
+      const status = item.querySelector('.copy-status');
+      const id = button.dataset.zotero;
+      button.disabled = true;
+      status.textContent = 'Saving to Zotero…';
+      try {
+        const response = await fetch(`/zotero/${id}`, { method: 'POST', headers: { 'X-CSRF-Token': button.dataset.csrf } });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.detail || 'Zotero did not save the paper.');
+        status.textContent = 'Saved to Zotero';
+      } catch (error) {
+        const file = document.createElement('a');
+        file.href = `/zotero/${id}.ris`; file.download = `dailydigest-${id}.ris`; file.textContent = 'download the file instead';
+        status.replaceChildren(`${error.message} Or `, file, '.');
+      } finally {
+        button.disabled = false;
+        const menu = button.closest('.item-more'); if (menu) menu.open = false;  // uncover the message
+      }
+    });
+  });
+})();

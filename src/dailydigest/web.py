@@ -70,7 +70,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from . import desktop_link, folder_backup, health, schedule, updates
+from . import desktop_link, folder_backup, health, schedule, updates, zotero
 from .article_figure import display_figure
 from . import votes as votes_mod
 from .config import SETTINGS, get_settings, reload_settings, section_enabled, settings_env_path
@@ -1108,8 +1108,7 @@ def _load_today(
                     "authors": authors["short"],
                     "authors_full": authors["full"],
                     # The article's own DOI, for the Copy for AI prompt.
-                    "doi": next((doi for value in (item_metadata(row).get("doi"), row.external_id, row.url)
-                                 if (doi := article_doi(value))), ""),
+                    "doi": _record_doi(row),
                     "publication_label": genre_label,
                     "related_commentaries": [
                         {**child, "url": safe_url(child.get("url", ""))}
@@ -1385,6 +1384,64 @@ def _ics_text(value: object) -> str:
         .replace(",", "\\,")
         .replace(";", "\\;")
     )
+
+
+def _record_doi(row: ItemRow) -> str:
+    """The article's own DOI, if its record or link carries one."""
+    return next((doi for value in (item_metadata(row).get("doi"), row.external_id, row.url)
+                 if (doi := article_doi(value))), "")
+
+
+def _zotero_item(row: ItemRow) -> dict[str, Any]:
+    """Zotero item JSON for one paper (journal article or preprint)."""
+    preprint = publication_label(row) == "Preprint"
+    names = _parse_author_names(" ".join(str(row.authors or "").split()))
+    if names:
+        creators = [{"firstName": name.rsplit(" ", 1)[0] if " " in name else "",
+                     "lastName": name.rsplit(" ", 1)[-1], "creatorType": "author"} for name in names]
+    elif (row.authors or "").strip():
+        creators = [{"name": " ".join(row.authors.split())[:500], "creatorType": "author"}]
+    else:
+        creators = []
+    item = {"itemType": "preprint" if preprint else "journalArticle", "title": row.title or "",
+            "creators": creators, "date": row.published_at.date().isoformat() if row.published_at else "",
+            "DOI": _record_doi(row), "url": safe_url(row.url) if safe_url(row.url) != "#" else "",
+            "abstractNote": (row.abstract or "").strip(), "accessDate": "CURRENT_TIMESTAMP",
+            "libraryCatalog": "DailyDigest"}
+    item["repository" if preprint else "publicationTitle"] = display_source(row)
+    return item
+
+
+def _zotero_row(item_id: int) -> dict[str, Any]:
+    init_db()
+    with session_scope() as s:
+        row = s.get(ItemRow, item_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="paper not found")
+        return _zotero_item(row)
+
+
+@app.get("/zotero/{item_id}.ris")
+def zotero_file(request: Request, item_id: int) -> Response:
+    """One paper as an RIS file; opening it imports it into Zotero."""
+    _require_local_origin(request)
+    return Response(content=zotero.ris(_zotero_row(item_id)), media_type="application/x-research-info-systems",
+                    headers={"Content-Disposition": f'attachment; filename="dailydigest-{item_id}.ris"'})
+
+
+@app.post("/zotero/{item_id}")
+def zotero_save(request: Request, item_id: int) -> JSONResponse:
+    """Save one paper into the Zotero app running on this computer."""
+    _require_csrf(request)
+    if BROWSER_MODE:
+        raise HTTPException(status_code=404, detail="One-click Zotero needs the desktop app.")
+    try:
+        zotero.save(_zotero_row(item_id))
+    except zotero.ZoteroClosed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except zotero.ZoteroRefused as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return JSONResponse({"saved": True})
 
 
 @app.get("/calendar/{item_id}.ics")
@@ -2158,6 +2215,7 @@ def index(request: Request, digest_id: str = "") -> Response:
         request,
         "digest_web.html.j2",
         {
+            "browser_mode": BROWSER_MODE,
             "digest_id": digest_id,
             "viewing_today": digest_id == today_id,
             "requested_digest_missing": requested_missing,
@@ -2285,6 +2343,7 @@ def saved_items(request: Request, q: str = "", page: int = 1) -> Response:
         "legacy_neutral": row.id in ratings and ratings[row.id] is None,
         "bookmark_revisions": [revisions[iid] for iid in group.saved_item_ids],
         "current_reasons": reasons.get(str(row.id), []),
+        "zotero": row.section == "research",
     }, group) for row, group in zip(rows, page_groups, strict=True)]
     from urllib.parse import urlencode
     def page_url(number):
@@ -2298,6 +2357,7 @@ def saved_items(request: Request, q: str = "", page: int = 1) -> Response:
         tracked = _tracked_items(tracked_profile)
     response = templates.TemplateResponse(request, "saved.html.j2", {
         "items": items, "query": query, "csrf_token": _CSRF_TOKEN, "tracked": tracked,
+        "browser_mode": BROWSER_MODE,
         "total": total, "page": page, "pages": pages, "feedback_warning": warning,
         "previous_page": page_url(page - 1) if page > 1 else "",
         "next_page": page_url(page + 1) if page < pages else "",

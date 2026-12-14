@@ -77,7 +77,7 @@
           </div>
         </details>
         {% endif %}
-        <div class="saved-feedback">{{ feedback_controls(item) }}<button class="copy-summary btn" type="button">Copy summary</button><span class="copy-status" role="status"></span></div>
+        <div class="saved-feedback">{{ feedback_controls(item) }}<button class="copy-summary btn" type="button">Copy summary</button>{% if item.zotero %}{% set zotero_id = item.id %}{% include "_zotero_button.html.j2" %}{% endif %}<span class="copy-status" role="status"></span></div>
         <div class="save-state" aria-live="polite"></div>
       </div>
       <button class="btn remove-saved" type="button" aria-label="Remove {{ item.title }} from saved reading">Remove</button>
