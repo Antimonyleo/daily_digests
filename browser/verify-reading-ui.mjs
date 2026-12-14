@@ -25,10 +25,12 @@ now=datetime.now(timezone.utc);day=now.date().isoformat()
 titles=['Programmable DNA origami assembly design','De novo protein binder engineering','Machine learning for synthetic condensates']
 metadata=[{}, {'doi':'10.5555/fixture-binder'}, {'doi':'10.5555/fixture-binder-2'}]
 store.upsert_items([Item(source='Fixture Journal',section='research',external_id=str(i),url=f'https://reading.invalid/{i}',title=title,abstract='A fictional assembly and molecular design method.',authors='Sample Author',published_at=now,metadata=metadata[i]) for i,title in enumerate(titles)])
+# A second section, so the digest shows its section tabs (one section shows none).
+store.upsert_items([Item(source='Fixture News',section='industry',external_id='industry-0',url='https://reading.invalid/industry-0',title='Fictional biotech partnership update',abstract='A fictional industry note about a partnership.',authors='',published_at=now,metadata={})])
 with store.session_scope() as session:
  rows=session.query(store.ItemRow).order_by(store.ItemRow.id).all();ids=[row.id for row in rows]
- for row in rows:row.summary='Key finding: A programmable assembly method connects molecular building blocks.\\nWhy read: Compare geometry and binding rules.\\nCaveat: Tested only in one fictional cell line.'
-store.write_digest(day,[(f'R{i+1}',item_id,.85) for i,item_id in enumerate(ids)])
+ for row in rows[:3]:row.summary='Key finding: A programmable assembly method connects molecular building blocks.\\nWhy read: Compare geometry and binding rules.\\nCaveat: Tested only in one fictional cell line.'
+store.write_digest(day,[(f'R{i+1}',item_id,.85) for i,item_id in enumerate(ids[:3])]+[('N1',ids[3],.5)])
 store.write_digest((now-timedelta(days=2)).date().isoformat(),[('R1',ids[0],.85)])
 store.write_digest_features(day,[(f'R{i+1}',item_id,.85,{'primary_facet':topic,'source_bucket':'published_journal'}) for i,(item_id,topic) in enumerate(zip(ids,['DNA origami','Protein design','Synthetic condensates']))])
 claims=[{'quote':'First independent assembly measurement from the sample abstract.'},{'quote':'A second measurement comparing assembly across controlled sample conditions.'}]
@@ -89,14 +91,14 @@ try{for(const width of [1366,1536,390,320]){
  const page=await context.newPage();page.on('pageerror',error=>report.errors.push(error.message));
  for(const [path,name] of [['/','digest'],['/setup','settings'],['/saved','saved']]){await page.goto('http://reading-ui.test'+path);await page.locator('h1').waitFor();await page.evaluate(()=>document.fonts.ready);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.equal(await page.locator('#tea-pet').count(),1);await verifySurface(page,path);await page.screenshot({path:resolve(output,`${name}-${width}.png`)});}
  report.checks.push({width,name:'Three actual pages share type, gradient and Pip without overflow'});
- await page.goto('http://reading-ui.test/');assert.equal(await page.locator('.item:not([hidden])').count(),3);
+ await page.goto('http://reading-ui.test/');assert.equal(await page.locator('.item:not([hidden])').count(),4);
  for (const query of ['binder', '10.5555/fixture-binder', 'https://doi.org/10.5555/FIXTURE-BINDER',
                       'doi:10.5555/fixture-binder', 'https://dx.doi.org/10.5555%2Ffixture-binder?ref=test']) {
    await page.locator('#digest-search').fill(query);
    assert.deepEqual(await page.locator('.item:not([hidden]) .title-link').allTextContents(),['De novo protein binder engineering'],query);
  }
  await page.reload();assert.deepEqual(await page.locator('.item:not([hidden]) .title-link').allTextContents(),['De novo protein binder engineering']);
- await page.locator('[data-filter=all]').click();await page.locator('.more-filters>summary').click();await page.locator('#topic-filter').selectOption('DNA origami');assert.equal(await page.locator('.item:not([hidden])').count(),1);await page.locator('[data-filter=preprints]').click();assert.equal(await page.locator('.item:not([hidden])').count(),0);await page.keyboard.press('Escape');await page.locator('[data-filter=all]').click();assert.equal(await page.locator('.item:not([hidden])').count(),3);
+ await page.locator('[data-filter=all]').click();await page.locator('.more-filters>summary').click();await page.locator('#topic-filter').selectOption('DNA origami');assert.equal(await page.locator('.item:not([hidden])').count(),1);await page.locator('[data-filter=preprints]').click();assert.equal(await page.locator('.item:not([hidden])').count(),0);await page.keyboard.press('Escape');await page.locator('[data-filter=all]').click();assert.equal(await page.locator('.item:not([hidden])').count(),4);
  report.checks.push({width,name:'Text and DOI searches find the same card across reloads, with working topic and source filters and reset'});
  await page.locator('.contents-links a').first().click();assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('section-toggle')),true);
  await page.evaluate(()=>{window.__copied='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.__copied=text}});});await page.locator('.item').first().locator('.item-more > summary').click();await page.locator('.copy-summary').first().click();assert.doesNotMatch(await page.evaluate(()=>window.__copied),/Why read:/);await page.locator('.item').nth(1).locator('.item-more > summary').click();await page.locator('.copy-summary').nth(1).click();assert.match(await page.evaluate(()=>window.__copied),/Why read: Compare geometry/);assert.match(await page.evaluate(()=>window.__copied),/Caveat: Tested only in one fictional cell line/);

@@ -335,7 +335,7 @@ try {
   }
   report.checks.push('Long supplied notes leave all nine leaf hit points clear after real touch moves at390/320px with reduced and normal motion; real leaf clicks advance normally');
 
-  // Display is fixed to the viewport corner and never deadlocks with Pip.
+  // On wide screens Display is fixed to the viewport corner and never deadlocks with Pip.
   await page.emulateMedia({reducedMotion:'no-preference'});
   report.displayOffsets=[];
   for(const [width,height] of [[320,640],[390,844],[1600,1000]]){
@@ -346,7 +346,9 @@ try {
       report.displayOffsets.push({width,where,...await page.locator('#display-menu-toggle').evaluate(node=>{const box=node.getBoundingClientRect();return{right:Math.round(innerWidth-box.right),bottom:Math.round(innerHeight-box.bottom),position:getComputedStyle(node.parentElement).position};})});
     }
     const mine=report.displayOffsets.filter(entry=>entry.width===width);
-    assert.ok(mine.every(entry=>entry.position==='fixed'&&Math.abs(entry.right-mine[0].right)<=1&&Math.abs(entry.bottom-mine[0].bottom)<=1&&entry.right>=8&&entry.bottom>=8),JSON.stringify(mine));
+    // Phones keep Display at the end of the page so nothing floats over the text.
+    if(width<=760) assert.ok(mine.every(entry=>entry.position==='relative'&&entry.right>=8)&&mine.at(-1).bottom>=8,JSON.stringify(mine));
+    else assert.ok(mine.every(entry=>entry.position==='fixed'&&Math.abs(entry.right-mine[0].right)<=1&&Math.abs(entry.bottom-mine[0].bottom)<=1&&entry.right>=8&&entry.bottom>=8),JSON.stringify(mine));
   }
   await page.evaluate(()=>{document.body.style.minHeight='';scrollTo(0,0);});
   await page.locator('#display-menu-toggle').focus();
