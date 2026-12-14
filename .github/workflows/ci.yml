@@ -40,7 +40,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Browser bridge and compute unit checks
         run: |
-          node --test --test-isolation=none browser/*.test.mjs
+          node --test --test-isolation=none browser/*.test.mjs reader/*.test.mjs
           node --test --test-isolation=none prototypes/browser-compute/browser.test.mjs
 
       - name: Reject vulnerable Node dependencies

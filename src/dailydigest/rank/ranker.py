@@ -331,14 +331,14 @@ def _cosine_score_items(
     return scored
 
 
-def _freshness_penalty(row: Any) -> float:
+def _freshness_penalty(row: Any, now: Any = None) -> float:
     """Return a score penalty based on item age, with per-section decay curves."""
     from datetime import datetime
     published = getattr(row, "published_at", None)
     if not isinstance(published, datetime):
         return 0.0  # unknown date — don't guess from fetched_at
     ref = published if published.tzinfo is not None else published.replace(tzinfo=UTC)
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     age_days = max(0.0, (now - ref).total_seconds() / 86400)
     age_hours = age_days * 24
     section = str(getattr(row, "section", "") or "").lower()
