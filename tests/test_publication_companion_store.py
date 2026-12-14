@@ -85,19 +85,6 @@ def test_no_parent_no_attachment_and_no_identity_or_rating_merge():
     assert store.load_publication_companions([parent])[parent.id][0]["item_id"] == child.id
 
 
-def test_email_shows_companion_only_under_research_article():
-    from dailydigest.email_render import render_digest
-
-    store.upsert_items([_paper(), _commentary()])
-    parent, child = _rows()
-    parent.item_label, child.item_label = "R1", "R2"
-    html = render_digest("2026-10-22", {"research": [(parent, .9, "Result"), (child, .8, "Comment")]})
-    assert html.count("Why these lattices matter") == 1
-    assert "Research article" in html
-    assert "News &amp; Views" in html
-    assert ">R2</span>" not in html
-
-
 def test_older_companion_suppresses_new_generic_copy_without_mutating_rows():
     store.upsert_items([_paper(), _commentary()])
     generic = _commentary().model_copy(update={"source": "OpenAlex",

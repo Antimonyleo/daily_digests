@@ -38,6 +38,7 @@ def tracked_app(tmp_path, monkeypatch):
     monkeypatch.setattr(web, '_REPO_ROOT', root)
     monkeypatch.setattr(web, '_ENV_PATH', root / '.env')
     monkeypatch.setattr(web, '_digest_id', lambda: '2026-05-05')
+    monkeypatch.setattr(web, 'BROWSER_MODE', True)  # as runtime.install does in the website
 
     spec = importlib.util.spec_from_file_location('differential_browser_runtime', REPO / 'browser/runtime.py')
     runtime = importlib.util.module_from_spec(spec)

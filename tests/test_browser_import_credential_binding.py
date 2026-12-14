@@ -48,12 +48,6 @@ def _bytes(root):
     ('', 'LLM_BACKEND=api\n'),
     ('LLM_BACKEND=anthropic\nLLM_BASE_URL=https://api.anthropic.com/v1\n', 'LLM_BACKEND=anthropic\n'),
     ('LLM_BACKEND=api\nLLM_BASE_URL=https://old.example/v1\n', 'LLM_BACKEND=api\nLLM_BASE_URL=https://user:password@old.example/v1\n'),
-    ('IMAP_HOST=mail.old.example\nIMAP_USER=reader\n', 'IMAP_HOST=mail.new.example\nIMAP_USER=reader\n'),
-    ('IMAP_HOST=mail.old.example\nIMAP_USER=reader\n', 'imap_host=mail.new.example\nimap_user=reader\n'),
-    ('IMAP_HOST=mail.old.example\nIMAP_USER=reader\n', 'IMAP_HOST=mail.old.example\nIMAP_USER=other\n'),
-    ('IMAP_HOST=mail.old.example\nIMAP_USER=reader\n', 'IMAP_HOST=mail.old.example\nIMAP_USER=reader\nIMAP_PORT=1993\n'),
-    ('IMAP_HOST=mail.old.example\nIMAP_USER=reader\n', 'IMAP_HOST=mail.old.example\nIMAP_USER=reader\nIMAP_PORT=bad\n'),
-    ('', 'IMAP_HOST=mail.old.example\nIMAP_USER=reader\n'),
 ])
 def test_rebinding_import_rejects_before_close_commit_or_any_private_mutation(
     runtime, tmp_path, monkeypatch, saved, imported,
@@ -68,7 +62,7 @@ def test_rebinding_import_rejects_before_close_commit_or_any_private_mutation(
     async def commit(snapshot):
         commits.append(snapshot)
 
-    with pytest.raises(ValueError, match='credential|key|password'):
+    with pytest.raises(ValueError, match='credential|key'):
         asyncio.run(runtime.transactional_import(payload, commit, root=destination,
                                                 scratch_root=tmp_path))
     assert _bytes(destination) == before
@@ -81,8 +75,6 @@ def test_rebinding_import_rejects_before_close_commit_or_any_private_mutation(
     ('LLM_BACKEND=anthropic\nLLM_BASE_URL=https://api.anthropic.com/v1\n', 'LLM_BACKEND=ANTHROPIC\nLLM_BASE_URL=https://API.ANTHROPIC.COM:443/v1/\n'),
     ('', 'LLM_BACKEND=extractive\n'),
     ('', 'LLM_BACKEND=claude_cli\n'),
-    ('IMAP_HOST=mail.example\nIMAP_USER=reader\n', 'IMAP_HOST=MAIL.EXAMPLE\nIMAP_PORT=993\nIMAP_USER=reader\n'),
-    ('IMAP_HOST=mail.example\nIMAP_USER=reader\n', 'IMAP_HOST=mail.new.example\nIMAP_USER=\n'),
 ])
 def test_matching_or_inactive_import_preserves_existing_private_credentials(
     runtime, tmp_path, monkeypatch, saved, imported,

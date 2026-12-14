@@ -73,8 +73,8 @@ DailyDigest is released under the [MIT License](../LICENSE).
 Settings also offer optional example profiles, per-interest search details and
 spelling suggestions, followed authors, representative works and background
 interests. Test API connection performs an explicit small request without saving
-settings or sending research context. Browser users need the companion for local
-CLI providers; native users run those installed commands locally.
+settings or sending research context. The website reaches local CLI providers only
+through a connected desktop app; the app runs those installed commands itself.
 
 Unknown venue evidence is distinguished from observed low impact. Both retain
 bounded selection and strong raw-topic requirements; a positive allowance permits

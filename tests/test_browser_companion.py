@@ -1,12 +1,7 @@
-"""Companion capability tests use fixtures and mocks, never providers/mailboxes."""
+"""Desktop app link tests use fixtures and mocks, never real providers."""
 import base64
-import asyncio
 import json
-import os
-from pathlib import Path
 import sqlite3
-import signal
-import sys
 
 from fastapi.testclient import TestClient
 import pytest
@@ -24,8 +19,7 @@ HEADERS = {"Origin": ORIGIN, "X-DailyDigest-Token": TOKEN}
 def settings(tmp_path):
     return Settings.model_construct(db_path=str(tmp_path / "unused.db"),
                                     profile_path=str(tmp_path / "unused-profile.yaml"),
-                                    llm_api_key="", resend_api_key="", digest_to="",
-                                    imap_user="", imap_password="")
+                                    llm_api_key="")
 
 
 def client(settings, **kwargs):
@@ -46,10 +40,7 @@ def test_health_requires_token_and_exact_origin_without_mutating_data(settings, 
         assert response.headers["access-control-allow-origin"] == ORIGIN
         assert response.headers["cache-control"] == "no-store"
         capabilities = response.json()["capabilities"]
-        assert not capabilities["state"]
-        assert not capabilities["scheduler"]
-        assert not capabilities["email"]
-        assert not capabilities["inbound"]
+        assert set(capabilities) == {"summarize", "state"} and capabilities["state"] is False
         assert TOKEN not in response.text
     assert list(tmp_path.iterdir()) == []
 
@@ -183,119 +174,6 @@ def test_summary_validation_never_echoes_private_input(settings):
     assert "private-sentinel" not in response.text
 
 
-def test_explicit_email_uses_native_configured_sender_and_rejects_recipient(settings, monkeypatch):
-    from dailydigest import email_send
-
-    settings.resend_api_key = "private-email-key"
-    settings.digest_to = "configured@example.test"
-    calls = []
-    monkeypatch.setattr(email_send, "send_digest", lambda html, subject, dry_run: calls.append(
-        (html, subject, dry_run)) or True)
-    with client(settings) as http:
-        response = request(http, "POST", "/email", json={"html": "<p>Selected digest</p>", "subject": "Digest"})
-        rejected = request(http, "POST", "/email", json={"html": "<p>Digest</p>",
-                           "subject": "Digest", "to": "arbitrary@example.test"})
-    assert response.json() == {"ok": True, "sent": True}
-    assert rejected.status_code == 422
-    assert calls == [("<p>Selected digest</p>", "Digest", False)]
-    assert "private-email-key" not in response.text
-
-
-def test_missing_email_configuration_never_writes_dry_run(settings, monkeypatch):
-    from dailydigest import email_send
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("No dry-run file may be written")
-
-    monkeypatch.setattr(email_send, "send_digest", forbidden)
-    with client(settings) as http:
-        assert request(http, "POST", "/email", json={"html": "<p>Digest</p>", "subject": "Digest"}).status_code == 409
-
-
-def test_inbound_reads_browser_votes_and_acknowledges_only_after_commit(settings, monkeypatch):
-    from dailydigest import inbound as native
-
-    settings.imap_user = "configured@example.test"
-    settings.imap_password = "private-mailbox-password"
-    calls = []
-    replies = [{"from": "configured@example.test", "message_id": "mail-fixture",
-                "subject": "DailyDigest 2026-10-13", "body": "+R3 -R5",
-                "date": "fixture", "digest_id": "2026-10-13", "run_id": "a" * 32},
-               {"from": "other@example.test", "body": "+R1", "digest_id": "2026-10-13"},
-               {"from": "configured@example.test", "body": "+R1", "digest_id": None}]
-    acknowledged = []
-
-    def fetch(cfg, *, on_reply=None):
-        calls.append(on_reply)
-        if on_reply:
-            acknowledged.extend(reply for reply in replies if on_reply(reply))
-        return replies
-
-    def forbidden_native_database():
-        raise AssertionError("Companion must not write its unrelated local votes")
-
-    monkeypatch.setattr(native, "fetch_replies", fetch)
-    monkeypatch.setattr(native, "process_replies", forbidden_native_database)
-    with client(settings) as http:
-        request(http, "GET", "/health")
-        assert calls == []
-        response = request(http, "POST", "/inbound", json={})
-        assert calls == [None]
-        assert acknowledged == []
-        result = response.json()
-        assert result["scope"] == "browser"
-        assert result["skipped_unauthorized"] == 1
-        assert result["skipped_missing_digest"] == 1
-        vote = result["votes"][0]
-        assert vote["line"] == "+R3 -R5"
-        assert vote["digest_id"] == "2026-10-13"
-        assert vote["run_id"] == "a" * 32
-        again = request(http, "POST", "/inbound", json={}).json()["votes"][0]
-        assert again == vote  # read-only retry remains available after a browser failure
-        ack = request(http, "POST", "/inbound/ack", json={"mail_ids": [vote["mail_id"]]})
-        assert ack.json()["acknowledgement_attempts"] == 1
-    assert acknowledged == [replies[0]]
-    assert "private-mailbox-password" not in response.text
-
-
-def test_email_subject_keeps_browser_digest_identity(settings, monkeypatch):
-    from dailydigest import email_send
-
-    settings.resend_api_key = "private-email-key"
-    settings.digest_to = "configured@example.test"
-    calls = []
-    monkeypatch.setattr(email_send, "send_digest", lambda html, subject, dry_run: calls.append(subject) or True)
-    with client(settings) as http:
-        assert request(http, "POST", "/email", json={"html": "<p>Digest</p>",
-                       "subject": "Reading", "digest_id": "2026-10-13"}).status_code == 200
-    assert calls == ["DailyDigest 2026-10-13: Reading"]
-
-
-def test_scheduler_only_starts_with_explicit_opt_in(settings, tmp_path, monkeypatch):
-    calls = []
-    entered = companion.Event()
-
-    def schedule(stop, job):
-        calls.append(job)
-        entered.set()
-        stop.wait(2)
-
-    monkeypatch.setattr(companion, "_schedule_loop", schedule)
-    with client(settings):
-        assert calls == []
-    with client(settings, schedule=True, state_dir=tmp_path / "scheduler-state") as http:
-        assert entered.wait(1)
-        health = request(http, "GET", "/health").json()
-        assert health["capabilities"]["scheduler"]
-        assert health["scheduler_status"]["last_status"] == "pending_uploaded_state"
-    assert len(calls) == 1
-
-
-def test_scheduler_requires_explicit_isolated_state_store(settings):
-    with pytest.raises(ValueError, match="requires --state-dir"):
-        companion.create_app(token=TOKEN, settings=settings, schedule=True)
-
-
 def scheduler_snapshot():
     connection = sqlite3.connect(":memory:")
     connection.execute("CREATE TABLE fixture_digest (value TEXT)")
@@ -311,211 +189,10 @@ def scheduler_snapshot():
     })
 
 
-def test_scheduler_publishes_isolated_updated_browser_snapshot(settings, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / "scheduler-state")
-    original = scheduler_snapshot()
-    companion._write_private(store / "snapshot.json", original)
-    calls = []
-
-    def native_cli(command, *, cwd, env, **kwargs):
-        root = Path(cwd)
-        calls.append((root, env))
-        assert command == [sys.executable, '-c', companion._SCHEDULE_BOOTSTRAP]
-        assert (root / "data/profile.yaml").read_text() == "bio: Uploaded fixture reader\n"
-        assert env["DB_PATH"] == str(root / "data/digest.db")
-        assert env["PROFILE_PATH"] == str(root / "data/profile.yaml")
-        assert env["SOURCES_PATH"] == str(tmp_path / "trusted-public-sources.yaml")
-        assert env["RESEND_API_KEY"] == ""
-        assert env["DIGEST_TO"] == ""
-        assert env["IMAP_PASSWORD"] == ""
-        assert env["DD_ENV_PATH"] == ".env"
-        assert env["DD_APP_ROOT"] == str(root)
-        with sqlite3.connect(root / "data/digest.db") as connection:
-            connection.execute("UPDATE fixture_digest SET value = 'scheduled'")
-        (root / "data/digest.html").write_text("Scheduled fixture digest")
-        return companion.SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(companion, "_run_scheduled_process", native_cli)
-    monkeypatch.setenv("DB_PATH", str(tmp_path / "original-user-data.db"))
-    monkeypatch.setenv("RESEND_API_KEY", "ambient-private-email-key")
-    monkeypatch.setenv("DD_ENV_PATH", "data/.env")
-    monkeypatch.setenv("DD_APP_ROOT", str(tmp_path / "service-private-root"))
-    status = {}
-    companion._schedule_once(store, settings, companion.RLock(), status,
-                             tmp_path / "trusted-public-sources.yaml",
-                             now=datetime(2026, 10, 13, 8, tzinfo=timezone.utc))
-    assert status["last_status"] == "success"
-    updated = json.loads((store / "snapshot.json").read_text())
-    restored = tmp_path / "restored-scheduled.db"
-    restored.write_bytes(base64.b64decode(updated["files"]["data/digest.db"]))
-    with sqlite3.connect(restored) as connection:
-        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert connection.execute("SELECT value FROM fixture_digest").fetchone() == ("scheduled",)
-    assert "data/digest.html" in updated["files"]
-    assert updated["files"][".env"] == json.loads(original)["files"][".env"]
-    assert "ambient-private-email-key" not in (store / "snapshot.json").read_text()
-    assert len(calls) == 1
-    assert not (tmp_path / "original-user-data.db").exists()
-
-
-def test_scheduler_failed_job_preserves_published_snapshot(settings, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / "scheduler-state")
-    original = scheduler_snapshot()
-    companion._write_private(store / "snapshot.json", original)
-
-    def failed_cli(command, *, cwd, **kwargs):
-        (Path(cwd) / "data/digest.db").write_bytes(b"failed-stage-only")
-        return companion.SimpleNamespace(returncode=1)
-
-    monkeypatch.setattr(companion, "_run_scheduled_process", failed_cli)
-    status = {}
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / "sources.yaml",
-                             now=datetime(2026, 10, 13, 8, tzinfo=timezone.utc))
-    assert status["last_status"] == "failed"
-    assert "previous snapshot preserved" in status["error"]
-    assert (store / "snapshot.json").read_text() == original
-
-
-@pytest.mark.parametrize("metadata", [
-    {"credentialsIncluded": False, "omittedCredentialKeys": ["LLM_API_KEY", "IMAP_PASSWORD"]},
-    {"credentialsIncluded": True},
-    {},
-])
-def test_scheduler_preserves_snapshot_credential_metadata(settings, tmp_path, monkeypatch, metadata):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / "scheduler-state")
-    uploaded = {**json.loads(scheduler_snapshot()), **metadata}
-    companion._write_private(store / "snapshot.json", json.dumps(uploaded))
-    monkeypatch.setattr(companion, "_run_scheduled_process",
-                        lambda *args, **kwargs: companion.SimpleNamespace(returncode=0))
-    status = {}
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / "sources.yaml",
-                             now=datetime(2026, 10, 13, 8, tzinfo=timezone.utc))
-    assert status["last_status"] == "success"
-    updated = json.loads((store / "snapshot.json").read_text())
-    for name in ("credentialsIncluded", "omittedCredentialKeys"):
-        assert (name in updated) == (name in metadata)
-        if name in metadata:
-            assert updated[name] == metadata[name]
-
-
-@pytest.mark.parametrize("outcome", ["success", "failure", "timeout", "interrupted"])
-def test_scheduler_cleans_only_its_current_workspace(settings, tmp_path, monkeypatch, outcome):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / "scheduler-state")
-    original = scheduler_snapshot()
-    companion._write_private(store / "snapshot.json", original)
-    retained = store / "native-reader-existing"
-    retained.mkdir()
-    (retained / "recovery.txt").write_text("Previous work requiring preservation audit")
-    cache = store / "model-cache"
-    cache.mkdir()
-    (cache / "model.bin").write_bytes(b"cached model")
-    workspaces = []
-
-    def native_cli(command, *, cwd, **kwargs):
-        root = Path(cwd)
-        workspaces.append(root)
-        assert root.is_dir()
-        (root / "data/digest.html").write_text("Completed digest")
-        if outcome == "timeout":
-            raise companion.subprocess.TimeoutExpired(command, 1800)
-        if outcome == "interrupted":
-            raise KeyboardInterrupt
-        return companion.SimpleNamespace(returncode=0 if outcome == "success" else 1)
-
-    monkeypatch.setattr(companion, "_run_scheduled_process", native_cli)
-    status = {}
-    if outcome == "interrupted":
-        with pytest.raises(KeyboardInterrupt):
-            companion._schedule_once(store, settings, companion.RLock(), status,
-                                     tmp_path / "sources.yaml",
-                                     now=datetime(2026, 10, 13, 8, tzinfo=timezone.utc))
-    else:
-        companion._schedule_once(store, settings, companion.RLock(), status,
-                                 tmp_path / "sources.yaml",
-                                 now=datetime(2026, 10, 13, 8, tzinfo=timezone.utc))
-    assert len(workspaces) == 1
-    # An asynchronous interruption cannot prove separately-sessioned descendants
-    # have finished; retain this invocation too instead of racing their writes.
-    assert workspaces[0].exists() is (outcome == "interrupted")
-    assert (retained / "recovery.txt").read_text() == "Previous work requiring preservation audit"
-    assert (cache / "model.bin").read_bytes() == b"cached model"
-    if outcome == "success":
-        updated = json.loads((store / "snapshot.json").read_text())
-        assert base64.b64decode(updated["files"]["data/digest.html"]) == b"Completed digest"
-    else:
-        assert (store / "snapshot.json").read_text() == original
-
-
-def test_scheduler_waits_for_upload_and_reader_time_gate(settings, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / "scheduler-state")
-    status = {}
-
-    def forbidden_cli(*args, **kwargs):
-        raise AssertionError("No brew before upload or outside reader's hour")
-
-    monkeypatch.setattr(companion, "_run_scheduled_process", forbidden_cli)
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / "sources.yaml")
-    assert status["last_status"] == "pending_uploaded_state"
-    companion._write_private(store / "snapshot.json", scheduler_snapshot())
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / "sources.yaml",
-                             now=datetime(2026, 10, 13, 9, tzinfo=timezone.utc))
-    assert status["last_status"] == "waiting_for_digest_hour"
-    assert not list(store.glob("native-reader-*"))
-
-
 def snapshot(files=None):
     return json.dumps({"format": "dailydigest-browser-v1", "files": files or {
         "data/profile.yaml": base64.b64encode(b"bio: fixture").decode(),
     }})
-
-
-def test_private_state_is_explicit_atomic_and_backup_is_immutable(settings, tmp_path):
-    store = tmp_path / "companion-state"
-    with client(settings, state_dir=store) as http:
-        assert request(http, "GET", "/state").status_code == 404
-        payload = snapshot()
-        assert request(http, "PUT", "/state", json={"snapshot": payload}).json() == {"ok": True}
-        assert request(http, "GET", "/state").json() == {"snapshot": payload}
-        backup = request(http, "POST", "/backup", json={}).json()["backup"]
-        assert (store / backup).read_text() == payload
-        assert (store / "snapshot.json").stat().st_mode & 0o077 == 0
-        assert not (store / "data").exists()
-        assert not list(store.glob(".snapshot-*"))
-
-
-@pytest.mark.parametrize("path", ["../.env", "/tmp/private", "data/../../private",
-                                  "data\\private", "data/.compute.lock", "data//private",
-                                  "data/a/./private"])
-def test_invalid_snapshot_paths_preserve_existing_state(settings, tmp_path, path):
-    with client(settings, state_dir=tmp_path / "companion-state") as http:
-        existing = snapshot()
-        request(http, "PUT", "/state", json={"snapshot": existing})
-        invalid = snapshot({path: base64.b64encode(b"fixture").decode()})
-        assert request(http, "PUT", "/state", json={"snapshot": invalid}).status_code == 422
-        assert request(http, "GET", "/state").json()["snapshot"] == existing
-
-
-def test_sync_disabled_without_explicit_state_directory(settings):
-    with client(settings) as http:
-        assert request(http, "GET", "/state").status_code == 409
-        assert request(http, "PUT", "/state", json={"snapshot": snapshot()}).status_code == 409
-
-
-def test_companion_refuses_existing_user_data_directory(settings, tmp_path):
-    (tmp_path / "digest.db").write_bytes(b"user sentinel")
-    with pytest.raises(ValueError, match="must be new"):
-        companion.create_app(token=TOKEN, settings=settings, state_dir=tmp_path)
-    assert (tmp_path / "digest.db").read_bytes() == b"user sentinel"
 
 
 def test_bounded_cli_text_reuses_native_sandbox(settings, monkeypatch):
@@ -592,202 +269,22 @@ def test_health_provider_identities_change_with_configuration_and_exclude_creden
         assert changed_provider["codex_cli"] == changed_model["codex_cli"]
 
 
-def test_cli_token_is_private_and_never_printed(settings, tmp_path, monkeypatch, capsys):
-    import uvicorn
-    from dailydigest import config
-
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    monkeypatch.setattr(config, "get_settings", lambda: settings)
-    monkeypatch.setattr(sys, "argv", ["companion.py"])
-    starts = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: starts.append(kwargs))
-    companion.main()
-    token_file = tmp_path / "dailydigest" / "companion-token"
-    token = token_file.read_text().strip()
-    assert len(token) >= 32
-    assert token not in capsys.readouterr().out
-    assert token_file.stat().st_mode & 0o077 == 0
-    assert starts[0]["host"] == "127.0.0.1"
-    assert starts[0]["port"] == 8768
-    companion.main()
-    assert token_file.read_text().strip() == token
+@pytest.mark.parametrize("path", ["../.env", "/tmp/private", "data/../../private",
+                                  "data\\private", "data/.compute.lock", "data//private",
+                                  "data/a/./private"])
+def test_invalid_snapshot_paths_never_reach_the_app(settings, path):
+    received = []
+    with client(settings, on_state_upload=lambda payload: received.append(payload) or {"ok": True}) as http:
+        assert request(http, "GET", "/health").json()["capabilities"]["state"] is True
+        invalid = snapshot({path: base64.b64encode(b"fixture").decode()})
+        assert request(http, "PUT", "/state", json={"snapshot": invalid}).status_code == 422
+        assert request(http, "PUT", "/state", json={"snapshot": snapshot()}).json() == {"ok": True}
+    assert received == [snapshot()]
 
 
-def test_failed_atomic_state_replace_preserves_target_and_removes_only_its_stage(tmp_path, monkeypatch):
-    target = tmp_path / 'snapshot.json'
-    target.write_text('previous fixture')
-    retained = tmp_path / '.snapshot-retained'
-    retained.write_text('unrelated recovery fixture')
-
-    def fail_replace(source, destination):
-        assert Path(source).read_text() == 'new fixture'
-        assert destination == target
-        raise OSError('Fixture atomic replacement failed')
-
-    monkeypatch.setattr(companion.os, 'replace', fail_replace)
-    with pytest.raises(OSError, match='Fixture atomic replacement failed'):
-        companion._write_private(target, 'new fixture')
-    assert target.read_text() == 'previous fixture'
-    assert list(tmp_path.glob('.snapshot-*')) == [retained]
-
-
-def test_scheduler_shutdown_waits_for_cooperative_job_cleanup(settings, tmp_path, monkeypatch):
-    entered, release, finished = companion.Event(), companion.Event(), companion.Event()
-
-    def job(*args, **kwargs):
-        entered.set()
-        kwargs.get('stop', release).wait(2)
-        finished.set()
-
-    monkeypatch.setattr(companion, '_run_scheduled_job', job)
-
-    async def lifecycle():
-        app = companion.create_app(token=TOKEN, settings=settings, schedule=True,
-                                   state_dir=tmp_path / 'store')
-        async with app.router.lifespan_context(app):
-            assert entered.wait(1)
-        assert finished.is_set(), 'Shutdown returned while the scheduled job was still running'
-
-    try:
-        asyncio.run(lifecycle())
-    finally:
-        release.set()
-        finished.wait(2)
-
-
-@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux detached-process liveness check')
-def test_scheduled_timeout_reaps_detached_cli_and_its_descendant(tmp_path):
-    import subprocess
-
-    pids = tmp_path / 'fixture-pids.json'
-    cli = (
-        'import json,os,subprocess,sys,time;from pathlib import Path;'
-        'child=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"]);'
-        f'Path({str(pids)!r}).write_text(json.dumps([os.getpid(),child.pid]));time.sleep(30)'
-    )
-    entry = (
-        'from dailydigest import pipeline\n'
-        'def fixture_run(*args, **kwargs):\n'
-        ' from dailydigest.summarize import _run_cli_process\n'
-        f' _run_cli_process([{sys.executable!r},"-u","-c",{cli!r}],"",{str(tmp_path)!r},30)\n'
-        'pipeline.run_all=fixture_run\n'
-    )
-    try:
-        with pytest.raises(subprocess.TimeoutExpired) as error:
-            companion._run_scheduled_process(
-                [sys.executable, '-c', entry + companion._SCHEDULE_BOOTSTRAP],
-                cwd=tmp_path, env=dict(os.environ), timeout=5,
-            )
-        assert pids.is_file(), 'Fixture CLI did not start before timeout'
-        assert error.value.workspace_safe_to_remove
-        for pid in json.loads(pids.read_text()):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                continue
-            # Killed orphans can briefly remain zombies until the OS reaps them.
-            stat = Path(f'/proc/{pid}/stat')
-            if stat.exists():
-                assert stat.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
-            else:
-                pytest.fail('Scheduled timeout left a detached CLI process running')
-    finally:
-        if pids.exists():
-            for pid in json.loads(pids.read_text()):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-
-def test_forced_scheduler_cleanup_retains_workspace_for_recovery(settings, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-
-    store = companion._state_store(tmp_path / 'store')
-    previous = scheduler_snapshot()
-    companion._write_private(store / 'snapshot.json', previous)
-    workspaces = []
-
-    def forced(command, *, cwd, **kwargs):
-        workspaces.append(Path(cwd))
-        error = companion.subprocess.TimeoutExpired(command, 1800)
-        error.workspace_safe_to_remove = False
-        raise error
-
-    monkeypatch.setattr(companion, '_run_scheduled_process', forced)
-    status = {}
-    companion._schedule_once(store, settings, companion.RLock(), status, tmp_path / 'sources.yaml',
-                             now=datetime(2026, 10, 17, 8, tzinfo=timezone.utc))
-    assert status['last_status'] == 'failed'
-    assert status['workspace_retained'] is True
-    assert (store / 'snapshot.json').read_text() == previous
-    assert len(workspaces) == 1 and workspaces[0].is_dir()
-
-
-def test_scheduled_stop_before_start_never_launches_a_process(tmp_path, monkeypatch):
-    stop = companion.Event()
-    stop.set()
-    monkeypatch.setattr(companion.subprocess, 'Popen',
-                        lambda *args, **kwargs: pytest.fail('Stopped job launched a process'))
-    with pytest.raises(RuntimeError, match='stopped before starting'):
-        companion._run_scheduled_process(['fixture'], cwd=tmp_path, env={}, stop=stop)
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX process-group escalation')
-def test_unresponsive_scheduled_process_marks_workspace_unsafe_to_remove(monkeypatch):
-    killed = []
-
-    class Unresponsive:
-        pid = 123456789
-
-        def terminate(self):
-            pass
-
-        def wait(self, *, timeout):
-            if not killed:
-                raise companion.subprocess.TimeoutExpired('fixture', timeout)
-            return -signal.SIGKILL
-
-    process = Unresponsive()
-    monkeypatch.setattr(companion.subprocess, 'Popen', lambda *args, **kwargs: process)
-    monkeypatch.setattr(companion.os, 'killpg', lambda pid, sig: killed.append((pid, sig)))
-    instants = iter([0, 2])
-    monkeypatch.setattr(companion.time, 'monotonic', lambda: next(instants))
-    with pytest.raises(companion.subprocess.TimeoutExpired) as error:
-        companion._run_scheduled_process(['fixture'], cwd='unused', env={}, timeout=1)
-    assert killed == [(process.pid, signal.SIGKILL)]
-    assert error.value.workspace_safe_to_remove is False
-
-
-def test_windows_scheduled_cleanup_requests_entire_process_tree(monkeypatch):
-    calls = []
-
-    class Process:
-        pid = 123456789
-
-        def poll(self):
-            return 1
-
-        def wait(self, *, timeout):
-            return 1
-
-    monkeypatch.setattr(companion, 'os', companion.SimpleNamespace(name='nt'))
-    monkeypatch.setattr(companion.subprocess, 'run', lambda command, **kwargs:
-                        calls.append(command) or companion.SimpleNamespace(returncode=0))
-    assert companion._stop_scheduled_process(Process()) is True
-    assert calls == [['taskkill', '/PID', '123456789', '/T', '/F']]
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX signal return codes')
-def test_externally_killed_scheduled_parent_does_not_claim_descendant_cleanup(monkeypatch):
-    def vanished(*args):
-        raise ProcessLookupError
-
-    process = companion.SimpleNamespace(pid=123456789, terminate=vanished,
-                                        wait=lambda **kwargs: -signal.SIGKILL)
-    monkeypatch.setattr(companion.subprocess, 'Popen', lambda *args, **kwargs: process)
-    monkeypatch.setattr(companion.os, 'killpg', vanished)
-    with pytest.raises(RuntimeError, match='terminated by signal') as error:
-        companion._run_scheduled_process(['fixture'], cwd='unused', env={})
-    assert error.value.workspace_safe_to_remove is False
+def test_reading_desk_upload_needs_the_app_to_accept_it(settings):
+    with client(settings) as http:
+        assert request(http, "PUT", "/state", json={"snapshot": snapshot()}).status_code == 409
+        assert request(http, "GET", "/state").status_code == 405
+        for retired in ("/email", "/inbound", "/inbound/ack", "/backup"):
+            assert request(http, "POST", retired, json={}).status_code == 404

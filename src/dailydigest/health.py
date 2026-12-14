@@ -123,7 +123,7 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 
 def weekly_summary() -> list[dict]:
-    """Return a per-source 7-day summary suitable for the email footer.
+    """Return a per-source 7-day ingest summary.
 
     Output shape: ``[{source, items_7d, failures_7d, last_error}, ...]``
     sorted alphabetically by source. Returns ``[]`` when no history file

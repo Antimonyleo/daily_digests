@@ -1,11 +1,10 @@
 """Email replies resolve the slate actually sent, never a later preview."""
 
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 
 import pytest
 
-from dailydigest import config, inbound, store, votes
+from dailydigest import config, store, votes
 
 
 DIGEST = '2026-10-16'
@@ -140,56 +139,3 @@ def test_sent_item_stays_suppressed_after_preview_replaces_membership(desk):
         for row in session.query(store.EmailDigestItemRow).all():
             row.sent_at = datetime.now(timezone.utc) - timedelta(days=31)
     assert store.exclude_previously_shown([emailed], exclude_digest_id='2026-10-17') == [emailed]
-
-
-def test_inbound_extracts_run_identity_from_reply_subject(monkeypatch):
-    message = EmailMessage()
-    message['Subject'] = f'Re: DailyDigest {DIGEST} [run:{FIRST_RUN}]'
-    message.set_content('+R3')
-
-    class Mailbox:
-        def login(self, *args):
-            pass
-
-        def select(self, *args):
-            pass
-
-        def search(self, *args):
-            return 'OK', [b'1']
-
-        def fetch(self, *args):
-            return 'OK', [(b'1', message.as_bytes())]
-
-        def close(self):
-            pass
-
-        def logout(self):
-            pass
-
-    monkeypatch.setattr(inbound.imaplib, 'IMAP4_SSL', lambda *args: Mailbox())
-    replies = inbound.fetch_replies(inbound.InboundConfig(
-        imap_host='imap.example.test', imap_user='fixture', imap_password='fixture'))
-    assert replies[0]['run_id'] == FIRST_RUN
-
-
-def test_inbound_passes_sent_snapshot_scope_and_leaves_unknown_reply_unread(monkeypatch):
-    monkeypatch.setattr(inbound, 'load_inbound_config', lambda: inbound.InboundConfig(
-        imap_user='reader@example.test', imap_password='fixture'))
-    monkeypatch.setattr(inbound, 'get_settings', lambda: type('Settings', (), {'digest_to': 'reader@example.test'})())
-    calls = []
-    acknowledgements = []
-
-    def record(line, digest_id, *, run_id, sent_only):
-        calls.append((line, digest_id, run_id, sent_only))
-        return {'up': 0, 'down': 0, 'unknown': 1}
-
-    def fetch(cfg, *, on_reply):
-        acknowledgements.append(on_reply({'from': 'reader@example.test', 'body': '+R3',
-                                          'digest_id': DIGEST, 'run_id': FIRST_RUN}))
-
-    monkeypatch.setattr(inbound.votes_mod, 'record_votes', record)
-    monkeypatch.setattr(inbound, 'fetch_replies', fetch)
-    result = inbound.process_replies()
-    assert calls == [('+R3', DIGEST, FIRST_RUN, True)]
-    assert acknowledgements == [False]
-    assert result['votes_unknown'] == 1

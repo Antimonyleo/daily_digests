@@ -159,21 +159,15 @@ store.write_impressions(digest_id, [('research', item_id, 0, 0.9)], model_versio
     assert.equal(request.headers()['x-dailydigest-token'], 'fictional-acceptance-token-0123456789', 'Companion requests require the configured authentication token.');
     companionRequests.push({ path, method: request.method(), body: request.postData() });
     let result = { ok: true };
-    if (path === '/health') result = { ok: true, capabilities: { summarize: companionBackends, email: true, inbound: true, state: true, scheduler: false }, provider_identities: Object.fromEntries(companionBackends.map(backend => [backend, companionProviderIdentity])) };
+    if (path === '/health') result = { ok: true, capabilities: { summarize: companionBackends, state: true }, provider_identities: Object.fromEntries(companionBackends.map(backend => [backend, companionProviderIdentity])) };
     if (path === '/summarize') {
       const payload = JSON.parse(request.postData());
       result = { summaries: Object.fromEntries(payload.items.map(row => [row.id, `Key finding: ${companionSummaryMarker} ${row.id}.\nWhy read: Fictional acceptance metadata.\nCaveat: Mocked provider response.`])), provenance: Object.fromEntries(payload.items.map(row => [row.id, payload.backend])), diagnostics: { provider_calls: 1, fallback_items: 0 } };
     }
     if (path === '/text') result = { text: 'Mocked acceptance overview.' };
-    if (path === '/email') result = { ok: true, sent: true };
-    if (path === '/inbound') {
-      const email = JSON.parse(companionRequests.findLast(row => row.path === '/email').body);
-      const run = email.subject.match(/\[run:([0-9a-f]{32})\]/i);
-      assert.ok(run, 'Mock replies must identify the actual sent email edition.');
-      result = { ok: true, votes: [{ mail_id: 'fictional-mail-1', line: '+R1', digest_id: email.digest_id, run_id: run[1].toLowerCase() }], errors: [] };
-    }
     if (path === '/state' && request.method() === 'PUT') companionSnapshot = JSON.parse(request.postData()).snapshot;
-    if (path === '/state' && request.method() === 'GET') result = { snapshot: companionSnapshot };
+    const known = ['/health', '/summarize', '/text'].includes(path) || (path === '/state' && request.method() === 'PUT');
+    if (!known) return route.fulfill({ status: 404, contentType: 'application/json', headers: cors, body: JSON.stringify({ detail: 'Not Found' }) });
     return route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(result) });
   }
   if (url.startsWith('https://acceptance.invalid/')) {

@@ -54,10 +54,10 @@ def test_brew_defaults_to_safe_local_preview(monkeypatch):
 
     assert result.exit_code == 0
     assert calls == [(True, None)]
-    assert "brewed digest 2026-08-10 (local preview saved)" in result.stdout
+    assert "brewed digest 2026-08-10" in result.stdout
 
 
-def test_brew_send_and_backfill_are_explicit(monkeypatch):
+def test_brew_backfill_is_explicit_and_nothing_is_sent(monkeypatch):
     from dailydigest import cli
 
     calls = []
@@ -68,11 +68,11 @@ def test_brew_send_and_backfill_are_explicit(monkeypatch):
         or "2026-08-10",
     )
 
-    result = CliRunner().invoke(cli.app, ["brew", "--send", "--backfill", "5"])
+    result = CliRunner().invoke(cli.app, ["brew", "--backfill", "5"])
 
     assert result.exit_code == 0
-    assert calls == [(False, 5)]
-    assert "email not sent; local preview saved" in result.stdout
+    assert calls == [(True, 5)]
+    assert CliRunner().invoke(cli.app, ["brew", "--send"]).exit_code == 2
 
 
 def test_brew_rejects_negative_backfill():

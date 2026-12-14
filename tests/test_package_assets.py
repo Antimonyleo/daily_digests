@@ -36,12 +36,11 @@ def test_declared_package_assets_work_from_an_isolated_installed_layout(tmp_path
     env["SOURCES_PATH"] = "config/sources.yaml"
     result = subprocess.run([sys.executable, "-c", '''
 from pathlib import Path
-from dailydigest import config, email_render, web
+from dailydigest import config, web
 from jinja2 import Environment, FileSystemLoader
 
 assert Path(web.__file__).parent.parent == Path(__import__('os').environ['PYTHONPATH'])
 assert web._TEMPLATE_DIR == Path(web.__file__).parent / 'templates'
-assert email_render._TEMPLATE_DIR == web._TEMPLATE_DIR
 environment = Environment(loader=FileSystemLoader(web._TEMPLATE_DIR), autoescape=True)
 for name in environment.list_templates():
     environment.get_template(name)

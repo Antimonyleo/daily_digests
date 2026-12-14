@@ -305,50 +305,33 @@ applies; a storage-eviction-proof offline installation is not promised.
 
 Data belongs to the browser and site origin. Export backups before clearing
 storage. Import requires confirmation and replaces that browser's private state.
-Cross-device state transfer is optional through an authenticated companion;
-browser backup export/import also works without one. Default extractive
+Moving a reading desk to the desktop app is optional; browser backup
+export/import also works without it. Default extractive
 summaries are local. Optional HTTP model services require explicit configuration
 and usable CORS; provider secrets are never built into the public application.
 
-**What the Companion is for.** A static web page cannot run programs on the
-reader's computer, send email, read a mailbox or brew after the tab closes.
-`dd companion` is a small helper the reader runs on their own computer to do
-those jobs for the website: Claude Code, Codex or API summaries with credentials
-kept on that computer, email delivery and reply ratings, and scheduled brews. It
-listens on localhost, answers only the allowed origin with a token, and never
-receives a normal brew. Readers who use the native app do not need it. Once
-connected, the Companion panel names what is ready and, for each missing
-service, the setting that turns it on.
+**What the desktop app link is for.** A static web page cannot run programs on
+the reader's computer or brew after the tab closes. The desktop app (`dd start`)
+serves a small authenticated API at `http://127.0.0.1:<port>/link`
+(`src/dailydigest/desktop_link.py` and `companion.py`): `GET /health`,
+`POST /summarize`, `POST /text` and `PUT /state`. It answers only the website's
+exact origin with the app's private key (kept in the app's `data/` folder) and
+never receives a normal brew. The app's Settings → Website opens the site with
+`#connect=<endpoint>&key=<key>`; the site connects, removes the key from the
+address bar, and survives a tab-handoff reload by keeping the pending link in
+`sessionStorage` until it connects. `&bring=1` then offers to send this desk.
 
-API, Anthropic and local CLI summaries, email delivery, inbound feedback and private state transfer
-are implemented through `browser/companion.py`, enabled only when explicitly
-configured. The browser applies email reply votes to its own dated digest before
-acknowledging the mailbox. Tests mock providers, email and inboxes. Bounded live
-Companion checks verified Claude and Codex CLI summaries using a public abstract;
-API, email and inbox behavior still needs live credential checks. Optional local Ollama uses its HTTP
-provider configuration and needs a usable browser/companion network path.
-An explicitly connected companion advertises its configured summary providers;
-their credentials stay on that server. The browser retains the native summary
+`PUT /state` validates the portable snapshot, stages it under the app's data
+folder, and restarts the app, which backs up its own desk to
+`data/import-backups/<time>/` before swapping in the staged one. Credentials are
+never sent (`includeCredentials: false`), and the app keeps its own `.env`.
+The connected app advertises its configured summary providers; their
+credentials stay on that computer. The browser retains the native summary
 budgets and extractive fallback, and invalidates cached summaries when the
-companion's provider identity changes.
-
-```bash
-dd companion --allowed-origin https://antimonyleo.github.io
-```
-
-The command prints a private token file path, never the token itself. Enter the
-endpoint and token in the site's Companion menu. The private default token file
-is reused across launches; an explicit `--token-file` remains available. The default bind is localhost;
-a remote companion needs an explicitly configured HTTPS reverse proxy. Native
-local defaults are unchanged, and the browser never forwards a normal brew.
-Explicit email and state-transfer actions are separate buttons.
-
-Closed-browser scheduling additionally requires `--state-dir PATH --schedule`
-and an explicit upload of browser state. Scheduled native work uses an isolated
-copy, and the resulting snapshot can be restored in the browser. The companion
-process must stay running. Server credentials never enter the returned snapshot.
-Static Pages alone cannot execute local commands, host an inbox, protect server
-secrets or guarantee background private computation.
+app's provider identity changes. Tests mock providers; live Claude Code and
+Codex summaries were checked earlier with a public abstract. Email delivery,
+reply ratings and the old `dd companion` scheduler were retired; the app's
+Morning digest uses the operating system's scheduler instead.
 
 The model's 512-token limit remains the same as the native default. Runtime
 parity is not evidence of improved scientific relevance or article quality.
@@ -429,11 +412,11 @@ confirmed fresh start. Replacement retains the original state in IndexedDB;
 Backup can download that retained copy. Raw recovery copies may contain
 credentials and should be kept private. External imports are limited to 10,000 files
 and 128 Mi characters of JSON; larger existing checkpoints remain restorable and
-exportable without truncation, with a storage warning. Portable backups and Companion state
+exportable without truncation, with a storage warning. Portable backups and desktop app
 transfers exclude credential values by default; including them is explicit.
 Internal checkpoints remain complete, and a redacted import preserves existing
 credentials on the destination device. Imports that would attach an omitted API key
-or mailbox password to a different endpoint or account are rejected before replacing state.
+to a different endpoint are rejected before replacing state.
 
 Writes are serialized only after private state changes, including reading
 impressions and votes during a brew. Quota failures show a persistent warning;
@@ -464,7 +447,7 @@ actual isolation.
 ### Reading desk, transfers and the quick guide
 
 The Guide button opens a short walkthrough of setup, brewing, feedback, storage,
-recovery, compute and Companion. New readers see a small introduction with a
+recovery, compute and the desktop app. New readers see a small introduction with a
 restore option. They can dismiss it and reopen the guide at any time. The top
 bar's More menu opens Backup & transfer, Restore backup and Data & compute.
 Setup also links to the guide and backups.
@@ -473,7 +456,7 @@ Each browser profile has its own working reading desk. Signing into Chrome or
 installing the browser shortcut does not connect it to another profile or device.
 DailyDigest has no account sync. Download a backup and restore it elsewhere to
 transfer a reading desk. Restoring replaces the destination; it does not merge
-independent edits. Companion transfers are also manual replacements.
+independent edits. Sending a desk to the desktop app also replaces the app’s desk.
 
 Browsers with `showSaveFilePicker` can link one backup file in a folder the reader
 chooses. The picker starts in Documents where supported; the app cannot scan a
@@ -532,7 +515,7 @@ private profile details are preserved. Displayed percentage shares must total
 100% before saving, with frontend and server validation. Adding or removing a row
 normalizes the shares; legacy relative weights convert only when settings are saved.
 
-The browser reports which CLI providers its connected companion advertises.
+The browser reports which CLI providers its connected desktop app advertises.
 Direct API settings have an explicit Test API connection action: one small,
 potentially billable request, no reader profile or paper metadata, no save.
 Anthropic Messages calls acquire the official browser-access header only in the
@@ -553,7 +536,7 @@ and are not part of the browser build.
 
 The browser toolbar follows the reading desk's theme. Backup shows site
 storage estimates and the last backup-export attempt on this device. Separate
-people should use separate browser profiles. Import and companion restore replace
+people should use separate browser profiles. Import and desktop app transfers replace
 state; they do not merge independently accumulated feedback. An installed shortcut
 does not promise offline startup or background computation.
 
@@ -627,7 +610,7 @@ brew. A release notice never reloads a running brew automatically.
 
 The top bar keeps one status line, **Guide** and **More**; More, then **Data &
 compute**, opens a single keyboard-accessible view for acceleration, backups,
-storage protection and the optional Companion. First-visit Setup defaults to
+storage protection and the optional desktop app. First-visit Setup defaults to
 Research only and has one list of sections, under Digest sections, whose summary
 names the sections that are on. Brew stays in the phone's first view right after
 the topics, and the rows below it sit under an Optional settings label. Topics get

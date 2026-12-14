@@ -83,7 +83,7 @@ def isolated_settings(scratch):
             profile_path=str(scratch / "unused-profile.yaml"),
             opportunity_profile_path=str(scratch / "unused-opportunities.yaml"),
             db_path=str(scratch / "unused.db"), llm_backend="extractive",
-            llm_api_key="", resend_api_key="",
+            llm_api_key="",
         )
         config.SETTINGS = settings
         config.get_settings = lambda: settings

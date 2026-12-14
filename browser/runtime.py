@@ -18,7 +18,6 @@ import sys
 from io import StringIO
 from collections import deque
 from concurrent.futures import Future
-from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -325,16 +324,6 @@ def export_portable_snapshot(include_credentials=False, *, root=ROOT):
     return export_snapshot(root, include_credentials=bool(include_credentials))
 
 
-def _imap_credential_binding(values):
-    host = str(values.get('IMAP_HOST') or '').strip().casefold()
-    user = values.get('IMAP_USER') or ''
-    try:
-        port = int(values.get('IMAP_PORT', 993))
-    except (TypeError, ValueError):
-        return None
-    return (host, port, user) if host and user and 1 <= port <= 65535 else None
-
-
 def _validate_credential_reuse(imported, previous):
     """Reject secret rebinding before closing the app or replacing any state."""
     from dailydigest.config import Settings
@@ -349,11 +338,6 @@ def _validate_credential_reuse(imported, previous):
             saved = api_provider_binding(saved_backend, previous.get('LLM_BASE_URL', default_url))
             if incoming is None or incoming != saved:
                 raise ValueError('Backup changes the API provider or endpoint while omitting its key; import matching settings or include the intended credential.')
-    if (previous.get('IMAP_PASSWORD') and 'IMAP_PASSWORD' not in imported
-            and imported.get('IMAP_HOST') and imported.get('IMAP_USER')):
-        incoming = _imap_credential_binding(imported)
-        if incoming is None or incoming != _imap_credential_binding(previous):
-            raise ValueError('Backup changes the IMAP server, port or account while omitting its password; import matching settings or include the intended credential.')
 
 
 def preserve_omitted_credentials(payload, *, root=ROOT):
@@ -513,83 +497,6 @@ def handle_import(payload, commit):
     run_sync(transactional_import(payload, persist_snapshot))
 
 
-async def transactional_inbound(payload, commit, *, record_vote=None, root=ROOT):
-    """Resolve reply labels against browser state and commit before mailbox ACK."""
-    if not isinstance(payload, dict) or payload.get('ok') is not True:
-        raise ValueError('Companion did not confirm inbound reply retrieval')
-    records = payload.get('votes', [])
-    if not isinstance(records, list):
-        raise ValueError('Inbound replies must be a list')
-    for record in records:
-        if (not isinstance(record, dict) or not isinstance(record.get('mail_id'), str)
-                or not record['mail_id'] or not isinstance(record.get('line'), str)
-                or not isinstance(record.get('digest_id'), str)):
-            raise ValueError('Inbound reply requires a stable mail ID, vote line and digest date')
-        date.fromisoformat(record['digest_id'])
-        if record.get('run_id') is not None and (
-            not isinstance(record['run_id'], str)
-            or re.fullmatch(r'[0-9a-f]{32}', record['run_id']) is None
-        ):
-            raise ValueError('Inbound reply has an invalid sent run identity')
-    ledger_path = root / 'data/companion-inbound.json'
-    ledger = json.loads(ledger_path.read_text()) if ledger_path.exists() else {'version': 1, 'seen': {}}
-    if (not isinstance(ledger, dict) or ledger.get('version') != 1
-            or not isinstance(ledger.get('seen'), dict)):
-        raise ValueError('Inbound deduplication state needs recovery')
-    if record_vote is None:
-        from dailydigest.votes import record_votes
-        record_vote = record_votes
-    result = {'ok': True, 'messages_received': len(records), 'messages_applied': 0,
-              'votes_up': 0, 'votes_down': 0, 'votes_unknown': 0, 'already_seen': 0,
-              'mail_ids': [], 'unresolved_messages': 0, 'errors': list(payload.get('errors', [])),
-              'skipped_unauthorized': payload.get('skipped_unauthorized', 0),
-              'skipped_missing_digest': payload.get('skipped_missing_digest', 0)}
-    close_app()
-    previous = export_snapshot(root)
-    try:
-        for record in records:
-            mail_id = record['mail_id']
-            if mail_id in ledger['seen']:
-                result['already_seen'] += 1
-            else:
-                counts = record_vote(record['line'], digest_id=record['digest_id'],
-                                     run_id=record.get('run_id'), sent_only=True)
-                result['votes_up'] += int(counts.get('up', 0))
-                result['votes_down'] += int(counts.get('down', 0))
-                result['votes_unknown'] += int(counts.get('unknown', 0))
-                if counts.get('up', 0) or counts.get('down', 0):
-                    result['messages_applied'] += 1
-                ledger['seen'][mail_id] = {'digest_id': record['digest_id'], 'counts': counts}
-            recorded_counts = ledger['seen'][mail_id]['counts']
-            if (not recorded_counts.get('unknown', 0)
-                    and (recorded_counts.get('up', 0) or recorded_counts.get('down', 0))):
-                if mail_id not in result['mail_ids']:
-                    result['mail_ids'].append(mail_id)
-            else:
-                result['unresolved_messages'] += 1
-                result['errors'].append(
-                    f"Reply for digest {record['digest_id']} has unresolved votes; mailbox message left unread."
-                )
-        if records:
-            ledger_path.parent.mkdir(parents=True, exist_ok=True)
-            ledger_path.write_text(json.dumps(ledger, sort_keys=True))
-            await commit(export_snapshot(root))
-    except Exception:
-        close_app()
-        restore_snapshot(previous, overwrite=True, root=root)
-        raise
-    return result
-
-
-def handle_inbound(payload, commit):
-    from pyodide.ffi import run_sync
-
-    async def persist_snapshot(snapshot):
-        await commit(snapshot)
-
-    return json.dumps(run_sync(transactional_inbound(json.loads(payload), persist_snapshot)))
-
-
 def browser_provider_error(backend, companion_configured=False):
     if not companion_configured and str(backend).strip().lower() in {'claude_cli', 'codex_cli'}:
         return ('Claude Code and Codex CLI summaries require a local process and cannot '
@@ -624,43 +531,6 @@ def selected_browser_backend():
     from dailydigest.config import get_settings
 
     return (get_settings().llm_backend or 'extractive').lower()
-
-
-def companion_email_payload():
-    import uuid
-    from dailydigest.email_render import SECTION_ORDER, render_digest
-    from dailydigest.store import DigestItemRow, DigestRow, ItemRow, session_scope
-    from sqlalchemy import select
-
-    with session_scope() as session:
-        digest_id = session.scalar(select(DigestRow.id).order_by(DigestRow.created_at.desc()))
-        entries = session.execute(select(ItemRow, DigestItemRow.item_label, DigestItemRow.score)
-            .join(DigestItemRow, DigestItemRow.item_id == ItemRow.id)
-            .where(DigestItemRow.digest_id == digest_id).order_by(DigestItemRow.id)).all()
-        sections = {section: [] for section in SECTION_ORDER}
-        labels = []
-        for row, label, score in entries:
-            if row.section not in sections:
-                continue
-            session.expunge(row)
-            row.item_label = label
-            sections[row.section].append((row, score, row.summary or ''))
-            labels.append((label, int(row.id)))
-    if not digest_id:
-        raise ValueError('There is no published digest to email')
-    # Render and capture labels together. A stale preview file or later brew
-    # cannot change the identity of the slate already handed to the companion.
-    run_id = uuid.uuid4().hex
-    return json.dumps({'html': render_digest(digest_id, sections),
-                       'subject': f'DailyDigest {digest_id} [run:{run_id}]',
-                       'digest_id': digest_id, 'run_id': run_id, 'labeled_items': labels})
-
-
-def companion_email_sent(payload):
-    from dailydigest.store import mark_sent
-
-    sent = json.loads(payload)
-    mark_sent(sent['digest_id'], run_id=sent['run_id'], labeled_items=sent['labeled_items'])
 
 
 def validate_companion_setup(validate, form, supports):

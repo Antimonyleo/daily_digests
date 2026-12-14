@@ -32,7 +32,7 @@ from .dedupe import (
     filter_english,
     publication_version_links,
 )
-from .email_render import SECTION_ORDER
+from .display import SECTION_ORDER
 from .health import IngestStats
 from .ingest import dispatch_source
 from .models import Item

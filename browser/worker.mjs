@@ -13,7 +13,7 @@ import { validateReadingView } from './reading-view.mjs';
 let companion = null;
 let boot, state, database, storageWriter, ownership, recoveryPy, startupFailed = false, startupReady = false, jobRunning = false, stateReplacing = false, computeMode = 'cpu';
 let computePackagesReady = false, deferredPackages = [], computePackagesPending;
-let configurationChanging = false, reloadPending = false, emailSending = false;
+let configurationChanging = false, reloadPending = false;
 const progress = (stage, detail) => self.postMessage({ type: 'progress', stage, detail });
 let gpuProbe = null;
 
@@ -207,7 +207,7 @@ async function companionCall(path, payload = null, method = 'POST', timeout = 18
   }
 }
 function idleForCompanion() {
-  if (stateReplacing || configurationChanging || reloadPending || emailSending || jobRunning || state.py.globals.get('has_jobs')()) {
+  if (stateReplacing || configurationChanging || reloadPending || jobRunning || state.py.globals.get('has_jobs')()) {
     const error = new Error('Wait for the current brew or state change before using this action.');
     error.status = 409;
     throw error;
@@ -455,7 +455,7 @@ self.onmessage = async ({ data }) => {
     await initialize();
     if (data.type === 'cancel-request') { state.py.globals.get('cancel_request')(data.id); return; }
     if (data.type === 'cancel-reload') {
-      if (stateReplacing || configurationChanging || emailSending) {
+      if (stateReplacing || configurationChanging) {
         self.postMessage(response(data.id, JSON.stringify({ detail: 'A state change is still being saved. Reload preparation cannot be cancelled yet.' }), 409));
         return;
       }
@@ -463,8 +463,8 @@ self.onmessage = async ({ data }) => {
       self.postMessage(response(data.id, JSON.stringify({ ok: true })));
       return;
     }
-    if (stateReplacing || configurationChanging || reloadPending || emailSending) {
-      self.postMessage(response(data.id, JSON.stringify({ detail: emailSending ? 'Wait for email delivery and its browser confirmation to finish.' : reloadPending ? 'The application is about to reload. Wait for the page to reopen.' : stateReplacing
+    if (stateReplacing || configurationChanging || reloadPending) {
+      self.postMessage(response(data.id, JSON.stringify({ detail: reloadPending ? 'The application is about to reload. Wait for the page to reopen.' : stateReplacing
         ? 'Backup import is replacing browser state. Wait for the page to reload.'
         : 'Browser settings are being saved. Retry this action after they finish.' }), 409));
       return;
@@ -547,60 +547,11 @@ self.onmessage = async ({ data }) => {
       self.postMessage(response(data.id, JSON.stringify({ ok: true, configured: Boolean(companion), capabilities: companion?.capabilities || {} })));
       return;
     }
-    if (data.type === 'companion-inbound') {
+    if (data.type === 'companion-push') {
       idleForCompanion();
-      const replies = await companionCall('/inbound', '{}');
-      idleForCompanion();
-      stateReplacing = true;
-      try {
-        await persist({ force: true });
-        const applied = JSON.parse(await state.py.globals.get('handle_inbound').callPromising(replies, saveSnapshot));
-        if (applied.mail_ids.length) {
-          try {
-            const acknowledged = JSON.parse(await companionCall('/inbound/ack', JSON.stringify({ mail_ids: applied.mail_ids })));
-            applied.mailbox_acknowledged = acknowledged.ok === true;
-            if (acknowledged.errors?.length) applied.errors.push(...acknowledged.errors);
-          } catch (error) {
-            applied.mailbox_acknowledged = false;
-            applied.errors.push(`Browser votes are saved, but mailbox acknowledgement failed: ${error.message}`);
-          }
-        }
-        delete applied.mail_ids;
-        self.postMessage(response(data.id, JSON.stringify(applied)));
-      } finally { stateReplacing = false; }
+      const payload = JSON.stringify({ snapshot: state.py.globals.get('export_portable_snapshot')(data.includeCredentials === true) });
+      self.postMessage(response(data.id, await companionCall('/state', payload, 'PUT')));
       return;
-    }
-    if (data.type === 'companion-email' || data.type === 'companion-push') {
-      idleForCompanion();
-      emailSending = data.type === 'companion-email';
-      try {
-        const payload = data.type === 'companion-email' ? state.py.globals.get('companion_email_payload')()
-          : data.type === 'companion-push' ? JSON.stringify({ snapshot: state.py.globals.get('export_portable_snapshot')(data.includeCredentials === true) }) : '{}';
-        const path = data.type === 'companion-email' ? '/email' : data.type === 'companion-push' ? '/state' : '/inbound';
-        let requestPayload = payload;
-        if (data.type === 'companion-email') {
-          const {html, subject, digest_id} = JSON.parse(payload);
-          requestPayload = JSON.stringify({html, subject, digest_id});
-        }
-        const body = await companionCall(path, requestPayload, data.type === 'companion-push' ? 'PUT' : 'POST');
-        if (data.type === 'companion-email' && JSON.parse(body).sent === true) {
-          state.py.globals.get('companion_email_sent')(payload);
-          if (!await persist({ force: true })) throw new Error('The companion sent the email, but saving the browser delivery confirmation failed. Keep this tab open and export a backup.');
-        }
-        self.postMessage(response(data.id, body)); return;
-      } finally { emailSending = false; }
-    }
-    if (data.type === 'companion-pull') {
-      idleForCompanion();
-      if (data.overwrite !== true) throw new Error('Pulling companion state requires explicit browser-state overwrite confirmation.');
-      stateReplacing = true;
-      let credentialsOmitted = false;
-      try {
-        const remote = JSON.parse(await companionCall('/state', null, 'GET'));
-        await replaceState(remote.snapshot);
-        credentialsOmitted = JSON.parse(remote.snapshot).credentialsIncluded === false;
-      } catch (error) { stateReplacing = false; throw error; }
-      self.postMessage(response(data.id, JSON.stringify({ ok: true, reload: true, credentialsOmitted }))); return;
     }
     if (data.type === 'export') {
       await persist({force:true});
@@ -648,7 +599,7 @@ self.onmessage = async ({ data }) => {
       // Load before the route acquires a brew lock or queues a target. A failed
       // package download can then be retried without leaving a stuck brew.
       await prepareComputePackages();
-      if (stateReplacing || configurationChanging || reloadPending || emailSending) throw new Error('Application state changed while preparing libraries. Retry after it finishes.');
+      if (stateReplacing || configurationChanging || reloadPending) throw new Error('Application state changed while preparing libraries. Retry after it finishes.');
     }
     const result = await state.py.globals.get('handle_request').callPromising(JSON.stringify(data), emit);
     const delivered = JSON.parse(result);

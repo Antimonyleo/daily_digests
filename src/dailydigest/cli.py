@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 import typer
 
-from . import inbound as inbound_mod
 from . import votes as votes_mod
 from .config import SETTINGS, load_profile, section_enabled
 from .dedupe import dedupe_ranking_candidates
@@ -20,7 +19,7 @@ from .pipeline import ingest_all, run_all
 from .rank.embed import release_encoder
 from .rank.profile import build_profile_matrix_with_rocchio
 from .rank.ranker import score_items
-from .store import digest_was_sent, exclude_reviewed_items, recent_items
+from .store import exclude_reviewed_items, recent_items
 
 app = typer.Typer(add_completion=False, help="DailyDigest CLI")
 
@@ -28,15 +27,6 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
-
-
-@app.command("companion", context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-             add_help_option=False)
-def companion_cmd(ctx: typer.Context):
-    """Run the optional authenticated local companion (``dd companion --help``)."""
-    from .companion import main
-
-    main(ctx.args)
 
 
 def _run_compute_job(action):
@@ -53,14 +43,6 @@ def _run_compute_job(action):
             release_encoder()
         finally:
             lock.release()
-
-
-def _delivery_text(digest_id: str, *, dry_run: bool) -> str:
-    if dry_run:
-        return "local preview saved"
-    if digest_was_sent(digest_id):
-        return "email sent"
-    return "email not sent; local preview saved"
 
 
 def _is_loopback_bind(host: str) -> bool:
@@ -147,16 +129,10 @@ def rank() -> None:
         typer.echo(f"{s:+.4f}  [{(row.section or '')[:3]}] {(row.source or '')[:18]:<18}  {title}")
 
 
-@app.command()
-def send() -> None:
-    """Run the full pipeline (ingest + rank + summarize + render + send)."""
-    digest_id = _run_compute_job(lambda: run_all(dry_run=False))
-    typer.echo(f"digest {digest_id}: {_delivery_text(digest_id, dry_run=False)}")
-
-
 @app.command("run-all")
 def run_all_cmd(
-    dry_run: bool = typer.Option(False, "--dry-run", help="Render to disk; do not email."),
+    dry_run: bool = typer.Option(False, "--dry-run", hidden=True,
+                                 help="Accepted for old schedules; nothing is ever sent."),
     gate: bool = typer.Option(False, "--gate", help="Only run if local hour matches DIGEST_HOUR."),
     backfill: int = typer.Option(
         0,
@@ -171,16 +147,11 @@ def run_all_cmd(
     digest_id = _run_compute_job(
         lambda: run_all(dry_run=dry_run, backfill_days=backfill or None)
     )
-    typer.echo(f"digest {digest_id}: {_delivery_text(digest_id, dry_run=dry_run)}")
+    typer.echo(f"digest {digest_id}: saved")
 
 
 @app.command()
 def brew(
-    send: bool = typer.Option(
-        False,
-        "--send",
-        help="Send by email when configured; otherwise create a local preview.",
-    ),
     backfill: int = typer.Option(
         0,
         "--backfill",
@@ -189,11 +160,10 @@ def brew(
     ),
 ) -> None:
     """Brew today's digest from the command line."""
-    dry_run = not send
     digest_id = _run_compute_job(
-        lambda: run_all(dry_run=dry_run, backfill_days=backfill or None)
+        lambda: run_all(dry_run=True, backfill_days=backfill or None)
     )
-    typer.echo(f"brewed digest {digest_id} ({_delivery_text(digest_id, dry_run=dry_run)})")
+    typer.echo(f"brewed digest {digest_id}")
 
 
 @app.command()
@@ -360,25 +330,6 @@ def calibrate() -> None:
         f"Calibrated on {params['n']} votes: P(relevant)=sigmoid("
         f"{params['a']:.3f}*score + {params['b']:.3f})."
     )
-
-
-@app.command("ingest-replies")
-def ingest_replies() -> None:
-    """Poll IMAP for digest replies and record votes from their bodies."""
-    summary = inbound_mod.process_replies()
-    if summary.get("skipped"):
-        typer.echo("imap not configured; set IMAP_USER and IMAP_PASSWORD in env.")
-        return
-    msgs = summary.get("messages", 0)
-    up = summary.get("votes_up", 0)
-    down = summary.get("votes_down", 0)
-    unknown = summary.get("votes_unknown", 0)
-    typer.echo(
-        f"processed {msgs} messages: up={up} down={down} unknown={unknown}"
-    )
-    errors = summary.get("errors") or []
-    if errors:
-        typer.echo(f"errors: {len(errors)}")
 
 
 @app.command()

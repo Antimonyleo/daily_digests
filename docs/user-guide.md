@@ -10,7 +10,7 @@ Your website reading desk belongs to that browser profile and website address. U
 
 Safari, Firefox, and physical phones are not yet verified for full brewing. A home-screen shortcut does not add missing browser capabilities. The local app is an alternative that performs computation outside the browser.
 
-The optional [Companion](companion-guide.md) adds scheduling and integrations to the website. The local app already includes those capabilities.
+The free [desktop app](desktop-app.md) adds morning digests and Claude Code or Codex summaries, and the website can connect to it.
 
 ## Install the local app
 

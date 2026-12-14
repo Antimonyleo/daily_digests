@@ -34,11 +34,6 @@ class Settings(BaseSettings):
     llm_summary_budget_seconds: float = Field(default=180.0, gt=0, le=3600)
     llm_summary_max_failures: int = Field(default=2, ge=1, le=10)
 
-    resend_api_key: str = ""
-    digest_from: str = "onboarding@resend.dev"
-    digest_to: str = ""
-    reply_to_email: str = ""
-
     user_tz: str = ""
     digest_hour: int = Field(default=8, ge=0, le=23)
 
@@ -214,12 +209,6 @@ class Settings(BaseSettings):
     max_research_backlog: int = Field(default=40, ge=0, le=200)
 
     retention_days: int = Field(default=30, ge=1, le=3650)
-
-    imap_host: str = ""
-    imap_port: int = 993
-    imap_user: str = ""
-    imap_password: str = ""
-    imap_mailbox: str = "INBOX"
 
     @field_validator("top_research", mode="before")
     @classmethod

@@ -74,7 +74,7 @@ from . import desktop_link, health, schedule, updates
 from .article_figure import display_figure
 from . import votes as votes_mod
 from .config import SETTINGS, get_settings, reload_settings, section_enabled, settings_env_path
-from .email_render import (
+from .display import (
     SECTION_META,
     SECTION_ORDER,
     content_type_label,

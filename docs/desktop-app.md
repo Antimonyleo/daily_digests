@@ -1,0 +1,66 @@
+# The desktop app and the website
+
+The website runs inside your browser. A web page can’t run programs on your
+computer or brew after you close it. The free desktop app (the local app) can.
+You don’t need it to read, brew, rate or save on the website.
+
+| You want | Website alone | Desktop app |
+|---|---|---|
+| Brew, read, rate, save | Yes | Yes |
+| Summaries written by your signed-in Claude Code or Codex | No | Yes, and the website can use it too once connected |
+| A digest ready every morning with DailyDigest closed | No | Yes (Settings → Morning digest) |
+
+Install it with one line; see [Install the local app](user-guide.md#install-the-local-app).
+
+## Connect the website
+
+1. Start the desktop app.
+2. In its **Settings → Website**, press **Connect the website**. The website opens
+   and connects by itself, and the private key is removed from the address bar.
+   An **App connected** button appears in the website’s top bar.
+3. In the website’s **Settings**, choose Claude or Codex as the summary provider.
+   Brewing on the website now asks the desktop app for those summaries.
+
+Only the website’s exact address and this app’s private key can use the
+connection, and the app listens on your own computer only (`127.0.0.1`). Chrome
+may ask to allow **local network access** for the site; allow it, or the
+connection fails with “Failed to fetch”.
+
+**More → Desktop app** on the website shows the connection. **Disconnect** forgets it.
+
+## Bring the website’s reading desk to the app
+
+Topics, papers and ratings can move from the website to the app in one step:
+
+- On a fresh app, the first page offers **Bring it here**. Or use
+  **Settings → Website → Bring the website’s reading desk here**.
+- Or, on a connected website, **More → Desktop app → Bring this reading desk to the app**.
+
+The website asks once, then the app restarts with that desk. This **replaces** the
+app’s topics, papers and ratings. The app’s previous desk is kept in
+`data/import-backups/<time>/`. Saved API keys are never sent; the app keeps its own
+settings file. Moving a desk the other way is not offered: use the app directly
+once you have it.
+
+## Morning digest
+
+**Settings → Morning digest** asks your operating system to brew at the chosen
+hour, even when DailyDigest is closed (launchd on macOS, a systemd user timer on
+Linux, Task Scheduler on Windows). The computer must be on and awake at that hour.
+Turning it off removes the job.
+
+## Privacy
+
+Summaries through Claude Code or Codex send the picked papers’ titles and
+abstracts and a short interest profile to that provider through your own login.
+The private key stays in the app’s `data/` folder and in the website you connected.
+
+## Troubleshooting
+
+| What you see | Likely cause and fix |
+|---|---|
+| “Failed to fetch” when connecting | Allow local network access for the site (lock icon → Site settings), and check the app is still running. |
+| Connected, but no Claude or Codex choice | The command isn’t installed or signed in on that computer. Run `claude --version` or `codex --version` in a terminal. |
+| Summaries look like the basic ones | The provider failed and DailyDigest fell back to its own summary. Check your plan’s usage limit. |
+
+Not yet tested on a real Mac or Windows computer: the installer and the morning digest.
