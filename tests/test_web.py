@@ -326,7 +326,7 @@ def test_setup_page_renders_accessible_optional_section_switches(monkeypatch):
     response = web.setup_get(_request("GET", "/setup"))
     html = _text_payload(response)
 
-    assert len(re.findall(r"<input[^>]+role=\"switch\"", html)) == 6
+    assert len(re.findall(r"<input[^>]+name=\"include_[^>]+role=\"switch\"", html)) == 6
     assert 'id="include_industry"' in html
     assert 'id="include_ai"' in html
     assert 'id="include_regulatory"' in html

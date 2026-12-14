@@ -70,7 +70,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from . import health, updates
+from . import health, schedule, updates
 from .article_figure import display_figure
 from . import votes as votes_mod
 from .config import SETTINGS, get_settings, reload_settings, section_enabled, settings_env_path
@@ -2441,6 +2441,35 @@ def ui_prefs_save(request: Request, theme: str = "", display: str = "", pip: str
     return JSONResponse(prefs)
 
 
+def _morning_hour() -> int | None:
+    """The scheduled morning-digest hour; None when off or in the website."""
+    if BROWSER_MODE:
+        return None
+    try:
+        return schedule.current_hour()
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+@app.post("/schedule")
+def schedule_save(request: Request, enabled: bool = False, hour: int = 7) -> JSONResponse:
+    """Turn the operating-system morning digest on or off for this install."""
+    _require_csrf(request)
+    if BROWSER_MODE:
+        raise HTTPException(status_code=404, detail="Morning digests need the desktop app.")
+    if not 0 <= hour <= 23:
+        raise HTTPException(status_code=422, detail="Choose an hour from 0 to 23.")
+    root = Path(os.environ.get("DD_APP_ROOT") or Path.cwd()).resolve()
+    try:
+        if enabled:
+            schedule.enable(hour, root=root)
+        else:
+            schedule.disable()
+    except (schedule.ScheduleError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Your computer did not accept the schedule. {exc}") from exc
+    return JSONResponse({"hour": _morning_hour()})
+
+
 @app.delete("/known/{item_id}")
 def known_remove(request: Request, item_id: int, versions: str = "") -> JSONResponse:
     _require_csrf(request)
@@ -2880,6 +2909,7 @@ def setup_get(request: Request) -> Response:
             "errors": [],
             "csrf_token": _CSRF_TOKEN,
             "browser_mode": BROWSER_MODE,
+            "morning_hour": _morning_hour(),
         },
     )
     response.headers["Cache-Control"] = "no-store"
@@ -2997,6 +3027,7 @@ async def setup_post(request: Request) -> Response:
                 "seed_error": seed_error,
                 "csrf_token": _CSRF_TOKEN,
                 "browser_mode": BROWSER_MODE,
+                "morning_hour": _morning_hour(),
             },
             status_code=400,
         )

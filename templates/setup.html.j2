@@ -122,6 +122,9 @@
   }
   .opportunity-advanced .hint { margin-bottom: 4px; }
   .opportunity-advanced .field-grid { margin-top: 4px; }
+  .morning-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+  .morning-row label { margin: 0; font-weight: 600; }
+  .morning-row select { width: auto; }
   .switch {
     position: relative; width: 42px; height: 24px; flex: 0 0 auto;
   }
@@ -614,6 +617,24 @@
       </div>
     </details>
 
+    {% if not browser_mode %}
+    {% set morning_hour = morning_hour | default(none) %}
+    <details class="settings-row settings-disclosure" id="morning-digest">
+      <summary><span>Morning digest</span><span class="settings-value" id="morning-current">{% if morning_hour is not none %}Every day at {{ "%02d:00" | format(morning_hour) }}{% else %}Off{% endif %}</span></summary>
+      <div class="morning-row">
+        <span class="switch">
+          <input id="morning-on" type="checkbox" role="switch" aria-label="New digest every morning"
+                 {% if morning_hour is not none %}checked{% endif %}>
+          <label class="switch-track" for="morning-on" aria-hidden="true"></label>
+        </span>
+        <label for="morning-hour">New digest every morning at</label>
+        <select id="morning-hour">{% for h in range(24) %}<option value="{{ h }}"{% if h == (morning_hour if morning_hour is not none else 7) %} selected{% endif %}>{{ "%02d:00" | format(h) }}</option>{% endfor %}</select>
+      </div>
+      <p class="hint">Runs while you are logged in, with DailyDigest closed.</p>
+      <p class="hint" id="morning-status" role="status" aria-live="polite"></p>
+    </details>
+    {% endif %}
+
     <div class="settings-actions">
       <p class="hint" id="settings-save-status" role="status" aria-live="polite">{% if errors %}Changes have not been saved. Correct the highlighted fields.{% else %}Changes take effect after saving.{% endif %}</p>
       <button class="brew" type="submit" name="after_save" value="{{ 'brew' if first_run | default(not form.topics) else 'save' }}">{{ 'Brew' if first_run | default(not form.topics) else 'Save changes' }}</button>
@@ -622,6 +643,35 @@
 </div>
 {% endblock %}
 {% block scripts %}
+{% if not browser_mode %}
+<script>
+(function () {
+  const on = document.getElementById("morning-on"), hour = document.getElementById("morning-hour");
+  const current = document.getElementById("morning-current"), status = document.getElementById("morning-status");
+  const token = document.querySelector('[name="_csrf_token"]').value;
+  async function save(before) {
+    const wanted = on.checked;
+    on.disabled = hour.disabled = true;
+    status.textContent = "";
+    try {
+      const response = await fetch(`/schedule?enabled=${wanted}&hour=${hour.value}`,
+        {method: "POST", headers: {"X-CSRF-Token": token}});
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail || "The schedule was not changed.");
+      on.checked = body.hour !== null;
+      current.textContent = body.hour === null ? "Off" : `Every day at ${String(body.hour).padStart(2, "0")}:00`;
+    } catch (error) {
+      on.checked = before;
+      status.textContent = error.message;
+    } finally {
+      on.disabled = hour.disabled = false;
+    }
+  }
+  on.addEventListener("change", () => save(!on.checked));
+  hour.addEventListener("change", () => { if (on.checked) save(true); });
+})();
+</script>
+{% endif %}
 <script>
 (function () {
   const topics = document.getElementById("topics");
@@ -1250,7 +1300,8 @@
   const bio = document.getElementById('bio'); profileGroup.querySelector('summary').after(document.querySelector('label[for="bio"]'), bio, document.getElementById('bio-hint'));
   const actions = document.querySelector('.settings-actions');
   actions.querySelector('button[type="submit"]').textContent = firstUse ? 'Brew' : 'Save changes';
-  actions.before(sectionGroup, summaryGroup, authorGroup, advanced, profileGroup);
+  const morningGroup = document.getElementById('morning-digest');
+  actions.before(sectionGroup, summaryGroup, ...(morningGroup ? [morningGroup] : []), authorGroup, advanced, profileGroup);
   const examples = document.querySelector('.example-start');
   if (examples) {
     const choice = document.createElement('details'); choice.id = 'profile-examples'; choice.className = 'settings-help';
