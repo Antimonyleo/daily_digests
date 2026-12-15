@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,10 @@ def test_docker_save_and_restart_cover_custom_profile_outside_data(tmp_path, mon
     assert (data / '.env').is_file()
     assert bootstrap.read_text().endswith('TOP_RESEARCH=3\n')
     assert not (data / '.settings-transaction.json').exists()
-    monkeypatch.delenv('TOP_RESEARCH', raising=False)
+    # setup_post wrote TOP_RESEARCH into os.environ; drop it directly so the
+    # conftest restores the original. monkeypatch.delenv here would record the
+    # saved "8" and put it back after the conftest's restore, leaking it.
+    os.environ.pop('TOP_RESEARCH', None)
     config.get_settings.cache_clear()
     assert config.get_settings().top_research == 8
 
