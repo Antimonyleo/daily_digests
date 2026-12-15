@@ -518,3 +518,11 @@ test("seed-work DOIs become the titles of papers this device knows; unmatched DO
     "Replace each unmatched DOI with its paper title or a short description. 10.5555/fict.9, 10.5555/unknown.7");
   assert.deepEqual(await store.resolvePaperExamples(["Just words"]), { resolved: ["Just words"], missing: [] });
 });
+
+test("backup files are named by the reader's own day, not UTC's", async () => {
+  const { localDay } = await import("./backup.mjs");
+  const lateEvening = Date.parse("2026-12-15T02:30:00Z");
+  assert.equal(localDay(lateEvening, "America/Los_Angeles"), "2026-12-14");
+  assert.equal(localDay(lateEvening, "UTC"), "2026-12-15");
+  assert.equal(localDay(lateEvening, "Asia/Shanghai"), "2026-12-15");
+});

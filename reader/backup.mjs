@@ -93,9 +93,16 @@ function backupBody(dump, { includeCredentials, now }) {
     omittedCredentialKeys: includeCredentials ? [] : (dump.secrets || []).map((s) => s.name), stores };
 }
 
-export async function exportBackup(store, { includeCredentials = false, now = Date.now(), compress = false } = {}) {
+// The reader's calendar day (their own zone unless given), not UTC's.
+export function localDay(now, timeZone) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date(now));
+}
+
+export async function exportBackup(store, { includeCredentials = false, now = Date.now(), compress = false,
+  timeZone } = {}) {
   const text = JSON.stringify(backupBody(await store.dump(), { includeCredentials, now }));
-  const stamp = new Date(now).toISOString().slice(0, 10);
+  const stamp = localDay(now, timeZone);
   if (compress && typeof CompressionStream === "function") {
     return { bytes: await gzip(text), type: "application/gzip", filename: `dailydigest-reader-backup-${stamp}.json.gz` };
   }
