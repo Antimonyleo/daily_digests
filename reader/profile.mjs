@@ -16,7 +16,7 @@ const DEFAULT_PRIORITY = 0.5;
 const SENTENCE = /(?<=[.!?;])\s+|\n+/;
 
 // Python's str.casefold for the cases that occur in interest names.
-const fold = (s) => String(s).toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ");
+export const fold = (s) => String(s).toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ");
 const lower = (s) => String(s).toLowerCase();
 const clipWeight = (w) => Math.max(0.05, Math.min(3, Number(w)));
 const hasLetter = (s) => /\p{L}/u.test(s);

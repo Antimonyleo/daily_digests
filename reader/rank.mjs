@@ -106,8 +106,9 @@ export function containsTerm(text, term) {
 // Similarity-squared weighted mean of the k nearest rated papers' signed grade
 // weights (+1 must read ... -0.8 not for me). A paper never matches its own rating.
 export function knnScores(candidates, exemplars, k = 8) {
-  return candidates.map(({ id, u }) => {
-    const sims = exemplars.map((e) => (e.id === id ? -1 : f32(dot(u, e.u))));
+  return candidates.map(({ id, key, u }) => {
+    const self = key ?? id;
+    const sims = exemplars.map((e) => ((e.key ?? e.id) === self ? -1 : f32(dot(u, e.u))));
     const top = sims.map((_, i) => i).sort((a, b) => sims[a] - sims[b] || a - b)
       .slice(-Math.min(k, sims.length));
     let num = 0, den = 0;
@@ -167,15 +168,25 @@ export function scorePool(items, { profile, exemplars = [], signedVotes = 0, neg
   const terms = downweight.map((t) => t.toLowerCase()).filter((t) => t.trim());
   const conf = pool.map((it, i) => {
     const dw = terms.length && terms.some((t) => containsTerm(it.text || "", t)) ? c.DOWNWEIGHT : 0;
-    return clip(qualityAdjusted(it.facts, topic[i], c.Q) - freshness(it.facts, now) - dw);
+    // Same order of operations as the brew: reason, freshness, then terms.
+    return clip(qualityAdjusted(it.facts, topic[i], c.Q) - (it.reasonPenalty || 0) - freshness(it.facts, now) - dw);
   });
-  const ex = exemplars.map((e) => ({ id: e.id, u: unit(e.vec), gw: e.gw }));
+  const ex = exemplars.map((e) => ({ id: e.id, key: e.key, u: unit(e.vec), gw: e.gw }));
   const useKnn = signedVotes >= c.MIN_VOTES;
   const knn = useKnn && ex.length ? knnScores(pool, ex, c.K) : pool.map(() => 0);
   const fused = useKnn ? fuse(conf, knn, c.PREFERENCE_WEIGHT, c.RRF_K) : conf.map(f32);
   const axes = negAxes.map(unit);
-  return pool.map((it, i) => ({
-    id: it.id, topic: topic[i], confidence: conf[i], preference: knn[i],
-    score: Math.max(0, fused[i] - c.NEG_W * negativePenalty(it.u, topic[i], axes, negWeights, c.NEG_MARGIN)),
-  })).sort((a, b) => b.score - a.score || a.id - b.id);
+  return pool.map((it, i) => {
+    const penalty = c.NEG_W * negativePenalty(it.u, topic[i], axes, negWeights, c.NEG_MARGIN);
+    return {
+      id: it.id, topic: topic[i], confidence: conf[i], preference: knn[i],
+      score: Math.max(0, fused[i] - penalty),
+      // What the selection gates read: the brew stores both rounded to 4 places,
+      // and only when the reader has negative interests.
+      negative: axes.length ? round4(penalty) : 0,
+      gateConfidence: axes.length ? round4(Math.max(0, conf[i] - penalty)) : conf[i],
+    };
+  }).sort((a, b) => b.score - a.score || a.id - b.id);
 }
+
+const round4 = (x) => Math.round(x * 1e4) / 1e4;
