@@ -1,0 +1,128 @@
+// The website's funding searches equal the brew's adapters: the same requests
+// and waits, the same routed ingest rows, the same statuses and diagnostics.
+// Golden: tests/test_reader_funding_sources.py (DAILYDIGEST_UPDATE_GOLDEN=1).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  runFundingSearches, fundingSpecs, routeCalls, servesReader, deadlineRecordFields, statedDate, isoPrefixDate,
+  plainText, pyDumps, timelex,
+} from "./funding-sources.mjs";
+import { pyIso } from "./searches.mjs";
+
+const golden = JSON.parse(readFileSync(new URL("./fixtures/funding-sources-golden.json", import.meta.url)));
+const now = Date.parse(golden.now);
+const year = new Date(now).getUTCFullYear();
+
+// The recorded answers, keyed as the Python test keys them.
+async function requestOf(url, init) {
+  const u = new URL(url);
+  const base = `${init.method} ${u.origin}${u.pathname}`;
+  const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  const logged = { method: init.method, url, headers };
+  let key;
+  if (init.body instanceof FormData) {
+    logged.parts = [];
+    for (const [name, file] of init.body.entries()) logged.parts.push([name, file.name, file.type, await file.text()]);
+    key = `${base}|page=${u.searchParams.get("pageNumber")}|query=${logged.parts.find(([n]) => n === "query")[3]}`;
+  } else if (typeof init.body === "string") {
+    logged.body = init.body;
+    const payload = JSON.parse(init.body);
+    key = "keyword" in payload ? `${base}|keyword=${payload.keyword}` : `${base}|opportunityId=${pyDumps(payload.opportunityId)}`;
+  } else key = `${base}|query=${u.searchParams.get("query")}`;
+  return { key, logged };
+}
+
+function recorded(table) {
+  const events = [], calls = new Map();
+  const fetch = async (url, init) => {
+    const { key, logged } = await requestOf(url, init);
+    events.push({ request: logged });
+    const answers = table[key];
+    if (!answers) throw new Error(`no recorded answer for ${key}`);
+    const n = calls.get(key) || 0;
+    calls.set(key, n + 1);
+    const answer = answers[Math.min(n, answers.length - 1)];
+    if ("error" in answer) throw new TypeError(answer.error);
+    if ("status" in answer) return { status: answer.status, text: async () => answer.body };
+    return { status: 200, text: async () => ("text" in answer ? answer.text : JSON.stringify(answer.json)) };
+  };
+  const sleep = async (ms) => { events.push({ sleep: ms / 1000 }); };
+  return { fetch, sleep, events };
+}
+
+const run = (scenario, table = golden.http[scenario.http]) => {
+  const http = recorded(table);
+  return runFundingSearches({ profile: scenario.profile, specs: golden.specs, now, fetch: http.fetch, sleep: http.sleep,
+    sections: scenario.sections, regions: scenario.regions }).then((out) => ({ ...out, events: http.events }));
+};
+const rows = (items) => items.map((item) => ({ ...item, published_at: pyIso(item.published_at) }));
+
+for (const scenario of golden.scenarios) {
+  test(`${scenario.name}: the brew's requests, rows and statuses`, async () => {
+    const { items, stats, events } = await run(scenario);
+    assert.deepEqual(events, scenario.expected.events, "requests and waits");
+    assert.deepEqual(stats, scenario.expected.stats, "statuses");
+    const got = rows(items), want = scenario.expected.items;
+    assert.deepEqual(got.map((it) => `${it.source}|${it.external_id}`), want.map((it) => `${it.source}|${it.external_id}`));
+    got.forEach((item, i) => assert.deepEqual(item, want[i], `${item.source} ${item.external_id}`));
+  });
+}
+
+test("every request is a CORS simple request once the User-Agent is stripped", () => {
+  for (const scenario of golden.scenarios) {
+    for (const { request } of scenario.expected.events.filter((e) => e.request)) {
+      assert.ok(["GET", "POST"].includes(request.method));
+      const names = Object.keys(request.headers).filter((name) => name !== "user-agent");
+      assert.ok(names.every((name) => name === "accept" || name === "content-type"), names.join());
+      const type = request.headers["content-type"];
+      assert.ok(type === undefined || type === "text/plain;charset=UTF-8", type);
+      if (request.parts) assert.ok(request.parts.every(([, , kind]) => kind === "application/json"));
+    }
+  }
+});
+
+test("an empty answer is a healthy source; an unreadable one is a failure", async () => {
+  const scenario = golden.scenarios.find((s) => s.name === "failures and empty answers");
+  const { stats } = await run(scenario);
+  const by = Object.fromEntries(stats.map((s) => [s.source, s]));
+  assert.deepEqual([by["EU Funding & Tenders"].ok, by["EU Funding & Tenders"].items], [true, 0]);
+  assert.equal(by["Grants.gov"].ok, false);
+  assert.match(by["Grants.gov (fellowships and career awards)"].error, /could not read any opportunity details/);
+  // Nothing answers at all: every source fails, none reports an empty success.
+  const down = await run(golden.scenarios[0], {});
+  assert.ok(down.stats.length && down.stats.every((s) => !s.ok && s.items === 0));
+  assert.deepEqual(down.items, []);
+});
+
+test("Grants.gov dates: dateutil's fuzzy reading with two defaults", () => {
+  for (const [text, want] of golden.dates) assert.equal(statedDate(text, year), want, JSON.stringify(text));
+  assert.deepEqual(timelex("Sep.20.2009 4:30:21.447"), ["Sep", ".", "20", ".", "2009", " ", "4", ":", "30", ":", "21.447"]);
+});
+
+test("NIH and EU dates, and HTML to plain text", () => {
+  for (const [value, want] of golden.iso_dates) assert.equal(isoPrefixDate(value), want, JSON.stringify(value));
+  for (const [value, want] of golden.plain_text) assert.equal(plainText(value), want, JSON.stringify(value));
+});
+
+test("source placement, regions and call routing follow the pipeline", () => {
+  const specs = golden.specs;
+  const names = (opts) => fundingSpecs(specs, opts).map((s) => `${s.name}@${s.section}`);
+  assert.equal(names({ sections: { opportunities: true, events: true } }).length, 6);
+  assert.ok(names({ sections: { opportunities: true, events: false } }).every((n) => n.endsWith("@opportunities")));
+  assert.deepEqual(names({ sections: {} }), []);
+  assert.ok(servesReader(["international"], new Set(["de"])) && servesReader([], new Set(["de"])));
+  assert.ok(servesReader(["US"], null) && !servesReader(["us"], ["de", "eu"]) && servesReader(["eu"], ["de", "eu"]));
+  const item = { section: "opportunities", metadata: { opportunity_type: "Travel support" } };
+  assert.deepEqual(routeCalls({}, [item], { eventsOn: true })[0], { section: "events",
+    metadata: { opportunity_type: "Travel support", record_type: "call" } });
+  assert.equal(routeCalls({ calls: true }, [{ section: "events", metadata: { record_type: "event" } }])[0].metadata.record_type, "event");
+  assert.deepEqual(deadlineRecordFields({ section: "events", metadata: { record_type: "call" } }, { applicant_regions: ["us"] }),
+    { call: true, source_regions: ["us"] });
+  assert.deepEqual(deadlineRecordFields({ section: "research", metadata: {} }, { applicant_regions: ["us"] }), {});
+});
+
+test("request bodies are written as Python's json.dumps writes them", () => {
+  assert.equal(pyDumps({ rows: 25, keyword: "café \u2028\"x\"", oppStatuses: "a|b" }),
+    "{\"rows\": 25, \"keyword\": \"caf\\u00e9 \\u2028\\\"x\\\"\", \"oppStatuses\": \"a|b\"}");
+});
