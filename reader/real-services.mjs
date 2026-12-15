@@ -208,7 +208,8 @@ const GRADE_LABELS = { 100: "Must read", 70: "Relevant", 40: "Hmmm", 10: "Not fo
 
 // A stored paper as the page's DigestItem (web._load_today's per-item fields).
 // text: reader/text.mjs. extra: what the brew knew about the pick beyond its
-// record (digest extras `cards`): {versionLinks, openCopy, selectionReason}.
+// record (digest extras `cards`): {versionLinks, openCopy, selectionReason,
+// whyShown, topicSupport}.
 export function toDigestItem(text, record, { key, pick = null, vote = null, reasons = [], saved = false, facets = {},
   readerTerms = [], todayId = null, topPick = false, extra = null, gradeOf = () => null } = {}) {
   const ranking = { primary_facet: pick?.primaryFacet || record.ranking?.primary_facet || "",
@@ -222,6 +223,13 @@ export function toDigestItem(text, record, { key, pick = null, vote = null, reas
   const figure = record.figure && url(record.figure.url) ? { url: url(record.figure.url), kind: String(record.figure.kind || "article_preview"),
     alt: String(record.figure.alt || ""), label: String(record.figure.label || "Article image") } : null;
   const grade = vote ? vote.grade ?? (vote.value === 1 ? 70 : vote.value === -1 ? 10 : 40) : null;
+  // "Why this pick?" (source_quality._why_shown) and the topic's words in the
+  // text (topic_support); display.reason_line names a reason when no interest matched.
+  const whyShown = Array.isArray(extra?.whyShown) ? extra.whyShown.filter((r) => typeof r === "string" && r.trim()) : [];
+  const support = extra?.topicSupport;
+  const topicSupport = support && typeof support === "object" && typeof support.status === "string"
+    ? { ...support, topic: String(support.topic || "") } : null;
+  const reasonLine = !ranking.primary_facet && whyShown.length ? `Shown for ${whyShown[0].replaceAll("_", " ").trim()}` : "";
   // web._apply_work_group: another version's differing rating is a note, never merged.
   const versionNotes = (extra?.versionLinks || []).flatMap((v) => {
     const other = v.key == null ? null : gradeOf(v.key);
@@ -232,6 +240,7 @@ export function toDigestItem(text, record, { key, pick = null, vote = null, reas
     authors: card.authors_full || card.authors || "", byline: card.authors || "",
     publishedAt: card.published_iso || null, publishedLabel: card.published_label || "", abstract: card.abstract, doi: card.doi || "",
     preprint: Boolean(record.facts?.preprint), sourceBucket: record.bucket || "", topic,
+    interest: ranking.primary_facet, whyShown, topicSupport, reasonLine,
     topPick, priority: priorityOf(pick?.topicScore ?? pick?.score ?? 0),
     summary: { keyFinding, whyRead: keyFinding ? fields["Why read"] || "" : "", caveat: keyFinding ? fields.Caveat || "" : "" },
     // A summary without a "Key finding" field is shown as plain text (web: item.summary).

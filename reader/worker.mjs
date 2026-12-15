@@ -43,7 +43,7 @@ export async function loadDemoFeed({ base, fetcher = globalThis.fetch }) {
   const r = golden.scenarios[0].reader;
   const reader = { profileMatrix: r.profile.slice(0, r.static_rows), staticRows: r.static_rows, facets: r.facets,
     negAxes: r.neg_axes, negWeights: r.neg_weights, downweight: r.downweight, authors: r.authors };
-  return { feed: golden.feed, vectorOf, reader, now: Date.parse(golden.now),
+  return { feed: golden.feed, vectorOf, reader, now: Date.parse(golden.now), profile: golden.profile ?? null,
     setPersonal: (entries) => { for (const [k, v] of entries) personal.set(k, v); } };
 }
 
@@ -98,7 +98,8 @@ export async function runBrew(input, progress, deps) {
   check();
   progress("rank", "Ranking against your interests…", 0.55);
   const out = brewDigest(loaded.feed, reader, input.history || {}, { now, digestId: input.digestId,
-    windowDays, mode: input.mode || "usual", timeZone: input.timeZone || "UTC", vectorOf: loaded.vectorOf });
+    windowDays, mode: input.mode || "usual", timeZone: input.timeZone || "UTC", vectorOf: loaded.vectorOf,
+    profile: input.profile ?? loaded.profile ?? null });
   check();
   progress("summarize", `Choosing ${out.picks.length} picks…`, 0.85);
   const picks = out.picks.map((p) => {
@@ -251,7 +252,7 @@ export async function runReaderBrew(input, progress, deps) {
   check();
   progress("rank", "Ranking against your interests…", 0.65);
   const out = brewDigest(brewFeed, reader, history, { now, digestId, windowDays, mode: input.mode || "usual", timeZone,
-    vectorOf: loaded.vectorOf, personalStats, personalItems });
+    vectorOf: loaded.vectorOf, personalStats, personalItems, profile });
   // pipeline.ingest_all's coverage gates (digest.mjs coverageError): a degraded
   // brew stops, and the saved digest stays.
   if (out.coverage) throw brewError("degraded", out.coverage.message || String(out.coverage), { gate: out.coverage.gate });
@@ -291,10 +292,12 @@ export async function runReaderBrew(input, progress, deps) {
       return { key, record: strip({ ...item, key }), vec: vec ? Array.from(vec) : null };
     }) : undefined,
     notShown: out.notShown ?? null,
-    // What each card shows beyond its record: other versions, an open copy, the slot it filled.
+    // What each card shows beyond its record: other versions, an open copy, the
+    // slot it filled, why it was picked and where its topic's words appear.
     cards: Object.fromEntries(picks.map((p) => [p.id ?? p.item.key, {
       versionLinks: (p.versionLinks || []).map(versionLinkView),
-      openCopy: p.openCopy || null, selectionReason: p.selectionReason || "" }])),
+      openCopy: p.openCopy || null, selectionReason: p.selectionReason || "",
+      whyShown: p.whyShown || [], topicSupport: p.topicSupport || null }])),
   });
   try {
     await store.prune({ now });

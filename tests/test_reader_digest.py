@@ -356,6 +356,9 @@ def _cards(digest_id, keys):
     for section in sections:
         for entry in section["entries"]:
             card = {field: entry.get(field) for field in CARD_FIELDS}
+            # "Why this pick?" and the topic-term line (source_quality._why_shown, topic_support).
+            card["why_shown"] = list(entry["ranking"]["why_shown"])
+            card["topic_support"] = entry["ranking"].get("topic_support")
             card["version_links"] = [{**{k: v for k, v in link.items() if k != "item_id"},
                                       "key": keys.get(link["item_id"])} for link in entry["version_links"]]
             card["related_commentaries"] = [{**{k: v for k, v in child.items() if k != "item_id"},
@@ -601,6 +604,83 @@ def coverage_cases(monkeypatch, tmp_path):
     return {"feed": feed, "cases": cases}
 
 
+# Fictional texts for rank/topic_support.py: word order, stems, aliases, a
+# longer topic spread over the title, a Japanese topic, the first other interest
+# the text names, and no evidence at all.
+SUPPORT_PROFILE = {
+    "keywords": ["induced proximity", "lattice protein folding", "polymer brushes"],
+    "canonical_facets": {
+        "induced proximity": {"aliases": ["molecular glue", "PROTAC degraders", "ternary complexes", "bifunctional"]},
+        "lattice protein folding": {"aliases": []},
+        "polymer brushes": {"aliases": ["grafted chains"]},
+        "細胞の分化": {"aliases": []},
+    },
+}
+SUPPORT_CASES = [
+    ("induced proximity", "Proximity-induced signalling in yeast", "We study proximity-induced signals."),
+    ("induced proximity", "Inducing proximities between enzymes", "Short text."),
+    ("induced proximity", "A new glue", "Molecular glues recruit targets! They act fast."),
+    ("induced proximity", "Bifunctional binders", "Bifunctional binders work well."),
+    ("lattice protein folding", "Folding of proteins", "On a cubic lattice, folded proteins are counted."),
+    ("lattice protein folding", "Proteins on lattices", ""),
+    ("細胞の分化", "幹細胞の分化を制御する", ""),
+    ("induced proximity", "Grafted chains swell", "Dense grafted chains stretch in good solvent."),
+    ("polymer brushes", "Unrelated title", "Nothing here mentions the topic."),
+    ("", "Untitled", "No topic."),
+]
+STEM_WORDS = ("caresses ponies ties caress cats feed agreed disabled matting mating meeting milling messing "
+              "meetings happy sky skies dying lying tying news innings outing canning herring earring proceed "
+              "exceed succeed generously communism universal arsenal hopping hoping filing luxuriating "
+              "conditional rational valency hesitancy digitizer operator feudalism decisiveness hopefulness "
+              "callousness formality sensibility sensitivity analogous geology archeologist electricity "
+              "goodness revival allowance inference airliner gyroscopic adjustable defensible irritant "
+              "replacement adjustment dependent adoption homologous effective bowdlerize activate yield "
+              "enjoy says boys cried gas this kiwis bus bleed singly early only idly gently ugly atlas cosmos "
+              "bias andes howe pastes generalization nanoparticles self-assembly scaffolds degraders").split()
+
+
+# Fictional items for source_quality._why_shown: novelty, promotion, access
+# friction and a trusted news source, beside the brewed cards' own reasons.
+WHY_CASES = [
+    ("Fictional Letters", "research", "A breakthrough phase 3 result",
+     "Pivotal phase 3 trial results show 42% efficacy.", 0.7),
+    ("Reuters", "industry", "Sponsored webinar on carriers", "Subscribe to read; sponsored content, white paper.", 0.5),
+    ("STAT News", "regulatory", "FDA safety update", "FDA notes efficacy and safety data.", 0.3),
+    ("Biz Wire", "industry", "Log in to view", "Members only report.", 0.46),
+]
+
+
+def why_cases():
+    """score_breakdown's why_shown for the fictional items, with the feed facts the reader gets."""
+    from dailydigest.models import Item
+    from dailydigest.rank.paper_facts import paper_facts
+    from dailydigest.rank.source_quality import score_breakdown
+
+    cases = []
+    for number, (source, section, title, abstract, topic) in enumerate(WHY_CASES):
+        row = Item.model_validate(_item(source, section, 90 + number, title, abstract, NOW - timedelta(days=1)))
+        cases.append({"record": {"section": section, "title": title, "abstract": abstract, "facts": paper_facts(row)},
+                      "topic": topic, "expected": list(score_breakdown(row, topic).why_shown)})
+    return cases
+
+
+def support_cases():
+    """rank/topic_support.py on the fictional texts, through annotate_topic_support."""
+    from dailydigest.models import Profile
+    from dailydigest.rank.topic_support import _stem, annotate_topic_support
+
+    profile = Profile.model_validate({"bio": "", **SUPPORT_PROFILE})
+    cases = []
+    for number, (topic, title, abstract) in enumerate(SUPPORT_CASES):
+        row = SimpleNamespace(id=number, section="research", title=title, abstract=abstract)
+        features = {number: {"primary_facet": topic}}
+        annotate_topic_support([(row, 0.5)], features, profile)
+        cases.append({"topic": topic, "title": title, "abstract": abstract,
+                      "expected": features[number]["topic_support"]})
+    return {"profile": SUPPORT_PROFILE, "cases": cases, "stems": {word: _stem(word) for word in STEM_WORDS},
+            "why_cases": why_cases()}
+
+
 def _f16(vec):
     return base64.b64encode(np.asarray(vec, dtype="<f2").tobytes()).decode()
 
@@ -645,7 +725,8 @@ def generate(monkeypatch, tmp_path):
                          "cards": result["cards"]},
         })
     return {"now": NOW.isoformat(), "feed": feed, "vectors": vectors, "scenarios": scenarios,
-            "coverage": coverage_cases(monkeypatch, tmp_path)}
+            "profile": {"keywords": PROFILE["keywords"], "canonical_facets": PROFILE.get("canonical_facets", {})},
+            "coverage": coverage_cases(monkeypatch, tmp_path), "topic_support": support_cases()}
 
 
 def _comparable(golden):

@@ -277,3 +277,24 @@ test("cards carry figures, versions, open copies and commentaries with safe link
   assert.match(item.abstractMissing, /^Not available: /);
   assert.equal(toDigestItem(text, { ...record, figure: { url: "javascript:x", label: "Article image" } }, { key: "k1" }).figure, null);
 });
+
+test("cards carry the brew's why-this-pick reasons and topic-term evidence", async () => {
+  const { toDigestItem } = await import("./real-services.mjs");
+  const record = { key: "k1", section: "research", title: "Fictional lattice folding", url: "https://example.org/a",
+    abstract: "Lattice proteins fold.", source: "Fictional Journal", facts: { ctype: "article" }, metadata: {} };
+  const support = { status: "text_supported", topic: "lattice protein folding", term: "lattice protein folding",
+    quote: "Lattice proteins fold.", origin: "abstract", title_only: false };
+  const extra = { whyShown: ["Strong topic match", "Reliable source", "Fresh development"], topicSupport: support };
+  const item = toDigestItem(text, record, { key: "k1", pick: { primaryFacet: "lattice protein folding" }, extra });
+  assert.deepEqual(item.whyShown, ["Strong topic match", "Reliable source", "Fresh development"]);
+  assert.deepEqual(item.topicSupport, support);
+  assert.equal(item.interest, "lattice protein folding");
+  assert.equal(item.reasonLine, "");
+  // No matching interest: display.reason_line names the first reason instead.
+  const bare = toDigestItem(text, { ...record, section: "world" }, { key: "k1", extra: { whyShown: ["Relevant to your profile"] } });
+  assert.equal(bare.reasonLine, "Shown for Relevant to your profile");
+  assert.equal(bare.topicSupport, null);
+  // Digests recorded before these extras existed keep the fallback.
+  const old = toDigestItem(text, record, { key: "k1" });
+  assert.deepEqual([old.whyShown, old.topicSupport, old.reasonLine], [[], null, ""]);
+});

@@ -320,7 +320,10 @@ export function renderItem(item, { todayId } = {}) {
   const pub = item.publicationLabel && item.publicationLabel !== "Publication" ? `<span class="publication-label">${esc(item.publicationLabel)}</span>` : "";
   const uncertain = !item.abstract;
   const supported = Boolean(item.matchTerm);
-  const topicLine = item.topic ? `<p class="match-topic${uncertain || !supported ? " topic-support" : ""}"${uncertain ? " data-reading-uncertainty" : ""}><strong>${esc(item.topic)}</strong>${uncertain ? " · Title only; fit needs checking" : ""}</p>` : "";
+  // The kicker names the interest whose words the text contains, else the best match.
+  const termsFound = item.topicSupport?.status === "text_supported";
+  const kickerTopic = termsFound && item.topicSupport.topic ? item.topicSupport.topic : item.topic;
+  const topicLine = item.topic ? `<p class="match-topic${uncertain || !supported ? " topic-support" : ""}"${uncertain ? " data-reading-uncertainty" : ""}><strong>${esc(kickerTopic)}</strong>${uncertain ? " · Title only; fit needs checking" : ""}</p>` : "";
   const kicker = topicLine || pub ? `<div class="item-kicker">${topicLine}${pub}</div>` : "";
   const finding = item.findingLabel || "Key finding";
   const lead = s.keyFinding
@@ -329,13 +332,18 @@ export function renderItem(item, { todayId } = {}) {
     : item.plainSummary ? `<div class="summary">${marked(item.findingSegments, item.plainSummary, "finding-term")}</div>` : "";
   const commentaries = item.relatedCommentaries?.length ? `<ul class="related-commentaries" aria-label="Commentary on ${esc(item.title)}">${item.relatedCommentaries.map((c) =>
     `<li><span class="publication-label">${esc(c.publicationLabel)}</span> · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a></li>`).join("")}</ul>` : "";
-  const noTopic = research && !item.topic && !item.abstract ? `<p class="topic-support">Title only; fit needs checking</p>` : "";
+  const interest = item.interest ?? item.topic;
+  const noTopic = (research && !item.topic && !item.abstract ? `<p class="topic-support">Title only; fit needs checking</p>` : "")
+    + (item.reasonLine && !interest ? `<div class="reason-line">${esc(item.reasonLine)}</div>` : "");
   const abstract = item.abstract
     ? `<div class="summary-field article-abstract"${item.abstractOnCard ? " hidden" : ""}><div class="summary-label">${research ? "Abstract" : "Text"}${item.abstractSource ? ` <span class="abstract-source">via ${esc(item.abstractSource)}</span>` : ""}</div><div class="summary-text">${marked(item.abstractSegments, item.abstract, "match-term")}</div></div>`
     : item.abstractMissing ? `<div class="summary-field article-abstract-missing"><div class="summary-label">Abstract</div><div class="summary-text">${esc(item.abstractMissing)}</div></div>` : "";
-  const signal = item.topic && item.abstract && item.matchTerm
-    ? `<p class="signal-line">Text contains “${esc(item.matchTerm)}”${(item.abstractSegments || []).some((g) => g.match) ? " (marked in the abstract)" : ""}.</p>` : "";
-  const why = `${item.topic ? `Best-matching interest: ${esc(item.topic)}. ` : ""}Selected because it looks relevant to your profile and carries useful editorial signals for today’s read.${item.selectionNote ? ` ${esc(item.selectionNote)}` : ""}`;
+  const signal = interest && item.abstract && (item.matchTerm || termsFound)
+    ? `<p class="signal-line">${item.matchTerm ? `Text contains “${esc(item.matchTerm)}”${(item.abstractSegments || []).some((g) => g.match) ? " (marked in the abstract)" : ""}.`
+      : "Topic terms found in the supplied text."}</p>` : "";
+  const reasons = (item.whyShown || []).length ? `${item.whyShown.map(esc).join("; ")}.`
+    : "Selected because it looks relevant to your profile and carries useful editorial signals for today’s read.";
+  const why = `${interest ? `Best-matching interest: ${esc(interest)}. ` : ""}${reasons}${item.selectionNote ? ` ${esc(item.selectionNote)}` : ""}`;
   const fullAuthors = item.authors && item.authors !== byline ? summaryField("Authors", item.authors, " article-authors") : "";
   return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}">
     <div class="item-main">

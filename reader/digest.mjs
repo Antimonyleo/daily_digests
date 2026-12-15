@@ -12,6 +12,7 @@ import {
 // Only called at run time: searches.mjs imports FEED_MAX_DAYS from here.
 import { articleDoi, canonicalizeUrl, extractArxivId, hostname, openAccessLocation, urlsplit } from "./searches.mjs";
 import { displaySourceName, safeUrl } from "./text.mjs";
+import { stem } from "./stem.mjs";
 
 const DAY = 86400000;
 // The feed reaches back this far (its preprint and journal-listing catch-up).
@@ -488,6 +489,90 @@ export function versionLinkView(link) {
 
 const round4 = (x) => Number(Number(x).toFixed(4));
 
+// ---- "Why this pick?" (rank/source_quality._why_shown) -----------------------------
+
+const ACCESS_FRICTION_TERMS = ["sign up", "signup", "log in", "login", "subscribe", "subscription required",
+  "requires subscription", "member-only", "members only", "membership required", "purchase access"];
+const RELIABLE_TIERS = new Set(["top", "high", "strong", "trusted-news"]);
+const clip01 = (x) => Math.min(1, Math.max(0, Number(x) || 0));
+
+// The reasons a card gives for a pick: topic fit (the score before quality
+// adjustments), a reliable source, freshness, and any downweighting. At most five.
+export function whyShown(record, topicScore) {
+  const facts = record.facts || {};
+  const topic = clip01(topicScore);
+  const reasons = [];
+  if (topic >= 0.65) reasons.push("Strong topic match");
+  else if (topic >= 0.45) reasons.push("Relevant to your profile");
+  const research = String(facts.section ?? record.section ?? "").toLowerCase() === "research";
+  if (research ? facts.high_quality : RELIABLE_TIERS.has(facts.tier)) reasons.push("Reliable source");
+  const novelty = Number(facts.novelty) || 0;
+  if (novelty >= 0.55) reasons.push("High-impact new signal");
+  else if (novelty >= 0.24) reasons.push("Fresh development");
+  if ((Number(facts.promo) || 0) >= 0.35) reasons.push("Downweighted for promotional language");
+  const text = `${record.title || ""} ${record.abstract || ""}`.trim().toLowerCase();
+  if (ACCESS_FRICTION_TERMS.some((term) => text.includes(term))) reasons.push("Downweighted for access friction");
+  return reasons.slice(0, 5);
+}
+
+// ---- Topic terms in the paper's own text (rank/topic_support.py) --------------------
+
+const WORDS = /[\p{L}\p{N}]+/gu;
+const STOP = new Set(["a", "an", "the", "of", "in", "and", "for", "to", "on", "with"]);
+const CJK = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
+const casefold = (text) => text.toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ");
+const stemmedWords = (text) => (casefold(text).match(WORDS) || []).filter((w) => !STOP.has(w)).map(stem);
+
+// An exact sentence (or the title) that names the topic or one of its first
+// three aliases, else an explicit abstention. Short terms keep their word
+// order; longer ones may spread over one sentence and the title.
+export function topicSupport(record, topic, aliases = []) {
+  if (!topic || !String(topic).trim()) return { status: "unavailable" };
+  const terms = [String(topic), ...(Array.isArray(aliases) ? aliases.slice(0, 3) : []).filter((t) => typeof t === "string")];
+  const title = String(record.title || "");
+  const abstract = String(record.abstract || "");
+  const titleOnly = !abstract.trim();
+  const passages = [["title", title], ...abstract.split(/(?<=[.!?])\s+/).map((text) => ["abstract", text])]
+    .filter(([, text]) => text.trim()).map(([origin, text]) => [origin, text, stemmedWords(text)]);
+  const titleTokens = new Set(stemmedWords(title));
+  for (const term of terms) {
+    const wanted = stemmedWords(term);
+    if (!wanted.length) continue;
+    for (const [origin, text, words] of passages) {
+      let found;
+      if (CJK.test(term)) found = casefold(text).includes(casefold(term));
+      else if (wanted.length <= 2) {
+        found = false;
+        for (let i = 0; i + wanted.length <= words.length && !found; i++) found = wanted.every((w, j) => words[i + j] === w);
+      } else {
+        const have = new Set([...words, ...titleTokens]);
+        found = wanted.every((w) => have.has(w));
+      }
+      if (found) return { status: "text_supported", topic, term, quote: text, origin, title_only: titleOnly };
+    }
+  }
+  return { status: "semantic_only", topic, title_only: titleOnly };
+}
+
+// annotate_topic_support for one research pick: the best-matching interest,
+// or, when its words are absent, the first other interest the text names.
+export function pickTopicSupport(record, primaryFacet, profile = {}) {
+  const facets = profile?.canonical_facets && typeof profile.canonical_facets === "object" ? profile.canonical_facets : {};
+  const aliasesOf = (name) => (Object.hasOwn(facets, name) ? facets[name]?.aliases : null) || [];
+  const topic = primaryFacet || "";
+  let support = topicSupport(record, topic, aliasesOf(topic));
+  if (support.status === "semantic_only") {
+    const others = Object.keys(facets).length ? Object.keys(facets) : (profile?.keywords || []);
+    for (const other of others) {
+      if (other === topic) continue;
+      const alternative = topicSupport(record, other, aliasesOf(other));
+      if (alternative.status === "text_supported") { support = alternative; break; }
+    }
+  }
+  return support;
+}
+
+
 // ---- The digest ----------------------------------------------------------------
 
 const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract.trim()}` : it.title.trim());
@@ -496,9 +581,10 @@ const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract
 // negWeights, downweight, authors, settings}; history: {votes, known, shown,
 // carryover, facetHistory}; vectorOf(key, record) -> Float32Array | null;
 // personalStats / personalItems: runPersonalSearches' stats and items (null
-// stats when the searches were not run).
+// stats when the searches were not run); profile: the reader's profile.yaml
+// shape (keywords, canonical_facets), for the cards' topic-term evidence.
 export function brewDigest(feed, reader, history, { now, digestId, windowDays, mode = "full",
-  timeZone = "UTC", backfillDays, vectorOf, personalStats = null, personalItems = [] }) {
+  timeZone = "UTC", backfillDays, vectorOf, personalStats = null, personalItems = [], profile: readerProfile = null }) {
   const settings = { ...SELECT_DEFAULTS, ...(reader.settings || {}) };
   const sections = new Set(Object.entries(settings.enabled).filter(([, on]) => on).map(([s]) => s));
   sections.add("research");
@@ -560,7 +646,8 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const picks = applyReadingMode(qualified, mode, localDate(now, timeZone), true).map((pick) => {
     const versionLinks = pick.item.version_links || [];
     return { ...pick, versionLinks, openCopy: openCopyLink(pick.item, versionLinks),
-      selectionReason: selectionReason(pick.item) };
+      selectionReason: selectionReason(pick.item), whyShown: whyShown(pick.item, pick.feature?.topic ?? pick.score),
+      topicSupport: pick.section === "research" ? pickTopicSupport(pick.item, pick.attribution?.primary || "", readerProfile) : null };
   });
   const shown = new Set(picks.map((p) => p.id));
   // pipeline._build_reading_mode_overflow_audit: qualified picks only the

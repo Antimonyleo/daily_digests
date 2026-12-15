@@ -39,6 +39,10 @@ export function pickToItem(pick, index, counters) {
       ? { keyFinding: firstSentence(it.abstract), whyRead: topic ? `It matches your interest in ${topic}.` : "", caveat: it.facts?.preprint ? "Preprint, not yet peer reviewed." : "" }
       : { keyFinding: "", whyRead: "", caveat: "" },
     score: pick.score,
+    // "Why this pick?" as the brew gives it (digest.mjs whyShown/topicSupport).
+    interest: research ? topic : "",
+    whyShown: pick.whyShown || [],
+    topicSupport: pick.topicSupport || null,
   };
 }
 

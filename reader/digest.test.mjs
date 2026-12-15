@@ -7,8 +7,9 @@ import { readFileSync } from "node:fs";
 import {
   brewDigest, catchUpWindow, localDate, fetchedItems, arxivResults, collapseCopies, hideWithCopies,
   hidePreviouslyShown, isSemanticVote, gradeWeight, authorMatch, learnedProfileRow, coverageError,
-  versionLinkView, openCopyLink, voteExemplars,
+  versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport,
 } from "./digest.mjs";
+import { stem } from "./stem.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import {
   abstractMissing, abstractSource, contentTypeLabel, displayPublicationLabel, publicationLabel, safeUrl,
@@ -65,6 +66,8 @@ function card(pick) {
     version_links: pick.versionLinks.map(versionLinkView),
     related_commentaries: (record.companions || []).map((c) => ({ ...c, url: safeUrl(c.url) })),
     versions: [],
+    why_shown: pick.whyShown,
+    topic_support: pick.topicSupport,
   };
 }
 
@@ -84,7 +87,7 @@ for (const scenario of golden.scenarios) {
     const h = scenario.history;
     const windowDays = catchUpWindow({ lastDigestAt: h ? Date.parse(h.last) : null, now });
     const out = brewDigest(golden.feed, readerOf(scenario.reader), historyOf(h),
-      { now, digestId: localDate(now), windowDays, vectorOf, mode: scenario.mode });
+      { now, digestId: localDate(now), windowDays, vectorOf, mode: scenario.mode, profile: golden.profile });
     assert.deepEqual([...out.candidates].sort(), scenario.expected.pool);
     assert.deepEqual(out.picks.map((p) => p.id), scenario.expected.picks);
     // Score, topic, negative-interest penalty and gate confidence before the gates.
@@ -133,6 +136,40 @@ test("the golden reaches every card field and every coverage gate", () => {
   const gates = golden.coverage.cases.map((c) => c.expected?.split(":")[0] ?? null);
   assert.deepEqual(new Set(gates), new Set([null, "Personalized research source coverage is degraded",
     "Research source coverage is degraded", "Research source coverage is degraded after deduplication"]));
+});
+
+test("cards give the brew's reasons and topic-term evidence", () => {
+  const cards = golden.scenarios.flatMap((s) => Object.values(s.expected.cards));
+  assert.ok(cards.some((c) => c.why_shown.includes("Reliable source")));
+  const statuses = new Set(cards.map((c) => c.topic_support?.status));
+  for (const status of ["text_supported", "semantic_only", undefined]) assert.ok(statuses.has(status), String(status));
+});
+
+test("the Snowball English stemmer stems as the brew's does", () => {
+  const stems = golden.topic_support.stems;
+  assert.ok(Object.keys(stems).length > 80);
+  for (const [word, want] of Object.entries(stems)) assert.equal(stem(word), want, word);
+});
+
+test("topic-term evidence matches rank/topic_support.py: order, stems, aliases, other interests", () => {
+  const { profile, cases } = golden.topic_support;
+  const statuses = new Set();
+  for (const c of cases) {
+    const got = pickTopicSupport({ title: c.title, abstract: c.abstract }, c.topic, profile);
+    assert.deepEqual(got, c.expected, `${c.topic}: ${c.title}`);
+    statuses.add(got.status);
+    if (got.topic && got.topic !== c.topic) statuses.add("other interest");
+  }
+  assert.deepEqual(statuses, new Set(["text_supported", "semantic_only", "unavailable", "other interest"]));
+  assert.deepEqual(topicSupport({ title: "Induced proximity", abstract: "" }, "induced proximity", [null, 3, "x"]).term,
+    "induced proximity");
+});
+
+test("why-this-pick reasons match source_quality._why_shown", () => {
+  for (const c of golden.topic_support.why_cases) assert.deepEqual(whyShown(c.record, c.topic), c.expected, c.record.title);
+  const reasons = new Set(golden.topic_support.why_cases.flatMap((c) => c.expected));
+  for (const reason of ["High-impact new signal", "Fresh development", "Downweighted for promotional language",
+    "Downweighted for access friction", "Reliable source"]) assert.ok(reasons.has(reason), reason);
 });
 
 test("an open copy the card already links to is not offered again", () => {

@@ -264,6 +264,27 @@ test("without ?demo the page gets an honest error, never demo data", async () =>
   await assert.rejects(connectServices({ search: "", hash: "#/" }), { kind: "unavailable" });
 });
 
+test("a card says why it was picked and where its topic's words appear, as the old site did", () => {
+  const base = { key: "k1", label: "R1", section: "research", title: "T", url: "https://example.org/a", venue: "V",
+    abstract: "Lattice proteins fold.", topic: "protein folding", interest: "protein folding", summary: {}, grade: null, reasons: [] };
+  const html = renderItem({ ...base, whyShown: ["Strong topic match", "Reliable source", "Fresh development"],
+    topicSupport: { status: "text_supported", topic: "lattice <folding>", term: "lattice folding", quote: "x", origin: "abstract" },
+    selectionNote: "One of today’s published-journal picks." }, {});
+  assert.ok(html.includes("<strong>Why this pick?</strong> Best-matching interest: protein folding. Strong topic match; Reliable source; Fresh development. One of today’s published-journal picks."));
+  assert.ok(html.includes('<p class="signal-line">Topic terms found in the supplied text.</p>'));
+  assert.ok(html.includes("<strong>lattice &lt;folding&gt;</strong>"), "the kicker names the interest found in the text");
+  assert.ok(!html.includes("editorial signals"));
+  // The text's own term wins over the generic line; no evidence, no line.
+  assert.ok(renderItem({ ...base, matchTerm: "fold", topicSupport: { status: "text_supported", topic: "x" } }, {}).includes("Text contains “fold”."));
+  const quiet = renderItem({ ...base, topicSupport: { status: "semantic_only", topic: "protein folding" } }, {});
+  assert.ok(!quiet.includes("signal-line") && quiet.includes("editorial signals for today’s read."));
+  assert.ok(quiet.includes("<strong>protein folding</strong>"));
+  // No matching interest: the first reason is the card's reason line.
+  const news = renderItem({ ...base, section: "world", topic: "", interest: "", whyShown: ["Reliable source"], reasonLine: "Shown for Reliable source" }, {});
+  assert.ok(news.includes('<div class="reason-line">Shown for Reliable source</div>') && !news.includes("Best-matching interest"));
+  assert.ok(!renderItem({ ...base, reasonLine: "Shown for Reliable source" }, {}).includes("reason-line"));
+});
+
 test("a card shows the old site's type badge, versions, open copy, commentaries, figure and marks", () => {
   const html = renderItem({ key: "k1", label: "R1", section: "research", title: "Fictional <b>", url: "https://example.org/a",
     venue: "Fictional Journal", authors: "A. One", publishedAt: "2026-12-13", abstract: "Lattice folding of proteins.",
