@@ -281,6 +281,8 @@ def _record(row, deduped, *, first_seen, when, vectors):
     published = _utc(row.published_at)
     return {
         "key": item_key(row),
+        # The app and the DOI lookups recognise a paper by its source's own id.
+        "external_id": row.external_id or "",
         # Storage order in this build, as a brew's row id: it breaks score ties.
         "seq": int(row.id),
         "section": row.section or "",
@@ -302,6 +304,50 @@ def _record(row, deduped, *, first_seen, when, vectors):
         "rep_score": round(float(_candidate_representative_score(deduped)), 6),
         "vector": vectors.get(_text_hash(item_text(row))),
     }
+
+
+SPEC_FIELDS = ("name", "kind", "section", "category", "quality_tier", "prestige_score", "impact_floor",
+               "promo_risk", "paywalled", "profile_driven", "local_only", "query", "openalex_types",
+               "polite_email")
+
+
+def _personal(spec) -> bool:
+    """Searches the website runs itself from the reader's profile."""
+    return not getattr(spec, "local_only", False) and (
+        (getattr(spec, "profile_driven", False) and spec.kind in {"pubmed", "openalex"})
+        or spec.kind == "openalex_authors")
+
+
+def _source_specs(configured, stored, snapshot, catchup):
+    """The configured sources' public fields, in the brew's fetch order.
+
+    A personal search's ``seq_after`` is the last row stored from a source
+    fetched before it, so its results take the brew's storage order (ties).
+    Rows are matched to their source through the snapshot: journal-venue
+    sources store papers under each journal's name.
+    """
+    origin = {}
+    for document in (snapshot, catchup or {}):
+        for name, entry in (document.get("sources") or {}).items():
+            for item in entry.get("items") or ():
+                origin.setdefault((item.get("source"), item.get("external_id")), name)
+    position = {spec.name: index for index, spec in enumerate(configured)}
+    last = {}
+    for row in stored:
+        index = position.get(origin.get((row.source, row.external_id), row.source))
+        if index is not None:
+            last[index] = max(last.get(index, 0), int(row.id))
+    out = []
+    for index, spec in enumerate(configured):
+        public = {"section": getattr(spec, "section", None) or "research"}
+        for field in SPEC_FIELDS:
+            value = getattr(spec, field, None)
+            if value is not None and field != "section":
+                public[field] = list(value) if isinstance(value, tuple) else value
+        if _personal(spec):
+            public["seq_after"] = max((seq for before, seq in last.items() if before < index), default=0)
+        out.append(public)
+    return out
 
 
 def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=(), previous=()):
@@ -329,14 +375,17 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
             init_db()
             fetched, executor = pipeline._fetched_sources, pipeline.ThreadPoolExecutor
             by_url = pipeline.dedupe_by_url
-            stats, listing_order = [], {}
+            stats, listing_order, configured = [], {}, []
             try:
                 # Only what the snapshot carries. Personal searches and watched
                 # authors belong to the reader; the website runs them itself.
-                pipeline._fetched_sources = lambda section_settings=None: [
-                    spec for spec in fetched(section_settings)
-                    if spec.kind in collect_sources.SNAPSHOT_KINDS
-                    and not spec.profile_driven and not spec.local_only]
+                def snapshot_sources(section_settings=None):
+                    configured[:] = fetched(section_settings)
+                    return [spec for spec in configured
+                            if spec.kind in collect_sources.SNAPSHOT_KINDS
+                            and not spec.profile_driven and not spec.local_only]
+
+                pipeline._fetched_sources = snapshot_sources
                 pipeline.ThreadPoolExecutor = _SerialExecutor
                 # Which copy of an address a brew stores depends on what its
                 # window fetched (arXiv cross-lists); keep all, the reader picks.
@@ -406,6 +455,7 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                         record[field] = sorted(records[other]["key"] for other in peers[index])
             return {
                 "version": FEED_VERSION, "public_only": True,
+                "source_specs": _source_specs(configured, stored, snapshot, catchup),
                 "generated_at": now.isoformat(), "snapshot_generated_at": snapshot.get("generated_at"),
                 "max_days": MAX_DAYS, "sections": list(SECTIONS),
                 # A reader of `days` keeps an arXiv listing's first

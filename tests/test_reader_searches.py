@@ -418,7 +418,11 @@ def generate(monkeypatch, tmp_path):
     for feed in (public, full):
         for item in feed["items"]:
             item["vector"] = None  # the test supplies vectors by key and by text
-    public["source_specs"] = source_specs(sources_path, public)
+    # The builder's source table: same order and storage positions as read
+    # straight from the configuration.
+    expected_specs = source_specs(sources_path, public)
+    assert [(spec["name"], spec["section"], spec.get("seq_after")) for spec in public["source_specs"]] == [
+        (spec["name"], spec["section"], spec.get("seq_after")) for spec in expected_specs]
     public_keys = {item["key"] for item in public["items"]}
     personal = [item for item in full["items"] if item["key"] not in public_keys]
     vectors = {item["key"]: digest._f16(digest.fake_embed(item_text(SimpleNamespace(**item)))) for item in public["items"]}
