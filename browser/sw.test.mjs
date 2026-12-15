@@ -30,6 +30,13 @@ test('isolation is opt-in and scoped to this Pages project', async () => {
   assert.equal(await harness(false)('https://example.test/daily_digests/worker.mjs'), null);
 });
 
+test('the reader beside this site is left to its own service worker', async () => {
+  const fetch = harness(true);
+  assert.equal(await fetch('https://example.test/daily_digests/reader/'), null);
+  assert.equal(await fetch('https://example.test/daily_digests/reader/worker.mjs'), null);
+  assert.ok(await fetch('https://example.test/daily_digests/readers-guide.html'), 'only the reader/ folder');
+});
+
 test('activation removes earlier builds\' caches for this scope only', async () => {
   const handlers = {}, deleted = [];
   const scope = 'https://example.test/daily_digests/';

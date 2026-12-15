@@ -17,6 +17,9 @@ self.addEventListener('activate', event => event.waitUntil(caches.keys()
 self.addEventListener('fetch', event => {
   // Isolation is enabled only by an explicit Compute choice. Keep the handler
   // inside this project and leave provider requests to normal browser CORS.
+  // The plain-JS reader under reader/ has its own worker and isolation choice;
+  // isolating its pages from here blocks the reader's worker script.
+  if (event.request.url.startsWith(scope + 'reader/')) return;
   if (isolate && event.request.method === 'GET' && event.request.url.startsWith(scope)) {
     event.respondWith(fetch(event.request).then(response => {
       if (response.type === 'opaque' || response.status === 0) return response;
