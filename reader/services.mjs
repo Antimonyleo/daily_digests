@@ -2,14 +2,16 @@
 // the feed, the worker or the network directly: everything goes through an
 // object with the methods documented below. Two implementations exist:
 //   - reader/demo-services.mjs: fictional, in this browser tab only (?demo);
-//   - the real one, wired from reader/store.mjs, embed.mjs, searches.mjs,
-//     text.mjs and feed.mjs (see connectServices below; not wired yet).
+//   - reader/real-services.mjs: the reader's own data in IndexedDB
+//     (store.mjs), the brew in reader/worker.mjs (feed.mjs, embed.mjs,
+//     searches.mjs, digest.mjs, text.mjs), backups (backup.mjs) and the
+//     one-click import of the old site (import-old.mjs).
 //
 // Shapes (plain objects, JSON-serializable):
 //
 // Profile = {
 //   name: string,                       // "First name" (Settings > Name & topics…)
-//   topics: [{name, priority|null, aliases: string}],  // 1–10; priorities sum to 100 or are all null
+//   topics: [{name, priority|null, aliases: string, description: string}],  // 1–10; priorities sum to 100 or are all null
 //   bio: string,                        // "Current research or learning goal"
 //   seedWorks: string,                  // "Example papers" (one per line)
 //   authors: string,                    // "Researchers to follow" (one per line)
@@ -29,10 +31,14 @@
 //   topPick: boolean, priority: "spotlight"|"read"|"skim",
 //   summary: {keyFinding, whyRead, caveat},   // any may be ""
 //   grade: 100|70|40|10|null, reasons: string[], saved: boolean,
+//   optional card text (reader/text.mjs cardText): byline, findingLabel,
+//   publicationLabel, typeLabel, abstractSource, abstractMissing, selectionNote,
 // }
 // Digest = {id: "YYYY-MM-DD", brewedAt (ms), mode, summarizer: string,
 //   items: DigestItem[], funnel: {window_days, recent, after_filters, after_quality_gate},
-//   sourceCheck: [{source, status: "ok"|"failed"|"stale", newest (ISO|null)}]}
+//   sourceCheck: [{source, status: "ok"|"failed"|"stale", newest (ISO|null)}],
+//   feedGeneratedAt: ISO|null, overflow?: OverflowItem[], notShown?: {shown, considered, top: [{title, source, score}]}}
+// OverflowItem = {key, title, url, venue, section, grade, pinned: boolean}
 //
 // Errors: methods reject with an Error whose `.kind` is one of
 //   "cancelled" (the reader stopped a brew), "degraded" (too few sources
@@ -70,6 +76,8 @@ export const SERVICE_CONTRACT = Object.freeze({
   setSaved: "(key, saved) -> {saved}",
   listSaved: "({query, offset, limit}) -> {total, items: (DigestItem & {savedAt})[]}",
   feedbackStats: "-> {good, bad, signed, threshold, useful: [{digestId, useful, rated, shown}]}",
+  // "Save for tomorrow" (the overflow shelf): pin one, or every overflow pick of a digest.
+  pinForTomorrow: "(digestId, keys[]) -> {pinned: number}",
   // ---- Text (reader/text.mjs) ------------------------------------------------------------
   copyForAI: "(items DigestItem[], {scope: 'item'|'section', sectionName, date}) -> string",
   copySummary: "(item) -> string",
@@ -79,6 +87,25 @@ export const SERVICE_CONTRACT = Object.freeze({
   // Replaces (never merges) after the page has confirmed; keeps a recovery copy.
   restoreBackup: "(File) -> {summary: string}",
   protectStorage: "-> {persisted: boolean}",
+  // The old website's reading desk, still in this browser's IndexedDB.
+  findOldSite: "-> {found: boolean, needsReplace: boolean}",
+  // Imports it; replace must be true when this reader already has its own data.
+  importOldSite: "({replace}) -> {summary: string}",
+  // Browser storage protection: {granted, canRequest, atRisk, status, buttonDisabled, showBanner}.
+  storageState: "-> object",
+  // Recovery tools (startup failure and Backup & transfer).
+  recoveryExport: "-> {filename, blob, message}",
+  recoveryCopies: "-> [{name, at, reason, counts}]",
+  recoveryCopyExport: "-> {filename, blob} | null",
+  startFresh: "-> {summary}",
+  // "A copy in your own folder" (reader/linked-backup.mjs).
+  linkedBackupState: "-> {support: {supported, status, help}, info, status, controls}",
+  linkBackupFile: "-> linkedBackupState (opens the file picker)",
+  reconnectBackupFile: "-> linkedBackupState",
+  saveLinkedCopy: "-> {updatedAt}",
+  setLinkedAutomatic: "(on) -> linkedBackupState",
+  restoreLinkedCopy: "-> {summary}",
+  forgetBackupFile: "-> linkedBackupState",
   // Desktop app ("Bring this reading desk to the app"): status, connect from
   // the #connect= link the app opens, push the reading desk, disconnect.
   companionStatus: "-> {connected: boolean, address: string|null}",
@@ -92,6 +119,73 @@ export const SERVICE_CONTRACT = Object.freeze({
   markReleaseSeen: "(version) -> void",
   markBackupReminder: "('later') -> void",
 });
+
+// Messages follow the old server wording (web.py parse/validate).
+const COUNT_LABEL = { industry: "Industry items", ai: "AI tools and methods items", regulatory: "Clinical and regulatory items", world: "World news items" };
+export function validateProfile(p, hasSavedKey = false) {
+  const errors = [];
+  const topics = (p.topics || []).filter((t) => t.name?.trim());
+  if (!topics.length) errors.push({ field: "topics", message: "Add at least one research interest." });
+  if (topics.length > 10) errors.push({ field: "topics", message: "Add at most 10 research interests." });
+  const priorities = topics.map((t) => t.priority).filter((x) => x != null && x !== "");
+  if (priorities.length && (priorities.length !== topics.length || priorities.some((x) => !Number.isInteger(Number(x)))
+    || priorities.reduce((a, b) => a + Number(b), 0) !== 100)) {
+    errors.push({ field: "topics", message: "Use whole-number percentages totaling 100% for your research interests." });
+  }
+  const seen = new Set();
+  for (const t of topics) {
+    const key = t.name.trim().toLowerCase();
+    if (seen.has(key)) errors.push({ field: "topics", message: `Topic line ${[...seen].length + 1} duplicates '${t.name.trim()}'.` });
+    seen.add(key);
+    if (t.name.trim().length > 160) errors.push({ field: "topics", message: "Use up to 3 alternative terms (160 characters each) and a description of up to 600 characters." });
+  }
+  if (!(p.topResearch >= 1 && p.topResearch <= 30)) errors.push({ field: "top_research", message: "Research items must be between 1 and 30." });
+  for (const [name, s] of Object.entries(p.sections || {})) {
+    if (s.on && !(s.max >= 1 && s.max <= 30)) errors.push({ field: `top_${name}`, message: `${COUNT_LABEL[name] || name} must be between 1 and 30.` });
+  }
+  for (const [label, value] of [["Authors, labs and institutions", p.authors], ["Representative works", p.seedWorks], ["Background interests", p.contextKeywords]]) {
+    const lines = String(value || "").split("\n").map((x) => x.trim()).filter(Boolean);
+    if (lines.length > 20 || lines.some((x) => x.length > 300 || x.includes("\0"))) {
+      errors.push({ field: label === "Representative works" ? "seed_works" : label === "Background interests" ? "context_keywords" : "authors_of_interest",
+        message: `${label}: use at most 20 lines of 300 characters each, without null characters.` });
+    }
+  }
+  const s = p.summary || {};
+  if (s.backend === "api" || s.backend === "anthropic") {
+    if (!s.baseUrl?.trim()) errors.push({ field: "llm_base_url", message: "API backend requires a base URL." });
+    if (!(p.apiKey || (hasSavedKey && p.apiKey !== ""))) errors.push({ field: "llm_api_key", message: "API backend requires an API key." });
+    if (!s.model?.trim()) errors.push({ field: "llm_model", message: "API backend requires a model name." });
+    for (const [label, value] of [["API base URL", s.baseUrl], ["API key", p.apiKey], ["API model", s.model]]) {
+      if (/[\r\n]/.test(value || "")) errors.push({ field: "llm_api_key", message: `${label} cannot contain line breaks.` });
+    }
+  }
+  return errors;
+}
+
+// The desktop app's "Connect the website" link: #connect=<its /link address>&key=<its key>[&bring=1].
+export function parseConnectLink(hash) {
+  const params = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+  const endpoint = params.get("connect"), key = params.get("key");
+  if (!endpoint || !key || !/^[A-Za-z0-9_-]{32,}$/.test(key)) return null;
+  let url;
+  try { url = new URL(endpoint); } catch { return null; }
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+      || url.username || url.password || url.search || url.hash) return null;
+  return { endpoint: url.href.replace(/\/$/, ""), token: key, bring: params.get("bring") === "1" };
+}
+
+// The store's kv entry for what a digest page shows besides its picks:
+// {summarizer, sourceCheck, feedGeneratedAt, overflow?, notShown?} (worker.mjs writes it).
+export const DIGEST_EXTRAS = (id) => `digest:${id}`;
+
+// Hooks for modules other agents own (linked backup, recovery tools, PWA and
+// update polling): the services announce what happened on window as
+// "dailydigest:<type>" events, e.g. "changed" after any saved change (a linked
+// backup copies ~60 s later), "brew-start" / "brew-end" (never copy mid-brew),
+// "restored". detail carries {reason}.
+export function emitReaderEvent(type, detail = {}) {
+  try { globalThis.dispatchEvent?.(new CustomEvent(`dailydigest:${type}`, { detail })); } catch { /* no DOM */ }
+}
 
 // A new reader's settings before the first save (old SETTINGS defaults:
 // optional sections start off on first use, with these maximums).
@@ -132,8 +226,8 @@ export function serviceError(kind, message, extra = {}) {
 
 /**
  * The services for this page. `?demo` (or #demo) selects the fictional demo;
- * otherwise the real modules are wired. Until they are, this rejects with
- * kind "unavailable" so the page shows an honest error, never demo data.
+ * otherwise the reader's own storage and brew (reader/real-services.mjs).
+ * Never falls back to demo data.
  */
 export async function connectServices(location = globalThis.location) {
   const demo = /[?&#]demo\b/.test(`${location?.search || ""}${location?.hash || ""}`);
@@ -142,7 +236,9 @@ export async function connectServices(location = globalThis.location) {
     // ?demo&release shows the "what's new" notice once, for trying it out.
     return checkServices(createDemoServices({ simulateRelease: /[?&]release\b/.test(location?.search || "") }));
   }
-  // Wiring point for the real modules (store.mjs, embed.mjs, searches.mjs,
-  // text.mjs, feed.mjs). Not yet available in this build.
-  throw serviceError("unavailable", "This reader build is not wired to its storage yet. Open it with ?demo to try the fictional demo.");
+  if (!globalThis.indexedDB) {
+    throw serviceError("unavailable", "This browser does not offer local storage for websites, so DailyDigest cannot keep your reading desk here.");
+  }
+  const { createRealServices } = await import("./real-services.mjs");
+  return checkServices(await createRealServices());
 }

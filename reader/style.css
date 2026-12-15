@@ -1956,3 +1956,7 @@ html[data-theme="dark"]:is([data-page="brew"]) ul.stages li.done { background: v
 html[data-page="digest"] .reading-progress { top: var(--browser-bar-height, 53px); }
 #desk { display: block; }
 .toast { z-index: 120; }
+/* The one-click import of the earlier website's reading desk. */
+.old-site-offer p { margin: 4px 0; }
+.old-site-offer div { display: flex; flex-wrap: wrap; gap: 8px; }
+.old-site-offer #old-site-status:empty { display: none; }

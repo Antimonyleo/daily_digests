@@ -12,7 +12,8 @@
 // Pure helpers (exported for reader/app.test.mjs)
 // ============================================================================
 
-export { backupReminderDue } from "./services.mjs";
+export { backupReminderDue, parseConnectLink } from "./services.mjs";
+import { parseConnectLink } from "./services.mjs";
 
 export const esc = (value) => String(value ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -318,6 +319,39 @@ export function renderItem(item, { todayId } = {}) {
   </div>`;
 }
 
+// Public feed age (browser/app.mjs publicSourceFreshness, from the feed's
+// generation time): a warning after 24 hours, "expired" after 48.
+export function feedFreshness(generatedAt, now = Date.now()) {
+  const fetched = Date.parse(generatedAt || "");
+  if (!Number.isFinite(fetched) || fetched > now + 300000) return null;
+  const hours = Math.max(0, (now - fetched) / 3600000);
+  if (hours > 48) return { level: "expired", hours,
+    message: `Some public sources are ${Math.floor(hours)} hours old and have expired. A new brew may have reduced coverage; your saved digest is kept if research coverage fails.` };
+  if (hours > 24) return { level: "warning", hours,
+    message: `Some public sources were last collected ${Math.floor(hours)} hours ago. Check source coverage after brewing.` };
+  return { level: "fresh", hours, message: "" };
+}
+
+// "N more qualified picks didn't fit today's reading mode" (digest_web.html.j2 overflow shelf).
+export function renderOverflow(overflow = []) {
+  if (!overflow.length) return "";
+  const all = overflow.every((o) => o.pinned);
+  const n = overflow.length;
+  return `<details class="overflow-shelf" id="overflow-shelf">
+    <summary><span>${n} more qualified pick${n === 1 ? "" : "s"} didn’t fit today’s reading mode</span>
+      <span class="overflow-hint">check them out, or run them again tomorrow</span></summary>
+    <div class="overflow-body">
+      <p class="overflow-note">More matches that did not fit in today’s serving size. Saving pins them for one more ranking pass against tomorrow’s fresh papers.</p>
+      <ul class="overflow-list">${overflow.map((o) => `<li class="overflow-row" data-item-id="${esc(o.key)}">
+        <a href="${esc(safeUrl(o.url))}" target="_blank" rel="noopener">${esc(o.title)}</a>
+        <span class="overflow-meta">${esc(o.venue)}${o.section ? ` · ${esc(sectionTitle(o.section))}` : ""}</span>
+        <span class="overflow-votes" role="group" aria-label="Rate ${esc(o.title)}">${[[100, "Must read"], [70, "Relevant"], [40, "Hmmm"], [10, "Not for me"]]
+          .map(([g, label]) => `<button class="overflow-vote${o.grade === g ? " active" : ""}" data-grade="${g}" type="button">${label}</button>`).join("")}
+          <span class="overflow-vote-state" aria-live="polite"></span></span></li>`).join("")}</ul>
+      <button class="btn primary" id="overflow-save-btn" type="button"${all ? " disabled" : ""}>${all ? "Saved for tomorrow ✓" : "Save all for tomorrow"}</button>
+    </div></details>`;
+}
+
 export function renderSavedCard(item) {
   const s = item.summary || {};
   const meta = [sectionTitle(item.section), `<span class="venue">${esc(item.venue)}</span>`,
@@ -534,6 +568,7 @@ async function renderDigestPage(route) {
       ${s.items.map((it) => renderItem(it, { todayId })).join("")}
     </details>`).join("")}
     <p class="empty filter-empty" id="filter-empty" hidden>No items match this view.</p>
+    ${renderOverflow(digest?.overflow || [])}
     <div class="footer">${failed.length ? `${failed.length} source${failed.length === 1 ? " was" : "s were"} unavailable in the latest check. <a href="#source-details" id="see-coverage">See source coverage</a> ` : ""}Your reading history and ratings are saved locally.</div>
   </section>
   ${app.profile?.name ? "" : `<form class="name-prompt" id="name-prompt"><label for="name-prompt-input">First name</label> <input id="name-prompt-input" type="text" autocomplete="given-name" placeholder="What should DailyDigest call you?"> <button class="btn" type="submit">Save</button></form>`}
@@ -548,6 +583,8 @@ async function renderDigestPage(route) {
       ${perTopic.length ? `<section class="source-coverage" aria-label="Your interests"><h3 class="about-heading">Your interests · ${perTopic.length} configured</h3><ul>${perTopic.map((t) => `<li>${esc(t.name)} · ${t.n} selected</li>`).join("")}</ul></section>` : ""}
       <section id="source-details" class="source-coverage" aria-label="Source coverage and freshness" tabindex="-1"><h3 class="about-heading">Latest source check</h3>
         ${digest?.sourceCheck?.length ? `<p>${digest.sourceCheck.length - failed.length} of ${digest.sourceCheck.length} sources responded${failed.length ? ` · ${failed.length} unavailable` : ""}.</p>
+          <p class="source-check-time">Checked <time datetime="${esc(new Date(digest.brewedAt).toISOString())}">${esc(new Date(digest.brewedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>${digest.feedGeneratedAt ? ` · Oldest public feed update: ${esc(new Date(digest.feedGeneratedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}` : ""}</p>
+          ${Date.now() - digest.brewedAt > 86400000 || (feedFreshness(digest.feedGeneratedAt)?.hours ?? 0) > 24 ? "<p>The check or public feed data is over 24 hours old. Brew again to check for updates.</p>" : ""}
           <details><summary>See source details</summary><ul>${digest.sourceCheck.map((s) => `<li>${esc(s.source)} / ${s.status === "ok" ? "responded" : "unavailable"}${s.newest ? ` · ${esc(dateLabel(s.newest, todayId))}` : ""}</li>`).join("")}</ul></details>
           <p class="hint">This is the latest check, including failed attempts. Feed update times are separate from paper publication dates.</p>`
           : `<p>No source check recorded yet. Brew a digest to check your selected sources.</p>`}
@@ -560,10 +597,43 @@ async function renderDigestPage(route) {
         </div>
       </section>
       ${mix.length ? `<div class="source-mix"><h3 class="panel-title about-heading">Today’s source mix</h3>${mix.map((m) => `<div class="mix-row"><span>${esc(m.source)}</span><div class="mix-track"><div class="mix-fill" style="width: ${m.pct}%;"></div></div><span>${m.n}</span></div>`).join("")}</div>` : ""}
+      ${digest?.notShown?.length ? `<details class="audit-panel diagnostic-drawer"><summary>Not shown today</summary><div class="audit-body">
+        <p class="audit-summary">${items.filter((it) => it.sourceBucket === "published_journal").length} published-journal picks shown. ${digest.notShown.length} high-quality candidates were considered but did not make today’s shown list.</p>
+        <ul class="audit-list">${digest.notShown.slice(0, 5).map((a) => `<li><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a><span class="audit-score">${esc(a.source)} · ${esc(a.score)}</span></li>`).join("")}</ul>
+      </div></details>` : ""}
       ${digest?.funnel ? `<details class="brew-diagnostics"><summary>Brew diagnostics</summary><p>Candidate flow from recent source items through reviewed-item filtering, quality gates, and cross-source dedupe.</p><ul><li>${digest.funnel.recent} recent</li><li>${digest.funnel.after_filters} after reviewed and previously-shown filters</li><li>${digest.funnel.after_quality_gate} after quality gate</li><li>${items.length} shown</li></ul></details>` : ""}
     </div></details>
 </main>`;
   wireDigestPage(route);
+}
+
+function wireOverflow() {
+  const digestId = app.digest?.id;
+  $$(".overflow-row").forEach((row) => {
+    const state = $(".overflow-vote-state", row);
+    $$(".overflow-vote", row).forEach((btn) => btn.addEventListener("click", async () => {
+      const buttons = $$(".overflow-vote", row);
+      buttons.forEach((b) => { b.disabled = true; });
+      state.textContent = "Recording response…";
+      try {
+        await app.services.rate(row.dataset.itemId, Number(btn.dataset.grade));
+        buttons.forEach((b) => b.classList.toggle("active", b === btn));
+        state.textContent = "Saved";
+        // A positive rating means "I want this": pin it so it competes in the next brew.
+        if (Number(btn.dataset.grade) >= 70) { await app.services.pinForTomorrow(digestId, [row.dataset.itemId]); state.textContent = "Saved · pinned for tomorrow"; }
+      } catch (error) { state.textContent = errorText(error); }
+      finally { buttons.forEach((b) => { b.disabled = false; }); }
+    }));
+  });
+  $("#overflow-save-btn")?.addEventListener("click", async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    try {
+      const { pinned } = await app.services.pinForTomorrow(digestId, $$(".overflow-row").map((r) => r.dataset.itemId));
+      button.textContent = "Saved for tomorrow ✓";
+      toast(`${pinned} picks will compete again in tomorrow's brew`);
+    } catch (error) { button.disabled = false; toast(errorText(error)); }
+  });
 }
 
 function wireDigestPage(route) {
@@ -620,6 +690,7 @@ function wireDigestPage(route) {
     $("#reading-mode-hint").textContent = e.target.selectedOptions[0].dataset.hint;
   });
   $("#header-brew").addEventListener("submit", (e) => { e.preventDefault(); startBrewRoute($("#reading-mode-select").value); });
+  wireOverflow();
   $("#digest-date").addEventListener("change", (e) => go(e.target.value === "/" ? "#/" : `#/digest/${e.target.value}`));
   root.querySelector("[data-open-digest]")?.addEventListener("click", (e) => go(`#/digest/${e.currentTarget.dataset.openDigest}`));
   $("#see-coverage")?.addEventListener("click", (e) => { e.preventDefault(); $(".about-brew").open = true; $("#source-details").focus(); });
@@ -1028,6 +1099,7 @@ async function runBrew(mode) {
       app.profile = await app.services.saveProfile({ ...app.profile, readingMode: mode });
     }
     const result = await app.services.brew({ mode, signal: controller.signal, onProgress });
+    showFreshness(result.feedGeneratedAt);
     onProgress({ stage: "done", detail: "Ready", fraction: 1 });
     $$("#stages li").forEach((li) => { li.dataset.state = "done"; li.classList.add("done"); });
     $("#cancel-button").hidden = true;
@@ -1487,15 +1559,133 @@ async function refreshDataDialog() {
   const info = await app.services.start();
   const last = info.backup.lastExportAt;
   $("#backup-status").textContent = last ? `Last backup download started: ${new Date(last).toLocaleString()}. Keep the file private.` : "No backup export recorded on this device.";
-  const c = await app.services.companionStatus();
+  await refreshCompanion();
+  if (info.storage?.usage != null && info.storage?.quota) {
+    $("#storage-usage").textContent = `Site storage: about ${Math.round(info.storage.usage / 1e6)} MB used of ${Math.round(info.storage.quota / 1e6)} MB available to this origin.`;
+  }
+  await refreshStorageProtection();
+  await refreshLinkedBackup();
+  const copies = await app.services.recoveryCopies().catch(() => []);
+  $("#retained-recovery").hidden = !copies.length; $("#retained-recovery-help").hidden = !copies.length;
+}
+
+async function refreshCompanion() {
+  const c = await app.services.companionStatus().catch(() => ({ connected: false }));
   $("#companion-status").textContent = c.connected ? "Connected." : "Not connected.";
   $("#companion-connected").hidden = !c.connected;
+  $("#companion-get").hidden = c.connected;
   $("#app-connected").hidden = !c.connected;
-  if (navigator.storage?.estimate) {
-    const { usage, quota } = await navigator.storage.estimate();
-    $("#storage-usage").textContent = `Site storage: about ${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB available to this origin.`;
-  }
-  if (navigator.storage?.persisted) $("#storage-status").textContent = (await navigator.storage.persisted()) ? "Persistent storage is enabled." : "Stored on this device. Export a backup before clearing browser data.";
+}
+
+const STORAGE_PROMPT = `dailydigest-reader:storage-prompt:${globalThis.location?.pathname}`;
+async function refreshStorageProtection() {
+  try {
+    const st = await app.services.storageState();
+    $("#storage-status").textContent = st.status;
+    $("#protect-storage").disabled = st.buttonDisabled;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(STORAGE_PROMPT) === "dismissed"; } catch { /* optional */ }
+    // The banner waits for the first digest: before that there is nothing to lose.
+    $("#storage-consent").hidden = !st.showBanner || dismissed || !app.info?.latestDigestId;
+  } catch { $("#storage-consent").hidden = true; }
+}
+function dismissStoragePrompt() {
+  $("#storage-consent").hidden = true;
+  try { localStorage.setItem(STORAGE_PROMPT, "dismissed"); } catch { /* optional */ }
+}
+async function protectStorage() {
+  $("#protect-storage").disabled = true; $("#consent-protect-storage").disabled = true;
+  try {
+    const { persisted, message } = await app.services.protectStorage();
+    $("#storage-status").textContent = message; setStatus(message);
+    $("#protect-storage").disabled = persisted;
+    dismissStoragePrompt();
+  } catch (error) {
+    $("#storage-status").textContent = `Storage protection unavailable: ${errorText(error)}`;
+    $("#protect-storage").disabled = false;
+  } finally { $("#consent-protect-storage").disabled = false; }
+}
+
+async function refreshLinkedBackup(state) {
+  try {
+    state ??= await app.services.linkedBackupState();
+  } catch (error) { $("#linked-backup-status").textContent = errorText(error); return; }
+  $("#linked-backup-status").textContent = state.status;
+  const c = state.controls;
+  $("#link-backup").hidden = !state.support.supported;
+  if (!state.support.supported) $("#linked-backup-help").textContent = state.support.help || $("#linked-backup-help").textContent;
+  $("#reconnect-backup").hidden = !c?.reconnect;
+  $("#write-linked-backup").hidden = !c?.saveNow; $("#write-linked-backup").disabled = Boolean(c?.saveNowDisabled);
+  $("#restore-linked-backup").hidden = !c?.restore;
+  $("#forget-linked-backup").hidden = !c?.forget;
+  $("#automatic-backup-label").hidden = !c?.automaticVisible;
+  $("#automatic-backup").checked = Boolean(c?.automaticChecked); $("#automatic-backup").disabled = Boolean(c?.automaticDisabled);
+}
+
+function wireBackupTools() {
+  const act = async (button, work) => {
+    button.disabled = true;
+    try { await refreshLinkedBackup(await work()); } catch (error) { if (error.name !== "AbortError") $("#linked-backup-status").textContent = errorText(error); }
+    finally { button.disabled = false; }
+  };
+  $("#link-backup").addEventListener("click", (e) => act(e.currentTarget, () => app.services.linkBackupFile()));
+  $("#reconnect-backup").addEventListener("click", (e) => act(e.currentTarget, () => app.services.reconnectBackupFile()));
+  $("#write-linked-backup").addEventListener("click", (e) => act(e.currentTarget, async () => { await app.services.saveLinkedCopy(); announce("Backup copy saved."); return null; }));
+  $("#automatic-backup").addEventListener("change", (e) => act(e.currentTarget, () => app.services.setLinkedAutomatic(e.currentTarget.checked)));
+  $("#forget-linked-backup").addEventListener("click", (e) => act(e.currentTarget, () => app.services.forgetBackupFile()));
+  $("#restore-linked-backup").addEventListener("click", async () => {
+    if (!confirm("Replace this browser's interests, ratings, saved papers and reading history with the linked backup? Your current data will be kept as a recovery copy in this browser.")) return;
+    try { const { summary } = await app.services.restoreLinkedCopy(); await afterReplace(summary); } catch (error) { $("#linked-backup-status").textContent = errorText(error); }
+  });
+  $("#retained-recovery").addEventListener("click", async () => {
+    try { const out = await app.services.recoveryCopyExport(); if (out) { download(out.filename, out.blob); announce("Recovery copy downloaded. Keep the file private."); } }
+    catch (error) { showError(errorText(error)); }
+  });
+  $("#protect-storage").addEventListener("click", protectStorage);
+  $("#consent-protect-storage").addEventListener("click", protectStorage);
+  $("#dismiss-storage-consent").addEventListener("click", dismissStoragePrompt);
+  globalThis.addEventListener("dailydigest:linked-backup-error", (e) => { $("#linked-backup-status").textContent = e.detail?.message || "Automatic copies paused."; });
+}
+
+// After a restore, import or fresh start: reopen the desk from what was stored.
+async function afterReplace(summary) {
+  app.info = await app.services.start(); app.profile = app.info.profile;
+  if ($("#data-settings").open) $("#data-settings").close();
+  $("#transfer-message").textContent = summary;
+  $("#transfer-notice").hidden = false;
+  if (!app.profile) history.replaceState(null, "", "#/welcome");
+  await render();
+}
+
+// The public feed's age matters once a brew uses it (browser/app.mjs showSourceFreshness).
+function showFreshness(generatedAt) {
+  const f = feedFreshness(generatedAt);
+  const box = $("#source-freshness");
+  box.textContent = f?.message || ""; box.hidden = !f?.message;
+}
+
+// The old website's reading desk, still in this browser: offer it once per tab.
+const OLD_SITE_DISMISSED = `dailydigest-reader:old-site-offer:${globalThis.location?.pathname}`;
+function showOldSiteOffer(oldSite) {
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(OLD_SITE_DISMISSED) === "dismissed"; } catch { /* optional */ }
+  if (!oldSite?.found || dismissed) return;
+  const box = $("#old-site-offer");
+  box.hidden = false;
+  $("#old-site-dismiss").onclick = () => { box.hidden = true; try { localStorage.setItem(OLD_SITE_DISMISSED, "dismissed"); } catch { /* optional */ } };
+  $("#old-site-import").onclick = async () => {
+    const { needsReplace } = await app.services.findOldSite();
+    if (needsReplace && !confirm("This reader already has its own reading desk. Replace it with the one from the earlier website? The current one is kept as a recovery copy in this browser.")) return;
+    $("#old-site-import").disabled = true;
+    $("#old-site-status").textContent = "Bringing over your earlier reading desk… Keep this tab open.";
+    try {
+      const { summary } = await app.services.importOldSite({ replace: needsReplace });
+      box.hidden = true;
+      try { localStorage.setItem(OLD_SITE_DISMISSED, "dismissed"); } catch { /* optional */ }
+      await afterReplace(summary);
+    } catch (error) { $("#old-site-status").textContent = errorText(error); }
+    finally { $("#old-site-import").disabled = false; }
+  };
 }
 
 let pendingRestore = null;
@@ -1517,9 +1707,11 @@ async function doRestore() {
     progress.textContent = summary;
     app.info = await app.services.start(); app.profile = app.info.profile;
     $("#data-settings").open && $("#data-settings").close();
+    if (!app.profile) history.replaceState(null, "", "#/welcome");
     $("#transfer-message").textContent = `${summary} This portable backup excluded credentials. Check Settings and configure your chosen provider if credentials are missing.`;
     $("#transfer-notice").hidden = false;
     setTimeout(() => { progress.hidden = true; }, 4000);
+    if ($("#startup").dataset.state === "error") { location.reload(); return; } // restored from the recovery tools
     go("#/");
   } catch (error) {
     progress.hidden = true;
@@ -1606,8 +1798,32 @@ async function showTabWait() {
 // Boot
 // ============================================================================
 
+// Read the desktop app's key, then take it out of the address bar and history.
+// This tab keeps it until it connects, in case it first waits for another tab.
+const PENDING_CONNECT = `dailydigest:pending-connect:${globalThis.location?.pathname}`;
+function takeConnectLink() {
+  let link = parseConnectLink(location.hash);
+  if (link || /^#connect=/.test(location.hash)) history.replaceState(history.state, "", location.pathname + location.search);
+  try {
+    if (link) sessionStorage.setItem(PENDING_CONNECT, JSON.stringify(link));
+    else link = JSON.parse(sessionStorage.getItem(PENDING_CONNECT) || "null");
+  } catch { /* connecting still works in this page load */ }
+  return link;
+}
+
+async function connectDesktopApp(link) {
+  try {
+    await app.services.companionConnect({ address: link.endpoint, key: link.token });
+    try { sessionStorage.removeItem(PENDING_CONNECT); } catch { /* already gone */ }
+    await refreshCompanion();
+    announce("Connected to the desktop app.");
+    if (link.bring) { await openData("companion"); $("#companion-push").click(); }
+  } catch (error) { await openData("companion"); $("#companion-status").textContent = errorText(error); }
+}
+
 async function boot() {
   applyPrefs();
+  const connectLink = takeConnectLink();
   try { if (!localStorage.getItem(GUIDE_SEEN)) $("#open-guide").setAttribute("data-first-run", ""); } catch { /* ignore */ }
   wireShell();
   wireTabHandoff();
@@ -1622,6 +1838,8 @@ async function boot() {
     $("#startup-status").textContent = errorText(error);
     $("#startup-topics-form").hidden = true;
     $("#retry").hidden = false;
+    // The store opened but the desk would not: offer the recovery tools.
+    $("#recovery-tools").hidden = !app.services?.recoveryExport;
     setStatus("Couldn't open your reading desk");
     return;
   }
@@ -1632,11 +1850,10 @@ async function boot() {
   await render();
   showReleaseNotice(app.info.release);
   showBackupReminder(app.info.backup);
-  // A desktop-app link: #connect=<address>&key=<key>
-  const connect = new URLSearchParams(location.hash.replace(/^#/, "")).get("connect");
-  if (connect) {
-    try { await app.services.companionConnect({ address: connect, key: new URLSearchParams(location.hash.slice(1)).get("key") }); announce("Connected to the desktop app."); } catch (error) { showError(errorText(error)); }
-  }
+  showOldSiteOffer(app.info.oldSite);
+  refreshStorageProtection();
+  refreshCompanion();
+  if (connectLink) await connectDesktopApp(connectLink);
 }
 
 function wireShell() {
@@ -1681,11 +1898,15 @@ function wireShell() {
   $("#startup-restore").addEventListener("click", () => $("#import").click());
   $("#restore-cancel").addEventListener("click", () => { pendingRestore = null; $("#restore-confirmation").close(); });
   $("#restore-proceed").addEventListener("click", doRestore);
-  $("#protect-storage").addEventListener("click", async () => {
-    try {
-      const { persisted } = await app.services.protectStorage();
-      $("#storage-status").textContent = persisted ? "Persistent storage granted. Keep backups for device changes or manual clearing." : "Persistent storage was not granted. Export backups regularly; this browser may clear site data.";
-    } catch (error) { $("#storage-status").textContent = `Storage protection unavailable: ${errorText(error)}`; }
+  wireBackupTools();
+  $("#recovery-export").addEventListener("click", async () => {
+    try { const out = await app.services.recoveryExport(); download(out.filename, out.blob); $("#startup-status").textContent = out.message; }
+    catch (error) { $("#startup-status").textContent = errorText(error); }
+  });
+  $("#recovery-import").addEventListener("change", (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) confirmRestore(file); });
+  $("#recovery-reset").addEventListener("click", async () => {
+    if (!confirm("Start with empty browser data? Download your original data first if you need a separate copy.")) return;
+    try { await app.services.startFresh(); location.reload(); } catch (error) { $("#startup-status").textContent = errorText(error); }
   });
   $("#companion-push").addEventListener("click", async () => {
     if (!confirm("Send this reading desk (topics, papers and ratings) to the desktop app? It replaces the app's current one, which the app keeps as a backup.")) return;

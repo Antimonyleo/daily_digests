@@ -1,12 +1,13 @@
-# Reader phase-1 acceptance checklist
+# Reader acceptance checklist (phase 1 and the phase-2 wiring)
 
 This checklist covers the plain-JS website reader (`reader/index.html` + `app.mjs`). It replaces the
 Pyodide shell (`browser/`) and the server-rendered pages (`templates/`). Every entry names
 where the feature lives in the old code and the wording that tests pin, and carries one of
 these marks:
 
-- `[x]` covered. It works in the demo (`index.html?demo`) and is checked by
-  `reader/app.test.mjs` or the browser drive.
+- `[x]` covered. It works in the demo (`index.html?demo`) and, where it needs real data, with the
+  real services (`reader/real-services.mjs`); it is checked by `reader/app.test.mjs`,
+  `reader/real-services.test.mjs` or a browser drive.
 - `[~]` partly covered. The note says what is missing.
 - `[ ]` not yet. The data or module it needs is missing; the note says which.
 
@@ -52,8 +53,8 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 ### Startup errors and recovery
 - [x] `Couldn't open your reading desk` with `Retry startup`. (app:1024-1032)
-- [ ] Recovery tools: `Download original data` (dailydigest-raw-recovery.json) and `Start a fresh reading desk`. The confirmation dialog `Restore saved data?` / `Start fresh?` exists, but these two actions need store.mjs raw export and reset. (idx:56-61)
-- [~] Restore confirmation `Your current data will be kept as a recovery copy in this browser. Up to three copies are retained.` The text is present; the real store must keep those copies.
+- [x] Recovery tools: `Download original data` (dailydigest-raw-recovery.json, `Original browser data downloaded. …`), `Restore a backup` and `Start a fresh reading desk` (confirm `Start with empty browser data? …`). Shown under the startup error when the store opens but the desk does not. Wired to backup.mjs `rawRecoveryExport` and store.mjs `reset`. (idx:56-61)
+- [x] Restore confirmation `Your current data will be kept as a recovery copy in this browser. Up to three copies are retained.` The store keeps them (store.mjs `replaceAll` with `recovery`).
 - [x] Honest error when the page is opened without services: kind `unavailable` (`connectServices` test).
 
 ### Multi-tab handoff (app:1047-1730, tab-handoff.mjs)
@@ -70,23 +71,23 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Restore confirmation `Replace this browser's interests, ratings, saved papers and reading history with this backup? Changes from different browsers are not merged.`; progress `Checking and restoring your backup… Keep this tab open.`; failure `Backup import failed: …`; size limit `Backup exceeds the 128 MB restore limit.`
 - [x] Credentials notice after restore: `This portable backup excluded credentials. …`
 - [~] Wording for a newer-format or unsupported backup (`This backup comes from a newer version of DailyDigest. …` / `Unsupported DailyDigest backup format.`) belongs to backup.mjs `validateBackup`. The page shows whatever message the service throws.
-- [~] `Protect browser storage` button and results (`Persistent storage granted. …`). Wired to `services.protectStorage`. The demo returns "cannot request", and the automatic quiet `persist()` after the first brew is not yet done.
+- [x] `Protect browser storage` button and results (`Persistent storage granted. …`), the status line and the `Protect local data` / `Not now` banner (shown after the first digest), via linked-backup.mjs `requestStorageProtection` / `storageProtectionState`. The quiet `persist()` after the first brew is `protectAfterFirstBrew`; the 3-day reminder uses the same state.
 - [x] Storage failure banner `#storage-warning` and status `Storage needs attention. Open More, then Backup & transfer to save your changes.` (kind `storage`)
-- [ ] Linked backup file ("A copy in your own folder"), with automatic copies. Needs the File System Access wiring from linked-backup.mjs. (idx:161-169)
-- [ ] `Download previous recovery copy`. Needs the store's recovery copies.
+- [~] Linked backup file ("A copy in your own folder"), with automatic copies: markup and wording from idx:161-169, wired to linked-backup.mjs (`linkedBackupSupport/Status/Controls`, `chooseBackupFile`, `saveLinkedCopy`, `restoreLinkedCopy`, the scheduler on `dailydigest:changed`, paused around restore, import and reset). Not driven in a browser: the file picker cannot be automated headless.
+- [x] `Download previous recovery copy` (backup.mjs `recoveryCopyExport`), shown when the store keeps one.
 
 ### Release notice (app:838-919)
 - [x] After an update: `DailyDigest was updated. Here's what's new.`, notes, `Got it`; the first visit is silent. Try it with `index.html?demo&release`.
 - [ ] `A new version of DailyDigest is ready.` / `Update now` / `Later` polling of the build manifest. The markup exists; it needs a published reader manifest to poll.
 
 ### Other notices
-- [ ] Source-freshness notice (`Some public sources were last collected N hours ago…`). Needs `feedGeneratedAt` from feed.mjs, which the worker already returns; only the page wiring is missing. (idx:82)
+- [x] Source-freshness notice (`Some public sources were last collected N hours ago…` / `… have expired …`), from the feed's `generated_at`, shown after a brew. (idx:82)
 - [ ] Interruption notice (`The previous brew was interrupted …`). Barely applies, since the brew now takes seconds and nothing is published until it ends. (idx:84)
 
 ### Desktop app (idx:115-188, desktop-app.html)
 - [x] Section `Desktop app`, link `What it adds, and how to install it` to ../browser/desktop-app.html, status `Not connected.`
-- [~] Connected state with `Bring this reading desk to the app` / `Disconnect` and their confirm and status texts. The UI is wired to `companionConnect`, `companionPush` and `companionDisconnect`. The demo stubs report "not connected", and backup.mjs `exportForApp` is the real payload.
-- [ ] `#connect=` link parsing and key handling (app:97-107). Needs the companion services.
+- [~] Connected state with `Bring this reading desk to the app` / `Disconnect` and their confirm and status texts. Real services: `GET {link}/health` and `PUT {link}/state` with backup.mjs `exportForApp`, the key kept as a credential (left out of backups). Status reads `Connected.` only: summaries through the desktop app (`Summaries can use …`) are not wired in the reader, so it does not offer them.
+- [x] `#connect=` link parsing and key handling (app:97-107): validated by services.mjs `parseConnectLink`, removed from the address bar, kept in sessionStorage until it connects; `bring=1` opens the push confirmation. Health check and `PUT /state` tested with a fake app; not driven against a running desktop app.
 
 ## Digest page (D, W:2095-2277)
 
@@ -97,7 +98,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Past digests: `Previous` (rel=prev, `Previous digest`) and select `Choose digest date` with `Mon D · Today` labels; a missing id shows `That digest is no longer saved. Showing today’s reading desk.` (D:544-548; browser drive)
 - [x] Search `Search this digest` (text plus every DOI form); chips `All` / `Top picks` / `Unrated`; `Filters` with `All topics` (`Topics not recorded` when empty), `Published journals` / `Preprints` / `AI / CS`; `{shown} of {total}`; URL state q/topic/source/status; `No items match this view.` (D:553-574; `itemMatches` and `doiFromQuery` tests)
 - [x] Unrated keeps a rated card until `Done rating`. (D:1405; browser drive)
-- [~] Top picks. `topPick` is about 30% of each section with a minimum of 1, computed in demo-services from pick order; the real services must set the same flag.
+- [x] Top picks: about 30% of each section by score, minimum 1, set by the real services as by the demo.
 - [x] Empty states: `No digest has been brewed today.` + `Use the brew button to fetch fresh sources and watch progress live.` + `Open latest saved digest · {date}`; `A digest was brewed for {today|id}, but no matching items were found.` + `Adjust section sizes or profile terms in Settings, then brew again.` (D:585-595)
 - [x] Sections as `<details class="section-block">`, first one open, with titles Research / Industry / AI Tools & Methods / Clinical & Regulatory / World. Sections switched off in Settings are hidden today but shown in archives. (display.py:67-86)
 - [x] `Copy section for AI` (visible items only). (D:603)
@@ -110,10 +111,10 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Summary `About this digest · {Extractive (local, no AI)|…} · personalization and diagnostics`.
 - [x] `Your feedback`: `Rate a paper to help shape future digests.` / learning message; `{u} useful of {r} rated picks in this digest · {n} unrated.`; link `Review useful research picks per digest`; `What the feedback means` with the keyboard and usefulness paragraphs. (`usefulnessLine` and `learningMessage` tests)
 - [~] `Your interests · N configured`, listing per-interest selected counts. Per-search status (`Searched: q`, provider notices, `Not selected: …`) needs searches.mjs results.
-- [~] `Latest source check`: `{a} of {b} sources responded · N unavailable`, `See source details`, footnote, and the empty state. Not yet: `Checked {time} · Oldest public feed update`, the 24-hour stale warning, and the researchers' identity checks.
+- [~] `Latest source check`: counts, details, footnote, `Checked {time} · Oldest public feed update: …` and the 24-hour line. Not yet: the researchers' identity checks and per-source newest dates (the feed's source table has no dates).
 - [~] Personalization pills `Relevant` / `Not for me` / `Ratings toward preference ranking {n} of 30 needed` and `#ranking-message`. Not yet: `Check calibration` (needs a calibration port).
 - [x] `Today’s source mix`, top 6. (`sourceMix` test)
-- [ ] `Not shown today` (published-journal audit). Needs digest.mjs to return the near-miss list.
+- [x] `Not shown today` (published-journal audit), from digest.mjs `notShown`.
 - [x] `Brew diagnostics` funnel (recent → after dedupe …), from the worker's `funnel`.
 
 ### Card anatomy (D:604-755, W:1063-1143)
@@ -149,11 +150,11 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] `☆ Save` / `★ Saved`, `Save for later` / `Remove from saved items`, `Saving…`; toasts `Saved for later` / `Removed from saved items`; failure `Saved-item change was not saved. Try again.` + `Saved-item change failed`.
 
 ### Overflow shelf (D:777-815)
-- [ ] `{N} more qualified pick(s) didn’t fit today’s reading mode`, mini-ratings, `Save all for tomorrow` → `Saved for tomorrow ✓`. brewDigest returns only the picks; digest.mjs must also return the overflow list and accept pins (the worker already passes `consumedPins`).
+- [x] `{N} more qualified pick(s) didn’t fit today’s reading mode`, mini-ratings (a rating of Relevant or better also pins), `Save all for tomorrow` → `Saved for tomorrow ✓`. Pins carry the paper's vector; the next brew evaluates and consumes them (browser drive).
 
 ### Copy for AI, Copy summary, RIS (CA, CS, zotero.py)
 - [x] Item prompt (`Help me decide whether to read this paper in full. …`) and section prompt (`Below are the {N} papers in the {Section} section …`); `Copied` for 2.5 s; `Prompt copied; paste it into your AI assistant`; fallback textarea `Prompt to copy` / `Copy below`; `Nothing shown to copy`.
-- [~] The demo builds prompts itself. Real services should call text.mjs `itemPromptForAI` / `sectionPromptForAI`, which add ` Reply in {Language}.`.
+- [x] Copy for AI: the real services call text.mjs `itemPromptForAI` / `sectionPromptForAI` (with ` Reply in {Language}.`); the demo still builds its own.
 - [x] `Copy summary` → `Summary copied`; fallback `Summary to copy`. The text contains `Why read: …` (browser drive) and `Caveat: …` on the Saved page.
 - [x] `Download for Zotero` → `dailydigest-{id}.ris` and status `Zotero file downloaded. Open it to add the paper to Zotero.` The demo writes JOUR records; text.mjs `ris` adds UNPB for preprints.
 
@@ -177,7 +178,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The whole brew takes 1–2 s, so the preview would only flash.
 - [x] Cancel: `Stop before publishing` → `Stop requested`; cancelled shows `Brew stopped before publication. Your saved digest is unchanged.`
 - [x] Errors: `This brew needs attention`, `Your latest saved digest is still available below.`, `Try again`.
-- [~] Degraded coverage keeps the previous digest. The demo applies its own rule (more than half the sources failed) and shows the services' message. The real rule and the wording (`Research source coverage is degraded: …`) belong in the services or digest.mjs (pipeline.py:529-610).
+- [x] Degraded coverage keeps the previous digest: the worker stops before recording on searches.mjs `personalCoverageError`, digest.mjs `coverage` (`Research source coverage is degraded: …`) or an empty slate, and the page shows the message with the saved digest.
 - [ ] Done page `Your digest is ready` (shown only on warnings). There are no preview or delivery steps that could fail.
 - [x] Offline: brew refuses with kind `offline`, and the status reads `Offline · your saved reading is here`.
 
@@ -197,11 +198,17 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Server validation wording in the demo: `Add at least one research interest.`, `Add at most 10 research interests.`, `Use whole-number percentages totaling 100% for your research interests.`, `{X} items must be between 1 and 30.`, `API backend requires a base URL.` / `… an API key.` / `… a model name.`
 - [x] Time zone detected on first use and kept afterwards (`timeZone`, no visible control).
 - [x] Dirty guard `Discard unsaved settings changes?` (browser drive).
-- [ ] Seed-works DOI lookup (`Replace each unmatched DOI with its paper title or a short description.`). Needs the store's archive lookup.
+- [x] Seed-works DOI lookup: store.mjs `resolvePaperExamples` against kept papers, then today's feed; unmatched DOIs fail the save with `Replace each unmatched DOI with its paper title or a short description. ` + the DOIs.
 
 ## Quick guide (idx:85-114, guide.mjs)
 - [x] `N of 4`, Previous / Next / Done, `Back to reading`, backdrop click closes, closing marks it seen.
 - [x] Steps `Start with your interests`, `Make the digest yours` (including `Hmmm, then Not new to me`), `Keep a copy you can restore` and `Optional tools` (desktop app and recovery).
+
+## Added with the real services
+
+- [x] One-click import of the old website's reading desk: `Your earlier reading desk is still in this browser.` / `Bring it over` / `Not now`, at the top of the page whenever the old site's IndexedDB snapshot exists. A reader with its own data is asked first (`… Replace it with the one from the earlier website? The current one is kept as a recovery copy …`). Report: `Brought over N ratings, N saved papers and N digests.` (import-old.mjs)
+- [x] Changing the digest size or summaries leaves the stored (e.g. imported) profile untouched; only an edit to the profile itself rewrites it as the setup save does.
+- [~] Two real tabs: the Web Locks handoff is unchanged, but the real store has not been driven from two tabs.
 
 ## Deliberate wording changes (not regressions)
 - `Data & compute` (menu item, dialog, Compute section, `Compute options`, the run-page compute notice) is dropped: the brew no longer runs a model.

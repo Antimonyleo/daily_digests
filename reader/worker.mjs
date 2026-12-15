@@ -1,23 +1,20 @@
-// The brew off the main thread: load the feed and its vectors, build the
-// reader's comparison vectors, and choose the digest (reader/digest.mjs).
-// The page posts {type:"brew", id, input}; the worker answers with
-// {type:"progress", id, stage, detail, fraction} messages and then
-// {type:"done", id, result} or {type:"error", id, kind, message}.
-// {type:"cancel", id} stops a brew between steps.
+// The brew off the main thread. The page posts {type:"brew", id, input}; the
+// worker answers with {type:"progress", id, stage, detail, fraction} messages
+// and then {type:"done", id, result} or {type:"error", id, kind, message}.
+// {type:"cancel", id} stops a brew between steps; nothing is recorded after it.
 //
-// input = {
-//   source: "feed" | "demo",
-//   base: URL of the site's assets/ folder (feed) or of reader/ (demo),
-//   now: ms, digestId, timeZone, mode: "full"|"usual"|"minimal",
-//   lastDigestAt: ms|null, backfillDays,
-//   reader: the reader object brewDigest needs, or null: then it is built
-//           here from `profile` by reader/embed.mjs (the demo fixture carries one),
-//   profile: the Profile (reader/services.mjs) when `reader` is null,
-//   history: {votes, known, shown, carryover, facetHistory},
-//   personal: [[key, Float32Array]] vectors kept on this device,
-// }
+// Two sources:
+//   "reader" (runReaderBrew): the reader's own brew. It opens the reader's
+//     store here (IndexedDB works in a worker), loads the day's feed and its
+//     vectors (feed.mjs), embeds what this device lacks with bge-small
+//     (model.mjs), builds or reuses the reader's comparison vectors (embed.mjs),
+//     runs the personal searches (searches.mjs), chooses the digest
+//     (digest.mjs), writes the summaries (text.mjs) and records it (store.mjs).
+//     input = {source: "reader", now: ms, digestId, timeZone, mode, backfillDays?}
+//   "demo" (runBrew): the fictional golden fixture, recorded by the page.
 import { brewDigest, catchUpWindow, poolDays } from "./digest.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
+import { DIGEST_EXTRAS } from "./services.mjs";
 
 export const STAGES = ["ingest", "dedupe", "rank", "summarize", "render", "done"];
 
@@ -116,6 +113,193 @@ export async function runBrew(input, progress, deps) {
     feedGeneratedAt: loaded.feed.generated_at ?? null };
 }
 
+// ---- The reader's own brew ---------------------------------------------------------
+
+const brewError = (kind, message, extra = {}) => Object.assign(new Error(message), { kind, ...extra });
+
+// The vector space a cached reader object was built in (embed.createReaderEmbedder
+// signature for the CPU engine the shared vectors were computed with).
+export const READER_SIGNATURE = JSON.stringify(["BAAI/bge-small-en-v1.5", "Represent this sentence for searching relevant passages: ", "", "browser-onnx"]);
+export const READER_CACHE = "readerCache"; // kv: {key, reader}
+
+// The searches' requests, minus what a page may not set: browsers refuse a
+// User-Agent header (and a CORS preflight would fail on it).
+export function searchFetch(fetchImpl) {
+  return (url, init = {}) => {
+    const headers = { ...(init.headers || {}) };
+    for (const name of Object.keys(headers)) if (name.toLowerCase() === "user-agent") delete headers[name];
+    return fetchImpl(url, { ...init, headers, credentials: "omit", referrerPolicy: "no-referrer" });
+  };
+}
+
+// "Latest source check": each feed source, then each personal search.
+export function sourceCheck(feed, personalStats = []) {
+  const rows = Object.entries(feed.sources || {}).map(([source, s]) => ({ source, status: s.ok ? "ok" : "failed",
+    items: s.items ?? 0, newest: s.newest ?? null, error: s.error ?? null }));
+  for (const s of personalStats) rows.push({ source: s.source, status: s.ok ? "ok" : "failed", items: s.items ?? 0, newest: null,
+    error: s.error ?? null, personal: true });
+  return rows;
+}
+
+const SUMMARY_LABELS = { api: "OpenAI-compatible API", anthropic: "Anthropic API" };
+// The "About this digest" line: who wrote the summaries. Text the provider
+// did not write (extractive_fallback) is labelled local.
+export function summarizerLine(provenance, llm = {}) {
+  const values = [...(provenance?.values?.() || [])];
+  const fallback = values.filter((v) => v === "extractive_fallback").length;
+  const provider = values.filter((v) => v !== "extractive" && v !== "extractive_fallback").length;
+  if (!provider) return fallback ? `Extractive (local, no AI) · the ${SUMMARY_LABELS[llm.backend] || "provider"} did not answer` : "Extractive (local, no AI)";
+  let line = SUMMARY_LABELS[llm.backend] || "Provider";
+  if (llm.model) line += ` · ${llm.model}`;
+  if (fallback) line += ` · ${fallback} extractive (local)`;
+  return line;
+}
+
+/**
+ * The reader's brew. deps = {store, loadFeed, feedBase, loadEmbedder: async () =>
+ * {embedQueries, embedPassages}, fetch, cancelled, searches, text, settingsFields}. Records the digest unless coverage is degraded or the brew
+ * was cancelled, then prunes. Returns {digestId, count, summarizer, windowDays}.
+ */
+export async function runReaderBrew(input, progress, deps) {
+  const { store, searches, text } = deps;
+  const check = () => {
+    if (deps.cancelled?.()) throw brewError("cancelled", "Brew stopped before publication. Your saved digest is unchanged.");
+  };
+  const now = input.now, digestId = input.digestId, timeZone = input.timeZone || "UTC";
+  const profile = await store.getProfile();
+  if (!profile) throw brewError("invalid", "Add your topics in Settings first.");
+  const settings = await store.getSettings();
+  const llm = { ...(settings.llm || {}) };
+  llm.apiKey = (await store.getSecrets())[deps.apiKeyName || "LLM_API_KEY"] || "";
+  const previous = (await store.digests()).find((d) => d.id !== digestId);
+  const windowDays = catchUpWindow({ lastDigestAt: previous?.createdAt ?? null, now, timeZone, backfillDays: input.backfillDays });
+  const days = poolDays(windowDays, { backfillDays: input.backfillDays });
+
+  progress("ingest", "Fetching today’s papers…", 0.05);
+  let loaded;
+  try {
+    loaded = await deps.loadFeed({ base: deps.feedBase, now, days });
+  } catch (error) {
+    throw brewError("offline", `Today’s papers could not be loaded: ${error.message}. Your saved digest is unchanged.`);
+  }
+  const feed = loaded.feed;
+  check();
+  await store.refreshRecords(feed.items);
+  loaded.setPersonal(await store.personalVectors());
+
+  // The model loads only when something needs embedding.
+  let embedder = null;
+  const model = async () => {
+    if (!embedder) {
+      progress("ingest", "Loading the comparison model on this device…", 0.15);
+      embedder = await deps.loadEmbedder();
+    }
+    return embedder;
+  };
+
+  const missing = await store.missingVectors({ now });
+  if (missing.length) {
+    progress("ingest", `Comparing ${missing.length} of your kept papers…`, 0.2);
+    deps.onEmbedding?.("papers");
+    const vectors = await (await model()).embedPassages(missing.map((m) => m.text));
+    const entries = missing.map((m, i) => [m.key, vectors[i]]);
+    await store.putVectors(entries);
+    loaded.setPersonal(entries);
+    check();
+  }
+
+  // The reader's comparison vectors, rebuilt only when what they depend on changed.
+  const snake = deps.settingsFields(settings);
+  const { resolved: examples } = await store.resolvePaperExamples((profile.seed_works || []).map(String), { feedItems: feed.items });
+  const cacheKey = await deps.readerCacheKey(profile, { signature: READER_SIGNATURE, examples, settings: snake });
+  let reader = (await store.getValue(READER_CACHE, null));
+  if (reader?.key !== cacheKey) {
+    progress("ingest", "Preparing your topics for comparison…", 0.25);
+    const { embedQueries } = await model();
+    deps.onEmbedding?.("topics");
+    const built = await deps.buildReader(profile, { embedQueries, examples, settings: snake });
+    await store.setValue(READER_CACHE, { key: cacheKey, reader: built });
+    reader = { key: cacheKey, reader: built };
+  }
+  reader = reader.reader;
+  check();
+
+  // Personal searches: the reader's topics to PubMed and OpenAlex, when the feed lists them.
+  let brewFeed = feed, personalStats = [], personalItems = [];
+  const specs = feed.source_specs || [];
+  if (specs.some(searches.isPersonalSource)) {
+    progress("ingest", "Searching PubMed and OpenAlex for your topics…", 0.35);
+    const found = await searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    personalStats = found.stats;
+    personalItems = found.items;
+    const degraded = searches.personalCoverageError(specs, found.stats);
+    if (degraded) throw brewError("degraded", degraded, { sources: personalStats });
+    check();
+    if (found.items.length) {
+      progress("ingest", `Comparing ${found.items.length} papers from your own searches…`, 0.45);
+      deps.onEmbedding?.("papers");
+      const records = await searches.personalRecords(found.items, { now, specs, embedPassages: (await model()).embedPassages });
+      loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
+      brewFeed = searches.mergePersonal(feed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+    }
+    check();
+  }
+
+  progress("dedupe", `Checking ${brewFeed.items.length} papers against what you have seen…`, 0.55);
+  const history = await store.history({ now, digestId, minTopicRelevance: reader.settings?.minTopicRelevance });
+  check();
+  progress("rank", "Ranking against your interests…", 0.65);
+  const out = brewDigest(brewFeed, reader, history, { now, digestId, windowDays, mode: input.mode || "usual", timeZone,
+    vectorOf: loaded.vectorOf, personalStats, personalItems });
+  // pipeline.ingest_all's coverage gates (digest.mjs coverageError): a degraded
+  // brew stops, and the saved digest stays.
+  if (out.coverage) throw brewError("degraded", out.coverage.message || String(out.coverage), { gate: out.coverage.gate });
+  if (!out.picks.length) {
+    throw brewError("degraded", "No papers matched your topics in this window. Your saved digest is unchanged; try again after the next feed update.");
+  }
+  check();
+
+  progress("summarize", `Writing summaries for ${out.picks.length} picks…`, 0.75);
+  const records = out.picks.map((p) => p.item);
+  let summarized;
+  try {
+    summarized = await text.summarizeItems(records, profile, { settings: llm, fetch: deps.fetch,
+      signal: deps.signal });
+  } catch (error) {
+    if (error instanceof text.SummaryCancelled) throw brewError("cancelled", "Brew stopped before publication. Your saved digest is unchanged.");
+    throw error;
+  }
+  const picks = out.picks.map((p) => ({ ...p, item: { ...p.item, summary: summarized.summaries.get(Number(p.item.seq)) || "" } }));
+  check();
+
+  progress("render", "Saving today’s digest…", 0.9);
+  const recorded = await store.recordDigest({ digestId, now, result: { ...out, picks }, mode: input.mode || "usual", windowDays,
+    vectorOf: loaded.vectorOf });
+  const byKey = new Map(brewFeed.items.map((it) => [it.key, it]));
+  const strip = (item) => { const { vec, text: _t, id, reasonPenalty, vector, ...rest } = item; return rest; }; // eslint-disable-line no-unused-vars
+  await store.setValue(DIGEST_EXTRAS(digestId), {
+    summarizer: summarizerLine(summarized.provenance, llm),
+    sourceCheck: sourceCheck(feed, personalStats),
+    feedGeneratedAt: feed.generated_at ?? null,
+    // The overflow shelf: each paper's whole record and vector, so rating or
+    // pinning one keeps it like any shown paper.
+    overflow: Array.isArray(out.overflow) ? out.overflow.map((o) => {
+      const key = o.key ?? o.id;
+      const item = byKey.get(key) || o.item || o;
+      const vec = loaded.vectorOf(key, item);
+      return { key, record: strip({ ...item, key }), vec: vec ? Array.from(vec) : null };
+    }) : undefined,
+    notShown: out.notShown ?? null,
+  });
+  try {
+    await store.prune({ now });
+    await store.pruneVectors({ now });
+  } catch { /* retention runs again after the next brew */ }
+  return { digestId, count: recorded.picks.length, summarizer: summarizerLine(summarized.provenance, llm), windowDays,
+    feedGeneratedAt: feed.generated_at ?? null, firstBrew: !previous && recorded.createdAt === now };
+}
+
 // ---- Worker entry ---------------------------------------------------------
 const inWorker = typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlobalScope;
 if (inWorker) {
@@ -126,12 +310,32 @@ if (inWorker) {
     if (type !== "brew") return;
     const progress = (stage, detail, fraction) => globalThis.postMessage({ type: "progress", id, stage, detail, fraction });
     try {
-      const deps = { loadDemoFeed, cancelled: () => cancelled.has(id),
-        loadFeed: async (args) => (await import("./feed.mjs")).loadFeed(args),
-        // reader/embed.mjs (in progress elsewhere) is expected to export
-        // buildReader(profile, {now}) -> the reader object brewDigest takes.
-        embedReader: async (profile, opts) => (await import("./embed.mjs")).buildReader(profile, opts) };
-      const result = await runBrew(input, progress, deps);
+      let result;
+      if (input.source === "reader") {
+        const [storeModule, feedModule, embedModule, modelModule, searches, text, services] = await Promise.all([
+          import("./store.mjs"), import("./feed.mjs"), import("./embed.mjs"), import("./model.mjs"), import("./searches.mjs"),
+          import("./text.mjs"), import("./real-services.mjs")]);
+        const store = await storeModule.openBrowserStore(globalThis.indexedDB);
+        const info = await modelModule.readerBuildInfo();
+        const controller = new AbortController();
+        let embedding = "papers";
+        result = await runReaderBrew(input, progress, {
+          store, searches, text, feedBase: info.feed, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
+          cancelled: () => { if (cancelled.has(id)) controller.abort(); return cancelled.has(id); },
+          loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
+          settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
+          loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => cancelled.has(id),
+            progress: (p) => {
+              if (p?.phase !== "encoding" || !p.total) return;
+              progress("ingest", embedding === "topics" ? `Preparing your topics for comparison: ${p.completed} of ${p.total}…`
+                : `Comparing papers on this device: ${p.completed} of ${p.total}…`, null);
+            } }),
+        });
+      } else {
+        const deps = { loadDemoFeed, cancelled: () => cancelled.has(id),
+          loadFeed: async (args) => (await import("./feed.mjs")).loadFeed(args) };
+        result = await runBrew(input, progress, deps);
+      }
       globalThis.postMessage({ type: "done", id, result });
     } catch (error) {
       globalThis.postMessage({ type: "error", id, kind: error.kind || "failed", message: String(error.message || error) });

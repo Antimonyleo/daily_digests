@@ -39,6 +39,11 @@
   </header>
   <aside id="release-notice" class="release-notice shell" role="status" hidden><span id="release-message">A new version of DailyDigest is ready.</span> <button id="release-reload" type="button">Update now</button><button id="release-dismiss" type="button">Later</button><div id="release-notes" class="release-notes" hidden></div></aside>
   <aside id="backup-reminder" class="backup-reminder shell" role="status" hidden><span id="backup-reminder-text"></span> <button id="backup-reminder-open" type="button">Backup &amp; transfer</button><button id="backup-reminder-dismiss" type="button">Later</button></aside>
+  <aside id="old-site-offer" class="backup-reminder old-site-offer shell" aria-labelledby="old-site-title" hidden>
+    <p id="old-site-title"><strong>Your earlier reading desk is still in this browser.</strong> The previous DailyDigest website kept your topics, ratings, saved papers and digests here. Bring them over to this reader? Nothing leaves this browser.</p>
+    <div><button id="old-site-import" type="button">Bring it over</button><button id="old-site-dismiss" type="button">Not now</button></div>
+    <p id="old-site-status" role="status"></p>
+  </aside>
 
   <main id="startup" class="shell" aria-labelledby="startup-title">
     <p class="eyebrow">DailyDigest in your browser</p>
@@ -62,6 +67,12 @@
     <div class="desk-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
     <p id="startup-status">Warming up your reading desk. A fresh cup is on its way.</p>
     <button id="retry" hidden type="button">Retry startup</button>
+    <div id="recovery-tools" hidden>
+      <p>Your saved data has not been removed. Download the original data before trying recovery. Raw recovery files may include credentials.</p>
+      <button id="recovery-export" type="button">Download original data</button>
+      <label class="file-button recovery-import-label">Restore a backup<input id="recovery-import" type="file" accept="application/json,.json"></label>
+      <button id="recovery-reset" type="button">Start a fresh reading desk</button>
+    </div>
   </main>
 
   <div id="desk" hidden></div>
@@ -76,6 +87,11 @@
     <button id="dismiss-transfer" type="button">Dismiss</button>
   </aside>
   <p id="restore-progress" class="storage-consent shell" role="status" hidden></p>
+  <aside id="source-freshness" class="storage-consent shell" role="status" hidden></aside>
+  <aside id="storage-consent" class="storage-consent shell" aria-label="Keep your reading desk" hidden>
+    <p>Ask your browser to keep this profile's data from automatic clearing. This does not create a backup or share data with another browser.</p>
+    <div><button id="consent-protect-storage" type="button">Protect local data</button><button id="dismiss-storage-consent" type="button">Not now</button></div>
+  </aside>
 
   <details class="app-utilities" id="display-menu">
     <summary class="app-utility" aria-label="Display" id="display-menu-toggle" aria-controls="display-options">Display</summary>
@@ -131,11 +147,22 @@
           <label class="file-button">Restore backup<input id="import" type="file" accept="application/json,.json"></label>
           <p id="backup-status">No backup export recorded on this device.</p>
           <p>To move devices: download here, open DailyDigest there, then restore that file. Download a backup of the destination first if it has anything you want to keep. Restoring replaces this reading desk; it does not merge changes. Keep the file private.</p>
+          <section id="linked-backup-tools" aria-labelledby="linked-backup-title">
+            <h2 id="linked-backup-title">A copy in your own folder</h2>
+            <p>Choose a backup file in a folder you control. DailyDigest keeps working in browser storage and updates this extra copy only with your permission.</p>
+            <p id="linked-backup-status" role="status">No backup file linked.</p>
+            <button id="link-backup" type="button">Choose backup file</button><button id="reconnect-backup" type="button" hidden>Allow file access</button>
+            <button id="write-linked-backup" type="button" hidden>Save copy now</button><button id="restore-linked-backup" type="button" hidden>Restore this copy</button><button id="forget-linked-backup" type="button" hidden>Disconnect file</button>
+            <label id="automatic-backup-label" hidden><input id="automatic-backup" type="checkbox"> Update this copy automatically while this tab is open</label>
+            <p id="linked-backup-help">Copies run about a minute after changes, when no brew is running. Credentials are excluded. Another browser must link the file separately and restore it. If that file changes elsewhere, automatic copying stops so it cannot overwrite those changes.</p>
+          </section>
           <details><summary>More about storage</summary><p>Other sites under this github.io address share this browser’s storage. Give each person their own browser profile.</p>
             <p id="storage-status" role="status">Checking storage protection…</p>
             <p>Your browser decides where this data lives and may clear it when disk space runs low. Protecting storage makes that less likely; a downloaded backup is the only copy you fully control.</p>
             <p id="storage-usage"></p>
             <button id="protect-storage" type="button">Protect browser storage</button>
+            <button id="retained-recovery" type="button" hidden>Download previous recovery copy</button>
+            <p id="retained-recovery-help" hidden>Recovery copies can include credentials. Keep the downloaded file private.</p>
             <label><input id="include-credentials" type="checkbox"> Include saved API keys and credentials in backup</label>
             <p>Without this, you set up any summary provider again after restoring on another device.</p>
           </details>

@@ -3,7 +3,7 @@
 // modules are wired. Everything stays in this browser's localStorage under one
 // demo key; the brew is real (reader/worker.mjs runs brewDigest on the
 // fictional golden feed in reader/fixtures/), nothing is sent anywhere.
-import { serviceError, defaultProfile, backupReminderDue } from "./services.mjs";
+import { serviceError, defaultProfile, backupReminderDue, validateProfile } from "./services.mjs";
 
 const KEY = "dailydigest-reader-demo-v1";
 export const DEMO_RELEASE = { version: "2026.12.14", date: "2026-12-14",
@@ -47,8 +47,9 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
   const load = () => {
     try { return JSON.parse(storage.getItem(KEY)) || null; } catch { return null; }
   };
-  let state = load() || { profile: null, digests: {}, votes: {}, saved: {}, prefs: { theme: "", display: "comfortable" },
-    releaseSeen: null, backup: { lastExportAt: null, changesSince: 0, laterAt: null }, companion: null, shown: [] };
+  const initialState = () => ({ profile: null, digests: {}, votes: {}, saved: {}, prefs: { theme: "", display: "comfortable" },
+    releaseSeen: null, backup: { lastExportAt: null, changesSince: 0, laterAt: null }, companion: null, shown: [] });
+  let state = load() || initialState();
   const save = () => {
     try { storage.setItem(KEY, JSON.stringify(state)); } catch (error) {
       throw serviceError("storage", `This browser would not save the change: ${error.message}`);
@@ -61,30 +62,7 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
     reasons: state.votes[item.key]?.reasons ?? [], saved: !!state.saved[item.key] });
   const tz = () => state.profile?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  // Messages follow the old server wording (web.py parse/validate).
-  const COUNT_LABEL = { industry: "Industry items", ai: "AI tools and methods items", regulatory: "Clinical and regulatory items", world: "World news items" };
-  function validate(p, hasSavedKey = false) {
-    const errors = [];
-    const topics = (p.topics || []).filter((t) => t.name?.trim());
-    if (!topics.length) errors.push({ field: "topics", message: "Add at least one research interest." });
-    if (topics.length > 10) errors.push({ field: "topics", message: "Add at most 10 research interests." });
-    const priorities = topics.map((t) => t.priority).filter((x) => x != null && x !== "");
-    if (priorities.length && (priorities.length !== topics.length || priorities.some((x) => !Number.isInteger(Number(x)))
-      || priorities.reduce((a, b) => a + Number(b), 0) !== 100)) {
-      errors.push({ field: "topics", message: "Use whole-number percentages totaling 100% for your research interests." });
-    }
-    if (!(p.topResearch >= 1 && p.topResearch <= 30)) errors.push({ field: "top_research", message: "Research items must be between 1 and 30." });
-    for (const [name, s] of Object.entries(p.sections || {})) {
-      if (s.on && !(s.max >= 1 && s.max <= 30)) errors.push({ field: `top_${name}`, message: `${COUNT_LABEL[name] || name} must be between 1 and 30.` });
-    }
-    const s = p.summary || {};
-    if (s.backend === "api" || s.backend === "anthropic") {
-      if (!s.baseUrl?.trim()) errors.push({ field: "llm_base_url", message: "API backend requires a base URL." });
-      if (!(p.apiKey || (hasSavedKey && p.apiKey !== ""))) errors.push({ field: "llm_api_key", message: "API backend requires an API key." });
-      if (!s.model?.trim()) errors.push({ field: "llm_model", message: "API backend requires a model name." });
-    }
-    return errors;
-  }
+  const validate = validateProfile;
 
   return {
     async start() {
@@ -282,6 +260,30 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
       save();
       return { summary: `Restored ${Object.keys(state.digests).length} digests, ${Object.keys(state.votes).length} ratings and ${Object.keys(state.saved).length} saved papers.` };
     },
+    async pinForTomorrow(digestId, keys) { return { pinned: keys.length }; },
+    async storageState() {
+      return { granted: false, canRequest: true, atRisk: false, status: "Stored on this device. Export a backup before clearing browser data.",
+        buttonDisabled: false, showBanner: false };
+    },
+    async recoveryExport() {
+      return { filename: "dailydigest-raw-recovery.json", blob: new Blob([JSON.stringify(state)], { type: "application/json" }),
+        message: "Original browser data downloaded. Recovery files can contain credentials; keep this file private." };
+    },
+    async recoveryCopies() { return []; },
+    async recoveryCopyExport() { return null; },
+    async startFresh() { state = initialState(); save(); return { summary: "Started a fresh reading desk." }; },
+    async linkedBackupState() {
+      const support = { supported: false, status: "Demo only: the fictional demo does not link a backup file.", help: null };
+      return { support, info: { linked: false }, status: support.status, controls: null };
+    },
+    async linkBackupFile() { throw serviceError("unavailable", "Demo only: the fictional demo does not link a backup file."); },
+    async reconnectBackupFile() { return this.linkedBackupState(); },
+    async saveLinkedCopy() { throw serviceError("unavailable", "Demo only: the fictional demo does not link a backup file."); },
+    async setLinkedAutomatic() { return this.linkedBackupState(); },
+    async restoreLinkedCopy() { throw serviceError("unavailable", "Demo only: the fictional demo does not link a backup file."); },
+    async forgetBackupFile() { return this.linkedBackupState(); },
+    async findOldSite() { return { found: false, needsReplace: false }; },
+    async importOldSite() { throw serviceError("unavailable", "Demo only: there is no earlier reading desk to bring over."); },
     async protectStorage() {
       const persisted = await globalThis.navigator?.storage?.persist?.().catch(() => false);
       return { persisted: !!persisted };
