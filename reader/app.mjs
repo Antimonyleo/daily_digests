@@ -280,6 +280,150 @@ function bookmarkButton(item) {
     : `<button class="bookmark-btn" type="button" aria-pressed="false" aria-label="Save for later"><span class="bookmark-icon" aria-hidden="true">☆</span><span class="bookmark-label">Save</span></button>`;
 }
 
+// ---- Funding and events (digest_web.html.j2, saved.html.j2, _countdown.js.j2) ----
+// Countdowns use the reader's date at viewing time, so a cached page never goes stale.
+export function daysUntil(iso, now = new Date()) {
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const [year, month, day] = String(iso || "").split("-").map(Number);
+  return Math.round((Date.UTC(year, month - 1, day) - todayUtc) / 864e5);
+}
+export const countdownText = (days) => " · " + (days < 0 ? "passed" : days === 0 ? "today" : days === 1 ? "tomorrow"
+  : days < 14 ? `in ${days} days` : days < 70 ? `in ${Math.round(days / 7)} weeks` : `in ${Math.round(days / 30.44)} months`);
+// Highlighted from two weeks before the date.
+export const countdownSoon = (days) => days >= 0 && days <= 14;
+function paintCountdowns(root) {
+  for (const node of $$(".deadline-countdown[data-deadline]", root)) {
+    const days = daysUntil(node.dataset.deadline);
+    if (!Number.isFinite(days)) continue;
+    node.textContent = countdownText(days);
+    node.closest(".opportunity-deadline, .coming-deadlines li")?.toggleAttribute("data-deadline-soon", countdownSoon(days));
+    const row = node.closest(".tracked-row");
+    if (row) { row.toggleAttribute("data-deadline-soon", countdownSoon(days)); row.toggleAttribute("data-deadline-passed", days < 0); }
+  }
+}
+
+// The facts block of a funding, call or event card. Unknown eligibility reads
+// "check the official call/page"; only an affirmative assessment says eligible.
+export function opportunityFacts(item) {
+  const o = item.opportunity;
+  if (!o) return "";
+  const isEvent = o.kind === "event";
+  const deadlineTime = o.deadlineIso
+    ? `<time datetime="${esc(o.deadlineIso)}">${esc(o.deadlineLabel)}</time><span class="deadline-countdown" data-deadline="${esc(o.deadlineIso)}"></span>`
+    : esc(o.deadlineLabel);
+  const word = isEvent ? "page" : "call";
+  const head = isEvent
+    ? `<p class="opportunity-key"><span class="opportunity-fact"><span class="fact-label">Date:</span> ${esc(o.eventDatesLabel || "Not stated")}</span> · <span class="opportunity-fact opportunity-where"><span class="fact-label">Where:</span> ${esc(o.location)}${o.format ? ` · ${esc(o.format)}` : ""}</span></p>`
+      + (o.deadlineIso ? `<p class="opportunity-deadline"><span class="fact-label">Deadline:</span> ${deadlineTime}</p>` : "")
+    : `<p class="opportunity-key opportunity-deadline">${o.deadlineIso ? `<span class="fact-label">Closes:</span> ` : ""}${deadlineTime}</p>`
+      + `<p class="opportunity-line"><span class="opportunity-fact"><span class="fact-label">Amount:</span> ${esc(o.amount)}</span>${["Open", "Recurring", "Unknown"].includes(o.status) ? "" : ` · <span class="opportunity-status">${esc(o.status)}</span>`}</p>`;
+  const eligible = o.eligibility === "Potentially eligible";
+  return `<div class="opportunity-facts" data-opportunity-kind="${isEvent ? "event" : o.kind === "call" ? "call" : "funding"}">${head}`
+    + `<p class="opportunity-eligibility"${eligible ? "" : " data-needs-verification"}><span class="fact-label">Eligibility:</span> ${eligible ? "Potentially eligible" : `check the official ${word}`}${o.eligibilityNote ? ` · <span class="opportunity-note">${esc(o.eligibilityNote)}</span>` : ""}</p>`
+    + `<p class="opportunity-links"><a href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">Official ${word}</a> <span class="opportunity-note">(${esc(o.official)})</span> · <button class="add-calendar" type="button" data-calendar>Add to calendar</button></p></div>`;
+}
+const INTERESTED_ARIA = { true: "Interested: stop tracking this deadline", false: "Interested: track this deadline" };
+function interestedButton(item) {
+  const t = item.opportunity.tracked, on = Boolean(item.interested);
+  return `<button class="interested-btn${on ? " active" : ""}" type="button" aria-pressed="${on}" aria-label="${INTERESTED_ARIA[on]}" title="Track this deadline in Coming deadlines" data-track-date="${esc(t.iso)}" data-track-label="${esc(t.label)}" data-track-word="${esc(t.word)}" data-track-kind="${esc(t.kind)}"><span class="interested-icon" aria-hidden="true">${on ? "⚑" : "⚐"}</span><span class="interested-label">Interested</span></button>`;
+}
+// Funding calls stay open for weeks, so only the reader's own "I know this" retires one.
+const KNOWN_ARIA = { true: "Show this again in future digests", false: "Mark as known so it stops appearing" };
+function knownButton(item) {
+  const on = Boolean(item.known);
+  return `<button class="bookmark-btn known-btn${on ? " active" : ""}" type="button" aria-pressed="${on}" aria-label="${KNOWN_ARIA[on]}"><span class="known-icon" aria-hidden="true">${on ? "✓" : "⊘"}</span><span class="known-label">${on ? "Known" : "Mark known"}</span></button>`;
+}
+const DEADLINE_SECTIONS = new Set(["opportunities", "events"]);
+
+// Coming deadlines (web._tracked_deadlines): upcoming dates of Interested items.
+export function comingDeadlines(tracked, todayIso, onPage = new Set(), limit = 6) {
+  const upcoming = (tracked || []).filter((r) => r.dateIso && r.dateIso >= todayIso);
+  return { rows: upcoming.slice(0, limit).map((r) => ({ ...r, onPage: onPage.has(r.key) })),
+    more: Math.max(0, upcoming.length - limit), total: (tracked || []).length };
+}
+function comingRow(r) {
+  const link = r.onPage ? `href="#item-${esc(r.key)}" data-open-item="item-${esc(r.key)}"` : `href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener"`;
+  return `<li data-tracked-id="${esc(r.key)}" data-date="${esc(r.dateIso)}"><a ${link}><span class="coming-date"><span class="coming-word">${esc(r.dateWord)}</span> <time datetime="${esc(r.dateIso)}">${esc(r.dateLabel)}</time><span class="deadline-countdown" data-deadline="${esc(r.dateIso)}"></span></span><span class="coming-title">${esc(r.title)}</span><span class="coming-kind">${esc(r.kind)}</span></a></li>`;
+}
+export function renderComingDeadlines(coming) {
+  return `<aside class="coming-deadlines" id="coming-deadlines" aria-labelledby="coming-deadlines-title"${coming.rows.length ? "" : " hidden"}><div class="coming-deadlines-head"><h2 class="coming-deadlines-title" id="coming-deadlines-title">Coming deadlines</h2><a class="coming-manage" href="#/saved?show=tracked">All tracked${coming.more ? ` · ${coming.more} more` : ""}</a></div><ul id="coming-deadlines-list">${coming.rows.map(comingRow).join("")}</ul></aside>`;
+}
+// The Saved page's "Tracked deadlines": every Interested item, soonest first.
+export function renderTracked(rows) {
+  if (!rows?.length) return "";
+  return `<section class="tracked-deadlines" id="tracked" aria-labelledby="tracked-title" tabindex="-1"><h2 id="tracked-title">Tracked deadlines</h2><p class="archive-meta">Items you marked Interested. Dates and eligibility come from the listing; confirm them on the official page.</p><ul class="tracked-list">${rows.map((r) => {
+    const event = r.kind === "Event";
+    const when = r.dateIso ? `<span class="coming-word">${esc(r.dateWord)}</span> <time datetime="${esc(r.dateIso)}">${esc(r.dateLabel)}</time><span class="deadline-countdown" data-deadline="${esc(r.dateIso)}"></span>` : esc(r.dateLabel);
+    const facts = `${esc(r.kind)} · <span class="venue">${esc(r.source)}</span>${event && r.eventDatesLabel ? ` · ${esc(r.eventDatesLabel)}` : ""}${event && r.location ? ` · ${esc(r.location)}` : ""}${!event && r.amount ? ` · ${esc(r.amount)}` : ""}`;
+    const eligibility = `Eligibility: ${r.eligibility === "Potentially eligible" ? "Potentially eligible" : `check the official ${event ? "page" : "call"}`}${r.eligibilityNote ? ` · ${esc(r.eligibilityNote)}` : ""}`;
+    return `<li class="tracked-row" data-item-id="${esc(r.key)}" data-tracked="true"><div class="tracked-when">${when}</div><div class="tracked-body"><a class="tracked-title" href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener">${esc(r.title)}</a><div class="saved-meta">${facts}</div><div class="saved-meta">${eligibility} · <button class="add-calendar" type="button" data-calendar>Add to calendar</button></div></div><button class="btn untrack-btn" type="button" aria-pressed="true" aria-label="Stop tracking ${esc(r.title)}">Stop tracking</button></li>`;
+  }).join("")}</ul></section>`;
+}
+// Today's digest names an enabled funding or events section that had nothing qualified.
+export function emptyDeadlineSections({ digest, profile, todayId }) {
+  if (!digest || digest.id !== todayId) return [];
+  const shown = new Set((digest.items || []).map((it) => it.section));
+  return ["opportunities", "events"].filter((k) => profile?.sections?.[k]?.on && !shown.has(k));
+}
+const EMPTY_SECTION_NOTES = {
+  opportunities: "No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.",
+  events: "No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.",
+};
+export function renderEmptySection(key) {
+  return `<details class="section-block empty-section" data-section="${key}"><summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(sectionTitle(key))}</span><span class="section-toggle-side"><span class="section-count">0</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary><div class="empty-section-note">${EMPTY_SECTION_NOTES[key]}</div></details>`;
+}
+// The brew's ingest step names enabled deadline sections with no records today (run.html.j2).
+export function emptyDeadlineNote(sections = []) {
+  const names = (sections || []).filter((x) => x === "opportunities" || x === "events").map((x) => (x === "opportunities" ? "funding" : x));
+  return names.length ? ` No qualifying ${names.join(" or ")} records today.` : "";
+}
+
+// ---- Pip / tea break (_pip.html.j2; the controller is reader/pip.mjs) ----
+export function pipMarkup(note) {
+  const text = String(note || "");
+  return `<section class="tea-break" id="tea-break" data-note-kind="${text.startsWith("Lab joke") ? "joke" : "fact"}" aria-label="Pip">
+    <div class="pip-stage">
+      <button class="tea-leaf-drop" id="tea-another" type="button" aria-label="Drop a tea leaf into Pip’s cup for another science fact or joke" title="Drop a tea leaf into Pip’s cup">
+        <span class="tea-leaf-shape" aria-hidden="true"></span>
+      </button>
+      <div class="tea-pet" id="tea-pet" role="button" tabindex="0" aria-label="Pip. Select for a fact or joke; drag or use arrow keys to move." aria-expanded="false" aria-controls="pip-dialog" aria-describedby="pip-move-help">
+        <span class="pet-steam one"></span><span class="pet-steam two"></span>
+        <span class="pet-cup" aria-hidden="true">
+          <span class="pet-rim"><span class="pet-ripple"></span></span>
+          <span class="pet-eye left"></span><span class="pet-eye right"></span>
+          <span class="pet-cheek left"></span><span class="pet-cheek right"></span><span class="pet-mouth"></span>
+        </span>
+        <span class="pet-saucer"></span>
+      </div>
+      <span class="tea-leaf-count" aria-label="Tea leaves given to Pip"><span id="tea-leaf-count">0</span>/10</span>
+    </div>
+    <span class="sr-only" id="pip-move-help">Enter opens a fact or joke. Arrow keys move Pip, Home resets the position, and Escape closes the note.</span>
+    <div class="tea-dialog" id="pip-dialog">
+      <span class="tea-break-copy" id="tea-note-text" aria-live="polite">${esc(text)}</span>
+    </div>
+  </section>`;
+}
+// Mounts the day's Pip in #pip-slot (digest, saved and settings pages); no notes, no Pip.
+async function addPip(digestId) {
+  const slot = $("#pip-slot");
+  if (!slot) return;
+  let notes = [];
+  try { notes = await app.services.teaNotes(digestId); } catch { notes = []; }
+  if (!slot.isConnected || !notes.length) { syncPipToggle(); return; }
+  try {
+    const { mountPip } = await import("./pip.mjs");
+    if (!slot.isConnected) return;
+    slot.innerHTML = pipMarkup(notes[0]);
+    app.unmountPip?.();
+    app.unmountPip = mountPip(slot, { digestId, notes });
+  } catch { slot.innerHTML = ""; }
+  syncPipToggle();
+}
+function syncPipToggle() {
+  const button = $("#pip-toggle");
+  if (button) button.hidden = !document.querySelector(".tea-break");
+}
+
 // Highlighted text (web: finding_segments / abstract_segments): matches in <mark>.
 const marked = (segments, text, cls) => (segments?.length
   ? segments.map((seg) => (seg.match ? `<mark class="${cls}">${esc(seg.text)}</mark>` : esc(seg.text))).join("") : esc(text));
@@ -345,13 +489,17 @@ export function renderItem(item, { todayId } = {}) {
     : "Selected because it looks relevant to your profile and carries useful editorial signals for today’s read.";
   const why = `${interest ? `Best-matching interest: ${esc(interest)}. ` : ""}${reasons}${item.selectionNote ? ` ${esc(item.selectionNote)}` : ""}`;
   const fullAuthors = item.authors && item.authors !== byline ? summaryField("Authors", item.authors, " article-authors") : "";
-  return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}">
+  // A listing's date is when it was posted; a listed event shows its own dates instead.
+  const listing = Boolean(item.opportunity);
+  const showDate = date && !(listing && item.opportunity.kind === "event");
+  const deadlineSection = DEADLINE_SECTIONS.has(item.section);
+  return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}"${deadlineSection ? ` data-known="${!!item.known}" data-interested="${!!item.interested}"` : ""}>
     <div class="item-main">
       <div class="item-head"><div class="item-heading">${typeLabel}${kicker}
         <a class="title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a></div></div>
       <div class="item-copy">
-        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || date ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && date ? " | " : ""}${date ? `<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div>
-        ${versionLinks(item)}${noTopic}</div>
+        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || showDate ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && showDate ? " | " : ""}${showDate ? `${listing ? "Posted " : ""}<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div>
+        ${versionLinks(item)}${opportunityFacts(item)}${noTopic}</div>
         ${lead}${commentaries}
         <details class="item-details"><summary>Details</summary><div class="item-details-body">
           <div class="ai-copy"><button class="copy-for-ai btn" type="button" data-ai-item title="Copy title, authors, DOI and abstract as a prompt for an AI assistant">Copy for AI</button><span class="sr-only" role="status"></span></div>
@@ -365,9 +513,9 @@ export function renderItem(item, { todayId } = {}) {
     </div>
     ${articleFigure(item)}
     <div class="vote-panel">${feedbackControls(item, item.label)}
-      <div class="item-actions">${bookmarkButton(item)}
+      <div class="item-actions">${bookmarkButton(item)}${deadlineSection && item.opportunity ? interestedButton(item) : ""}
         <details class="item-more"><summary aria-label="More actions for ${esc(item.label)}">More</summary>
-          <div class="item-more-menu"><button class="copy-summary btn" type="button">Copy summary</button>${research ? `<button class="btn zotero-file ris-download" type="button">Download for Zotero</button>` : ""}</div>
+          <div class="item-more-menu">${deadlineSection ? knownButton(item) : ""}<button class="copy-summary btn" type="button">Copy summary</button>${research ? `<button class="btn zotero-file ris-download" type="button">Download for Zotero</button>` : ""}</div>
         </details></div><span class="copy-status" role="status"></span></div>
   </div>`;
 }
@@ -468,7 +616,7 @@ function storageTrouble(error) {
 }
 
 // ---- Display preferences (same localStorage keys as the old site) ---------
-const PREF_KEYS = { theme: "dailydigest-theme", display: "dailydigest-display" };
+const PREF_KEYS = { theme: "dailydigest-theme", display: "dailydigest-display", pip: "dailydigest-pip" };
 const readPref = (k) => { try { return localStorage.getItem(PREF_KEYS[k]) || ""; } catch { return ""; } };
 function applyPrefs() {
   const theme = readPref("theme");
@@ -477,6 +625,8 @@ function applyPrefs() {
   document.documentElement.dataset.display = readPref("display") === "compact" ? "compact" : "comfortable";
   $("#theme-toggle")?.setAttribute("aria-pressed", String(dark));
   $("#display-toggle")?.setAttribute("aria-pressed", String(document.documentElement.dataset.display === "compact"));
+  document.documentElement.dataset.pip = readPref("pip") === "hidden" ? "hidden" : "visible";
+  $("#pip-toggle")?.setAttribute("aria-pressed", String(document.documentElement.dataset.pip !== "hidden"));
 }
 async function setPref(key, value) {
   try { localStorage.setItem(PREF_KEYS[key], value); } catch { /* private mode */ }
@@ -525,6 +675,8 @@ async function render() {
   const PAGE_TITLES = { digest: "DailyDigest", saved: "Saved reading", settings: "Set up DailyDigest", brew: "Brew today’s digest", study: "Useful research picks per digest" };
   document.title = route.page === "digest" ? "DailyDigest" : `${PAGE_TITLES[route.page] || "Page not found"} · DailyDigest`;
   desk.setAttribute("aria-busy", "true");
+  app.unmountPip?.(); app.unmountPip = null;
+  syncPipToggle();
   try {
     if (route.page === "digest") await renderDigestPage(route);
     else if (route.page === "saved") await renderSavedPage(route);
@@ -534,7 +686,7 @@ async function render() {
     else { desk.innerHTML = `<main class="wrap" id="page-content" tabindex="-1"><div class="card"><h1>Page not found</h1><p><a class="btn" href="#/">Today’s digest</a></p></div></main>`; }
   } catch (error) {
     if (!storageTrouble(error)) showError(errorText(error));
-  } finally { desk.removeAttribute("aria-busy"); }
+  } finally { desk.removeAttribute("aria-busy"); syncPipToggle(); }
   setStatus(app.ownsDesk ? (navigator.onLine === false ? "Offline · your saved reading is here" : "Saved in this profile") : $("#status").textContent);
 }
 
@@ -554,6 +706,9 @@ async function renderDigestPage(route) {
   app.digest = digest;
   const stats = await app.services.feedbackStats();
   const items = digest?.items || [];
+  const tracked = await app.services.trackedDeadlines().catch(() => []);
+  const coming = comingDeadlines(tracked, todayId, new Set(items.map((it) => it.key)));
+  const emptyDeadline = emptyDeadlineSections({ digest, profile: app.profile, todayId });
   const mode = app.profile?.readingMode || "usual";
   const modeHint = MODES.find((m) => m.value === mode)?.hint;
   const viewId = digest?.id || todayId;
@@ -614,17 +769,20 @@ async function renderDigestPage(route) {
           </div></div></details>
         <div class="filter-count" id="filter-count" role="status">${items.length} of ${items.length}</div>
       </div></div>`}
+    ${renderComingDeadlines(coming)}
     ${emptyState}
     ${sections.map((s, i) => `<details class="section-block" id="section-${s.key}" data-section="${s.key}"${i === 0 ? " open" : ""}>
       <summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(s.title)}</span><span class="section-toggle-side"><span class="section-count">${s.items.length}</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary>
       <div class="section-tools"><button class="copy-for-ai btn" type="button" data-ai-scope="section" title="Copy the items shown in this section as one prompt for an AI assistant">Copy section for AI</button><span class="sr-only" role="status"></span></div>
       ${s.items.map((it) => renderItem(it, { todayId })).join("")}
     </details>`).join("")}
+    ${emptyDeadline.map(renderEmptySection).join("")}
     <p class="empty filter-empty" id="filter-empty" hidden>No items match this view.</p>
     ${renderOverflow(digest?.overflow || [])}
     <div class="footer">${failed.length ? `${failed.length} source${failed.length === 1 ? " was" : "s were"} unavailable in the latest check. <a href="#source-details" id="see-coverage">See source coverage</a> ` : ""}Your reading history and ratings are saved locally.</div>
   </section>
   ${app.profile?.name ? "" : `<form class="name-prompt" id="name-prompt"><label for="name-prompt-input">First name</label> <input id="name-prompt-input" type="text" autocomplete="given-name" placeholder="What should DailyDigest call you?"> <button class="btn" type="submit">Save</button></form>`}
+  <div id="pip-slot"></div>
   <details class="about-brew"><summary><span>About this digest</span><span class="about-summary">${esc(digest?.summarizer || "Extractive (local, no AI)")} · personalization and diagnostics</span></summary>
     <div class="about-body">
       <aside class="learning-summary source-coverage" aria-label="Your reading feedback"><h3 class="about-heading">Your feedback</h3>
@@ -802,9 +960,30 @@ function wireDigestPage(route) {
       await copyText(button, text, `Copied ${items.length} ${noun} as an AI prompt`, "prompt");
     });
   }
-  wireCards(root, byKey, { doneKeys, doneKey, refresh: applyFilters });
+  // Coming deadlines: an item on this page opens in place (filters cleared if they hide it).
+  root.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-open-item]");
+    if (!link) return;
+    const target = document.getElementById(link.dataset.openItem);
+    if (!target) return;
+    event.preventDefault();
+    if (target.hidden || target.closest("[hidden]")) $('.filter-chip[data-filter="all"]', root)?.click();
+    const section = target.closest("details.section-block"); if (section) section.open = true;
+    target.scrollIntoView({ block: "start" }); $(".title-link", target)?.focus({ preventScroll: true });
+  });
+  const refreshComing = async () => {
+    const strip = $("#coming-deadlines");
+    if (!strip) return;
+    const rows = await app.services.trackedDeadlines().catch(() => null);
+    if (!rows || !strip.isConnected) return;
+    strip.outerHTML = renderComingDeadlines(comingDeadlines(rows, localToday(Date.now(), app.profile?.timeZone), new Set(byKey.keys())));
+    paintCountdowns($("#coming-deadlines"));
+  };
+  paintCountdowns(root);
+  wireCards(root, byKey, { doneKeys, doneKey, refresh: applyFilters, onTracked: refreshComing });
   wireReadingProgress();
   wireKeyboard(root);
+  addPip(app.digest?.id || localToday(Date.now(), app.profile?.timeZone));
 }
 
 // The button reports what happened, so nothing else on the page moves.
@@ -834,6 +1013,17 @@ async function copyText(button, text, message, kind) {
   }
 }
 
+// "Add to calendar": the item's .ics file, made in this browser.
+async function downloadCalendar(key, status) {
+  try {
+    const { filename, blob } = await app.services.calendarFile(key);
+    download(filename, blob);
+    if (status) status.textContent = "Calendar file downloaded. Open it to add the date to your calendar.";
+  } catch (error) {
+    if (!storageTrouble(error)) { if (status) status.textContent = errorText(error); toast("Could not make the calendar file"); }
+  }
+}
+
 function download(filename, blob) {
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement("a"), { href: url, download: filename });
@@ -842,7 +1032,7 @@ function download(filename, blob) {
 }
 
 // Rating, reasons, save, copy and RIS on digest cards and saved cards.
-function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = () => {}, saved = false } = {}) {
+function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = () => {}, saved = false, onTracked = () => {} } = {}) {
   const queues = new Map();
   const cardOf = (el) => el.closest(".item, .saved-card");
   const stateOf = (card) => card.querySelector(".save-state");
@@ -914,6 +1104,54 @@ function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = 
         const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         stateOf(card).textContent = saved ? (adding ? "Reason saved." : "Reason removed.") : `${adding ? "Reason saved" : "Reason removed"} at ${time}`;
       } catch (error) { if (!storageTrouble(error)) stateOf(card).textContent = `Reason change was not saved. ${errorText(error)}`; }
+      return;
+    }
+    const interestedBtn = target.closest(".interested-btn");
+    if (interestedBtn) {
+      const was = Boolean(item.interested);
+      interestedBtn.disabled = true;
+      stateOf(card).textContent = was ? "Removing from tracked deadlines…" : "Tracking this deadline…";
+      try {
+        await app.services.setInterested(key, !was);
+        item.interested = !was;
+        card.dataset.interested = String(item.interested);
+        interestedBtn.classList.toggle("active", item.interested);
+        interestedBtn.setAttribute("aria-pressed", String(item.interested));
+        interestedBtn.setAttribute("aria-label", INTERESTED_ARIA[item.interested]);
+        $(".interested-icon", interestedBtn).textContent = item.interested ? "⚑" : "⚐";
+        const message = item.interested ? (interestedBtn.dataset.trackDate ? "Tracking this deadline in Coming deadlines" : "Tracked · no date stated, see Saved")
+          : "No longer tracking this deadline";
+        stateOf(card).textContent = message; toast(message);
+        await onTracked();
+      } catch (error) {
+        if (!storageTrouble(error)) { stateOf(card).textContent = "Tracking was not saved. Try again."; toast("Could not update tracked deadlines"); }
+      } finally { interestedBtn.disabled = false; }
+      return;
+    }
+    const knownBtn = target.closest(".known-btn");
+    if (knownBtn) {
+      const was = Boolean(item.known);
+      const menu = knownBtn.closest(".item-more"); if (menu) menu.open = false;
+      knownBtn.disabled = true;
+      stateOf(card).textContent = "Updating known status…";
+      try {
+        await app.services.setKnown(key, !was);
+        item.known = !was;
+        card.dataset.known = String(item.known);
+        knownBtn.classList.toggle("active", item.known);
+        knownBtn.setAttribute("aria-pressed", String(item.known));
+        knownBtn.setAttribute("aria-label", KNOWN_ARIA[item.known]);
+        $(".known-icon", knownBtn).textContent = item.known ? "✓" : "⊘";
+        $(".known-label", knownBtn).textContent = item.known ? "Known" : "Mark known";
+        const message = item.known ? "Marked known - it won't come back" : "Un-marked - it can appear again";
+        stateOf(card).textContent = message; toast(message);
+      } catch (error) {
+        if (!storageTrouble(error)) { stateOf(card).textContent = "Known status was not saved. Try again."; toast("Could not update the known flag"); }
+      } finally { knownBtn.disabled = false; }
+      return;
+    }
+    if (target.closest("[data-calendar]")) {
+      await downloadCalendar(key, card.querySelector(".copy-status"));
       return;
     }
     const bookmark = target.closest(".bookmark-btn");
@@ -1019,7 +1257,7 @@ function wireKeyboard(root) {
       if (next) { event.preventDefault(); $(".title-link", next).focus(); next.scrollIntoView({ block: "nearest" }); }
     } else if (current && /^[1-4]$/.test(event.key)) {
       event.preventDefault(); $$(".vote-btn", current)[Number(event.key) - 1].click();
-    } else if (current && event.key === "s") { event.preventDefault(); $(".bookmark-btn", current).click(); }
+    } else if (current && event.key === "s") { event.preventDefault(); $(".bookmark-btn:not(.known-btn)", current).click(); }
   };
   document.addEventListener("keydown", keyHandler);
 }
@@ -1033,15 +1271,19 @@ async function renderSavedPage(route) {
   const page = Math.max(1, Number(route.params.page) || 1);
   const limit = 50;
   const { total, items } = await app.services.listSaved({ query, offset: (page - 1) * limit, limit });
+  // Funding, calls and events marked Interested, soonest date first (first page, no search).
+  const tracked = !query && page === 1 ? await app.services.trackedDeadlines().catch(() => []) : [];
   const pages = Math.max(1, Math.ceil(total / limit));
   const count = `${total} saved item${total === 1 ? "" : "s"}${query ? ` matching “${query}”` : ""}`;
   $("#desk").innerHTML = `<main class="wrap" id="page-content" tabindex="-1">
   <header class="saved-header"><div><h1>Saved reading</h1></div>
     <div class="saved-actions"><a class="btn" href="#/">Today’s digest</a><a class="btn" href="#/settings">Settings</a></div></header>
+  ${renderTracked(tracked)}
   <form class="search-card" id="saved-search" role="search"><input name="q" type="search" value="${esc(query)}" placeholder="Search by title, author, DOI, source, or text" aria-label="Search saved reading"><button class="btn primary" type="submit">Search</button></form>
   <p class="archive-meta" id="archive-count">${esc(count)}</p>
   <div class="saved-list" id="saved-list">${items.map(renderSavedCard).join("")}</div>
   ${items.length ? "" : `<p class="empty">${query ? `No saved items match “${esc(query)}”.` : "Nothing saved yet. Use Save on any digest item to keep it here."}</p>`}
+  <div id="pip-slot"></div>
   <details class="saved-rating-help"><summary>About ratings</summary><p>Ratings shape future digests. Hmmm and Not for me push similar papers down; the reason you pick tells DailyDigest whether it was the topic, the level or access.</p></details>
   ${pages > 1 ? `<nav class="pager" aria-label="Saved reading pages">${page > 1 ? `<a class="btn" href="${routeHash("saved", { params: { q: query, page: page - 1 } })}">Previous page</a>` : ""}<span>Page ${page} of ${pages}</span>${page < pages ? `<a class="btn" href="${routeHash("saved", { params: { q: query, page: page + 1 } })}">Next page</a>` : ""}</nav>` : ""}
 </main>`;
@@ -1050,6 +1292,9 @@ async function renderSavedPage(route) {
   let remaining = total;
   $("#saved-search").addEventListener("submit", (e) => { e.preventDefault(); go(routeHash("saved", { params: { q: e.target.q.value.trim() } })); });
   wireCards(root, byKey, { saved: true });
+  wireTracked(root);
+  if (route.params.show === "tracked" && $("#tracked")) { $("#tracked").scrollIntoView({ block: "start" }); $("#tracked").focus({ preventScroll: true }); }
+  addPip(localToday(Date.now(), app.profile?.timeZone));
   root.addEventListener("click", async (event) => {
     const card = event.target.closest(".saved-card"); if (!card) return;
     const key = card.dataset.itemId;
@@ -1071,6 +1316,29 @@ async function renderSavedPage(route) {
         remaining++; $("#archive-count").textContent = `${remaining} saved item${remaining === 1 ? "" : "s"}${query ? ` matching “${query}”` : ""}`;
       } catch (error) { if (!storageTrouble(error)) state.textContent = "Could not restore this item. Try again."; }
     }
+  });
+}
+
+// Stop tracking keeps the row, so a slip is one click to undo.
+function wireTracked(root) {
+  const list = $("#tracked", root);
+  if (!list) return;
+  paintCountdowns(list);
+  list.addEventListener("click", async (event) => {
+    const row = event.target.closest(".tracked-row");
+    if (!row) return;
+    if (event.target.closest("[data-calendar]")) { await downloadCalendar(row.dataset.itemId, null); return; }
+    const button = event.target.closest(".untrack-btn");
+    if (!button) return;
+    const tracked = row.dataset.tracked === "true";
+    button.disabled = true;
+    try {
+      await app.services.setInterested(row.dataset.itemId, !tracked);
+      row.dataset.tracked = tracked ? "false" : "true";
+      button.textContent = tracked ? "Track again" : "Stop tracking";
+      button.setAttribute("aria-pressed", tracked ? "false" : "true");
+    } catch (error) { if (!storageTrouble(error)) button.textContent = "Not saved · try again"; }
+    finally { button.disabled = false; }
   });
 }
 
@@ -1166,8 +1434,10 @@ async function runBrew(mode) {
     if (WHISPERS[stage]) $("#brew-whisper").textContent = WHISPERS[stage];
   };
   let shown = 6;
-  const onProgress = ({ stage, detail, fraction }) => {
+  const onProgress = ({ stage, detail, fraction, emptyDeadlineSections: none }) => {
     setStage(stage);
+    const note = emptyDeadlineNote(none);
+    if (note) $('#stages li[data-stage="ingest"] .text').textContent = `${STAGE_TEXT[0][1]}${note}`;
     if (detail) $("#detail").textContent = detail;
     shown = Math.max(shown, Math.round((fraction ?? 0) * 100));
     $("#progress-bar").style.width = `${shown}%`; $("#progress-shell").setAttribute("aria-valuenow", String(shown));
@@ -1220,7 +1490,38 @@ const SECTION_SETTINGS = [
   { key: "ai", name: "AI tools & methods", aria: "Include AI tools and methods", count: "Maximum AI items", short: "AI tools", desc: "Useful models, software, benchmarks, and scientific workflows." },
   { key: "regulatory", name: "Clinical & Regulatory", aria: "Include Clinical and Regulatory", count: "Maximum regulatory items", short: "Clinical", desc: "Clinical trials, approvals, safety updates, and policy changes." },
   { key: "world", name: "World news", aria: "Include World news", count: "Maximum world items", short: "World", desc: "Major events outside the scientific and biotechnology sections." },
+  { key: "opportunities", name: "Funding & Opportunities", aria: "Include Funding and Opportunities", count: "Maximum opportunities items", short: "Funding", desc: "Grants for researchers in your country: Grants.gov and NIH (US), EU Funding & Tenders (EU and associated countries, including the UK and Switzerland), and national funders such as UKRI and SNSF. Not every funder is covered; check eligibility at the source." },
+  { key: "events", name: "Events & Calls", aria: "Include Events and Calls", count: "Maximum events items", short: "Events", desc: "Conferences, workshops and courses (EMBL, EMBO, Keystone, Cold Spring Harbor, FASEB and others, in person and online), plus fellowships and awards such as MSCA, HFSP and EMBO. Not every organiser is covered; check dates and eligibility at the source." },
 ];
+// "Your details for funding and event matching" (setup.html.j2), OpportunityProfile field names.
+const OPPORTUNITY_FIELDS = [
+  { key: "career_stage", id: "opportunity-career-stage", name: "opportunity_career_stage", label: "Career stage", placeholder: "Postdoctoral researcher", required: true },
+  { key: "institution_type", id: "opportunity-institution-type", name: "opportunity_institution_type", label: "Institution type", placeholder: "Nonprofit university", required: true },
+  { key: "country", id: "opportunity-country", name: "opportunity_country", label: "Current country", placeholder: "United States", required: true, autocomplete: "country-name" },
+  { key: "applicant_role", id: "opportunity-applicant-role", name: "opportunity_applicant_role", label: "Applicant role", placeholder: "Fellow or co-investigator", required: true },
+];
+const OPPORTUNITY_PREFERENCES = [
+  { key: "opportunity_types", id: "opportunity-types", label: "Opportunity types", placeholder: "grant, fellowship, travel support" },
+  { key: "event_types", id: "event-types", label: "Event types", placeholder: "conference, workshop, course" },
+  { key: "event_regions", id: "event-regions", label: "Event regions", placeholder: "North America, Europe, online" },
+  { key: "event_formats", id: "event-formats", label: "Event formats", placeholder: "in person, online, hybrid" },
+];
+export function opportunityProfileForm(o, enabled) {
+  const value = (key) => (Array.isArray(o?.[key]) ? o[key].join(",") : String(o?.[key] ?? ""));
+  const field = (f, required) => `<div><label for="${f.id}">${esc(f.label)}</label><input id="${f.id}" name="${f.name || f.key}" type="text"${required ? " data-opportunity-required" : ""}${f.autocomplete ? ` autocomplete="${f.autocomplete}"` : ""} placeholder="${esc(f.placeholder)}" value="${esc(value(f.key))}"${enabled ? (required ? " required" : "") : " disabled"}></div>`;
+  return `<div class="opportunity-profile" id="opportunity-profile"${enabled ? "" : " hidden"}>
+        <h3>Your details for funding and event matching</h3>
+        <p class="hint">Used only to match calls and events to you, and kept on this device. Your research topics are reused, so there’s no need to describe your research again.</p>
+        <div class="field-grid">${OPPORTUNITY_FIELDS.map((f) => field(f, true)).join("")}</div>
+        <details class="opportunity-advanced"><summary>Optional matching preferences</summary>
+          <p class="hint">Add only constraints or preferences that apply to you.</p>
+          <div class="field-grid">${OPPORTUNITY_PREFERENCES.map((f) => field(f, false)).join("")}
+            <div><label for="minimum-lead-days">Minimum preparation time (days)</label><input id="minimum-lead-days" name="minimum_lead_days" type="number" min="0" max="365" value="${esc(o?.minimum_lead_days ?? 7)}"${enabled ? "" : " disabled"}></div>
+          </div>
+        </details>
+      </div>`;
+}
+const csvList = (text) => String(text || "").split(",").map((x) => x.trim()).filter(Boolean);
 const BACKENDS = [
   { value: "extractive", label: "Local extractive", title: "Extractive", lead: "recommended for the first run.", desc: "Free. No account, API key, or paid AI subscription." },
   { value: "api", label: "OpenAI-compatible API", title: "OpenAI-compatible API", lead: "optional richer summaries.", desc: "OpenAI, OpenRouter, Ollama, vLLM, or another compatible endpoint. Online providers use separate API billing.", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -1289,7 +1590,8 @@ async function renderSettingsPage() {
       </div>
       <div class="hint">The numbers are maximums. A digest shows fewer when there aren’t enough strong matches.</div>
       <label class="article-type-check"><input type="checkbox" name="publication_enrichment" value="true" aria-describedby="article-type-hint"${profile.publicationEnrichment ? " checked" : ""}> Verify article types online</label>
-      <p class="hint" id="article-type-hint">Looks up each pick’s DOI in Europe PMC and Crossref to tell reviews, comments and corrections apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p></div>`)}
+      <p class="hint" id="article-type-hint">Looks up each pick’s DOI in Europe PMC and Crossref to tell reviews, comments and corrections apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p>
+      ${opportunityProfileForm(profile.opportunityProfile, Boolean(profile.sections.opportunities?.on || profile.sections.events?.on))}</div>`)}
     ${settingsRow("summary-options", "Summaries", BACKENDS.find((b) => b.value === profile.summary.backend)?.label || "Local extractive", "Choose local summaries or an explicitly configured provider.", `
       ${helpFor(`<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. Signed-in Claude Code and Codex run on your computer, so the website needs the desktop app for them (More, then Desktop app).</p>`)}
       <div class="settings-provider-choice"><label for="summary-backend">Method</label>
@@ -1331,7 +1633,7 @@ async function renderSettingsPage() {
       <div class="chip-input" id="dw-input"><input type="text" id="dw-text" placeholder="e.g. cryptocurrency, stock market predictions" aria-describedby="downweight-hint"></div>
       <div class="hint" id="downweight-hint">Type a topic and press comma or Enter. Picks mentioning these topics appear less often. Examples are not saved automatically.</div>`)}
     ${firstUse ? "" : `<div class="settings-actions"><p class="hint" id="settings-save-status" role="status" aria-live="polite"></p><button class="brew" type="submit" data-after="save">Save changes</button><button class="btn" type="button" id="cancel-settings">Reset changes</button></div>`}
-  </form></div></main>`;
+  </form></div><div id="pip-slot"></div></main>`;
 
   const form = $("#settings-form");
   const status = $("#settings-save-status");
@@ -1463,6 +1765,16 @@ async function renderSettingsPage() {
     });
     count.addEventListener("input", () => { profile.sections[s.key] = { on: toggle.checked, max: Number(count.value) || 0 }; markDirty(); });
   }
+  // The matching details show, and are required, only while funding or events is on.
+  const opportunityPanel = $("#opportunity-profile");
+  function refreshOpportunityProfile() {
+    const enabled = ["opportunities", "events"].some((k) => $(`#include_${k}`).checked);
+    opportunityPanel.hidden = !enabled;
+    $$("input, textarea", opportunityPanel).forEach((field) => { field.disabled = !enabled; });
+    $$("[data-opportunity-required]", opportunityPanel).forEach((field) => { field.required = enabled; });
+  }
+  for (const k of ["opportunities", "events"]) $(`#include_${k}`).addEventListener("change", refreshOpportunityProfile);
+  refreshOpportunityProfile();
 
   // ---- Summaries ----
   const backendSelect = $("#summary-backend");
@@ -1517,7 +1829,7 @@ async function renderSettingsPage() {
   function updateSummaries() {
     const val = (id, text) => { const el = $(`#${id} > summary .settings-value`); if (el) el.textContent = text; };
     const on = SECTION_SETTINGS.filter((s) => $(`#include_${s.key}`).checked);
-    val("digest-sections", on.length ? ["Research", ...on.map((s) => s.short)].join(" · ") : "Research only · add industry, AI and more");
+    val("digest-sections", on.length ? ["Research", ...on.map((s) => s.short)].join(" · ") : "Research only · add funding, events and more");
     val("summary-options", BACKENDS.find((b) => b.value === backendSelect.value)?.label || "");
     const authors = $("#authors_of_interest").value.split("\n").filter((l) => l.trim()).length;
     val("author-settings", authors ? `${authors} researcher${authors === 1 ? "" : "s"}` : "None yet");
@@ -1559,6 +1871,12 @@ async function renderSettingsPage() {
       topResearch: Number(fd.get("top_research")),
       sections: Object.fromEntries(SECTION_SETTINGS.map((s) => [s.key, { on: $(`#include_${s.key}`).checked, max: Number($(`#top_${s.key}`).value) || 0 }])),
       publicationEnrichment: fd.get("publication_enrichment") === "true",
+      // Kept as saved while both deadline sections are off.
+      opportunityProfile: opportunityPanel.hidden ? profile.opportunityProfile ?? null : {
+        ...(profile.opportunityProfile || {}),
+        ...Object.fromEntries(OPPORTUNITY_FIELDS.map((f) => [f.key, String(fd.get(f.name) || "").trim()])),
+        ...Object.fromEntries(OPPORTUNITY_PREFERENCES.map((f) => [f.key, csvList(fd.get(f.key))])),
+        minimum_lead_days: String(fd.get("minimum_lead_days") ?? "").trim() === "" ? 7 : Number(fd.get("minimum_lead_days")) },
       summary: { ...profile.summary, backend: backendSelect.value, baseUrl: $("#llm_base_url").value.trim(), model: $("#llm_model").value.trim() },
       timeZone: profile.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
@@ -1579,6 +1897,7 @@ async function renderSettingsPage() {
     }
   });
   if (draft && firstUse) markDirty();
+  addPip(localToday(Date.now(), app.profile?.timeZone));
 }
 
 // ============================================================================
@@ -2078,6 +2397,11 @@ function wireShell() {
   const display = $("#display-menu");
   $("#theme-toggle").addEventListener("click", () => setPref("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
   $("#display-toggle").addEventListener("click", () => setPref("display", document.documentElement.dataset.display === "compact" ? "comfortable" : "compact"));
+  // Show Pip (_base.html.j2): hidden while the page has no Pip.
+  $("#pip-toggle").addEventListener("click", () => {
+    setPref("pip", document.documentElement.dataset.pip === "hidden" ? "visible" : "hidden");
+    document.dispatchEvent(new Event("pipvisibilitychange"));
+  });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && display.open) { display.open = false; $("summary", display).focus(); } });
   document.addEventListener("pointerdown", (e) => { if (display.open && !e.target.closest("#display-menu")) display.open = false; });
   $("#back-to-top").addEventListener("click", () => {

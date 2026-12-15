@@ -7,10 +7,13 @@ import {
   esc, safeUrl, greetingPhrase, recordVisit, createRatingQueue, parseRoute, routeHash, dateLabel, digestOptionLabel,
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
   backupReminderDue, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
+  daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
+  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
 import { runBrew, loadDemoFeed, withSections } from "./worker.mjs";
 import { createDemoServices } from "./demo-services.mjs";
 import { SERVICE_METHODS, checkServices, connectServices } from "./services.mjs";
+import { opportunityView } from "./real-services.mjs";
 
 const golden = JSON.parse(readFileSync(new URL("./fixtures/digest-golden.json", import.meta.url)));
 const fileFetcher = async (url) => {
@@ -308,4 +311,228 @@ test("a card shows the old site's type badge, versions, open copy, commentaries,
   const bare = renderItem({ key: "k2", label: "R2", section: "research", title: "T", url: "https://example.org/b", venue: "V", abstract: "",
     abstractMissing: "Not available: the publisher feed gave only the title.", summary: {}, grade: null, reasons: [] }, {});
   assert.ok(bare.includes('article-abstract-missing') && bare.includes("Title only; fit needs checking"));
+});
+
+// ---- Phase 2: funding, events, deadlines and Pip ---------------------------------------------
+
+const TODAY = "2026-12-15";
+const fundingItem = (over = {}) => ({ key: "f1", label: "F1", section: "opportunities", title: "Seed grants", url: "https://example.org/call",
+  venue: "Northwind Science Foundation", authors: "", publishedAt: "2026-12-12T00:00:00Z", abstract: "A fictional call.", summary: {},
+  grade: null, reasons: [], saved: false, interested: false, known: false,
+  opportunity: opportunityView({ kind: "funding", status: "Forecasted", deadline: "2026-12-24", amount: "$20,000–$50,000",
+    eligibility: "Eligibility needs verification", eligibility_note: "Applicant country is not stated", event_dates: "",
+    location: "Not stated", format: "", official: "Verify source" }, {}, TODAY), ...over });
+const eventItem = (over = {}) => fundingItem({ key: "e1", section: "events", title: "Imaging workshop",
+  opportunity: opportunityView({ kind: "event", status: "Open", deadline: "2027-01-05", amount: "Amount not stated",
+    eligibility: "Potentially eligible", eligibility_note: "", event_dates: "2027-02-14–2027-02-16", location: "Lyon, France",
+    format: "Hybrid", official: "Verified official source" }, {}, TODAY), ...over });
+
+test("countdowns follow _countdown.js.j2", () => {
+  const now = new Date(2026, 11, 15, 23, 30);
+  assert.equal(daysUntil("2026-12-15", now), 0);
+  assert.equal(daysUntil("2026-12-16", now), 1);
+  assert.equal(daysUntil("2026-12-10", now), -5);
+  assert.deepEqual([-1, 0, 1, 5, 13, 14, 69, 70, 100].map(countdownText),
+    [" · passed", " · today", " · tomorrow", " · in 5 days", " · in 13 days", " · in 2 weeks", " · in 10 weeks", " · in 2 months", " · in 3 months"]);
+  assert.deepEqual([-1, 0, 14, 15].map(countdownSoon), [false, true, true, false]);
+});
+
+test("funding and event cards show the old facts, conservative eligibility and the calendar button", () => {
+  const funding = opportunityFacts(fundingItem());
+  assert.match(funding, /data-opportunity-kind="funding"/);
+  assert.match(funding, /<p class="opportunity-key opportunity-deadline"><span class="fact-label">Closes:<\/span> <time datetime="2026-12-24">Dec 24, 2026<\/time><span class="deadline-countdown" data-deadline="2026-12-24"><\/span><\/p>/);
+  assert.match(funding, /<span class="fact-label">Amount:<\/span> \$20,000–\$50,000<\/span> · <span class="opportunity-status">Forecasted<\/span>/);
+  assert.match(funding, /<p class="opportunity-eligibility" data-needs-verification><span class="fact-label">Eligibility:<\/span> check the official call · <span class="opportunity-note">Applicant country is not stated<\/span><\/p>/);
+  assert.match(funding, /<a href="https:\/\/example.org\/call" target="_blank" rel="noopener">Official call<\/a> <span class="opportunity-note">\(Verify source\)<\/span> · <button class="add-calendar" type="button" data-calendar>Add to calendar<\/button>/);
+  const event = opportunityFacts(eventItem());
+  assert.match(event, /<span class="fact-label">Date:<\/span> Feb 14–16, 2027<\/span> · <span class="opportunity-fact opportunity-where"><span class="fact-label">Where:<\/span> Lyon, France · Hybrid<\/span>/);
+  assert.match(event, /<p class="opportunity-deadline"><span class="fact-label">Deadline:<\/span> <time datetime="2027-01-05">/);
+  assert.match(event, /<p class="opportunity-eligibility"><span class="fact-label">Eligibility:<\/span> Potentially eligible<\/p>/);
+  assert.match(event, /Official page<\/a>/);
+  // A status of Open, Recurring or Unknown is not repeated; a free-text deadline is shown as stated.
+  const recurring = opportunityFacts(fundingItem({ opportunity: opportunityView({ kind: "call", status: "Recurring",
+    deadline: "Recurring call; see the official page for this round", amount: "Up to $1,500" }, {}, TODAY) }));
+  assert.match(recurring, /<p class="opportunity-key opportunity-deadline">Recurring call; see the official page for this round<\/p>/);
+  assert.doesNotMatch(recurring, /opportunity-status/);
+  assert.match(recurring, /data-opportunity-kind="call"/);
+  // Anything but "Potentially eligible" from the assessment needs verification.
+  assert.equal(opportunityView({ kind: "funding", eligibility: "likely" }, {}, TODAY).eligibility, "Eligibility needs verification");
+});
+
+test("funding and event cards carry Interested, Mark known and the listing date", () => {
+  const html = renderItem(fundingItem(), { todayId: TODAY });
+  assert.match(html, /data-known="false" data-interested="false"/);
+  assert.match(html, /<button class="interested-btn" type="button" aria-pressed="false" aria-label="Interested: track this deadline" title="Track this deadline in Coming deadlines" data-track-date="2026-12-24" data-track-label="Dec 24, 2026" data-track-word="Closes" data-track-kind="Funding"><span class="interested-icon" aria-hidden="true">⚐<\/span><span class="interested-label">Interested<\/span><\/button>/);
+  assert.match(html, /<div class="item-more-menu"><button class="bookmark-btn known-btn" type="button" aria-pressed="false" aria-label="Mark as known so it stops appearing"><span class="known-icon" aria-hidden="true">⊘<\/span><span class="known-label">Mark known<\/span><\/button><button class="copy-summary btn"/);
+  assert.match(html, /Posted <time datetime="2026-12-12">/);
+  const tracked = renderItem(fundingItem({ interested: true, known: true }), { todayId: TODAY });
+  assert.match(tracked, /class="interested-btn active" type="button" aria-pressed="true" aria-label="Interested: stop tracking this deadline"/);
+  assert.match(tracked, /⚑/);
+  assert.match(tracked, /class="bookmark-btn known-btn active" type="button" aria-pressed="true" aria-label="Show this again in future digests"><span class="known-icon" aria-hidden="true">✓<\/span><span class="known-label">Known<\/span>/);
+  // A listed event shows its own dates, not the posting date.
+  assert.doesNotMatch(renderItem(eventItem(), { todayId: TODAY }), /Posted|<time datetime="2026-12-12">/);
+  // Research cards have none of it.
+  const research = renderItem({ ...fundingItem(), section: "research", opportunity: undefined }, { todayId: TODAY });
+  assert.doesNotMatch(research, /interested-btn|known-btn|opportunity-facts|data-interested|Posted/);
+});
+
+test("Coming deadlines lists upcoming tracked dates, six at most", () => {
+  const rows = Array.from({ length: 8 }, (_, i) => ({ key: `k${i}`, title: `Call ${i}`, url: "https://example.org/x", kind: "Funding",
+    dateIso: `2026-12-${String(14 + i).padStart(2, "0")}`, dateLabel: `Dec ${14 + i}`, dateWord: "Closes" }))
+    .concat([{ key: "undated", title: "No date", url: "", kind: "Event", dateIso: "", dateLabel: "Not stated", dateWord: "Deadline" }]);
+  const coming = comingDeadlines(rows, TODAY, new Set(["k1"]));
+  assert.deepEqual(coming.rows.map((r) => r.key), ["k1", "k2", "k3", "k4", "k5", "k6"]);
+  assert.equal(coming.more, 1);
+  assert.equal(coming.total, 9);
+  const html = renderComingDeadlines(coming);
+  assert.match(html, /<h2 class="coming-deadlines-title" id="coming-deadlines-title">Coming deadlines<\/h2><a class="coming-manage" href="#\/saved\?show=tracked">All tracked · 1 more<\/a>/);
+  assert.match(html, /<li data-tracked-id="k1" data-date="2026-12-15"><a href="#item-k1" data-open-item="item-k1"><span class="coming-date"><span class="coming-word">Closes<\/span> <time datetime="2026-12-15">Dec 15<\/time><span class="deadline-countdown" data-deadline="2026-12-15"><\/span><\/span><span class="coming-title">Call 1<\/span><span class="coming-kind">Funding<\/span><\/a><\/li>/);
+  assert.match(html, /<li data-tracked-id="k2" data-date="2026-12-16"><a href="https:\/\/example.org\/x" target="_blank" rel="noopener">/);
+  assert.match(renderComingDeadlines(comingDeadlines([], TODAY)), /id="coming-deadlines" aria-labelledby="coming-deadlines-title" hidden>/);
+});
+
+test("the Saved page lists tracked deadlines with Stop tracking and a calendar button", () => {
+  assert.equal(renderTracked([]), "");
+  const html = renderTracked([
+    { key: "e1", title: "Imaging workshop", url: "https://example.org/w", source: "Lakeside Institute", kind: "Event", dateIso: "2027-01-05",
+      dateLabel: "Jan 5, 2027", dateWord: "Deadline", eventDatesLabel: "Feb 14–16, 2027", location: "Lyon, France", amount: "Amount not stated",
+      eligibility: "Eligibility needs verification", eligibilityNote: "" },
+    { key: "f2", title: "Open call", url: "https://example.org/c", source: "Example Council", kind: "Funding", dateIso: "", dateLabel: "Not stated",
+      dateWord: "Deadline", eventDatesLabel: "", location: "Not stated", amount: "Up to €250,000", eligibility: "Potentially eligible", eligibilityNote: "Country matches" },
+  ]);
+  assert.match(html, /<h2 id="tracked-title">Tracked deadlines<\/h2><p class="archive-meta">Items you marked Interested. Dates and eligibility come from the listing; confirm them on the official page.<\/p>/);
+  assert.match(html, /<div class="saved-meta">Event · <span class="venue">Lakeside Institute<\/span> · Feb 14–16, 2027 · Lyon, France<\/div><div class="saved-meta">Eligibility: check the official page · <button class="add-calendar"/);
+  assert.match(html, /<div class="tracked-when">Not stated<\/div>/);
+  assert.match(html, /Funding · <span class="venue">Example Council<\/span> · Up to €250,000<\/div><div class="saved-meta">Eligibility: Potentially eligible · Country matches · /);
+  assert.match(html, /<button class="btn untrack-btn" type="button" aria-pressed="true" aria-label="Stop tracking Imaging workshop">Stop tracking<\/button>/);
+});
+
+test("today's digest names enabled funding and events sections that had nothing qualified", () => {
+  const profile = { sections: { opportunities: { on: true, max: 5 }, events: { on: true, max: 5 }, world: { on: true, max: 3 } } };
+  const digest = { id: TODAY, items: [eventItem()] };
+  assert.deepEqual(emptyDeadlineSections({ digest, profile, todayId: TODAY }), ["opportunities"]);
+  assert.deepEqual(emptyDeadlineSections({ digest, profile, todayId: "2026-12-16" }), []);
+  assert.deepEqual(emptyDeadlineSections({ digest: null, profile, todayId: TODAY }), []);
+  assert.deepEqual(emptyDeadlineSections({ digest: { id: TODAY, items: [] }, profile: { sections: {} }, todayId: TODAY }), []);
+  assert.match(renderEmptySection("opportunities"), /<details class="section-block empty-section" data-section="opportunities"><summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"><\/span>Funding &amp; Opportunities<\/span><span class="section-toggle-side"><span class="section-count">0<\/span>/);
+  assert.match(renderEmptySection("opportunities"), /No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded./);
+  assert.match(renderEmptySection("events"), /No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded./);
+  assert.equal(emptyDeadlineNote(["opportunities", "events"]), " No qualifying funding or events records today.");
+  assert.equal(emptyDeadlineNote([]), "");
+  assert.equal(emptyDeadlineNote(undefined), "");
+});
+
+test("Pip is the old component: markup from _pip.html.j2, controller from _pip.js.j2", () => {
+  const template = readFileSync(new URL("../templates/_pip.html.j2", import.meta.url), "utf8");
+  const note = "Lab joke — A <fictional> joke.";
+  const expected = template.replace("{{ 'joke' if daily_note.startswith('Lab joke') else 'fact' }}", "joke")
+    .replace("{{ daily_note }}", "Lab joke — A &lt;fictional&gt; joke.");
+  const squash = (x) => x.replace(/\s+/g, " ").trim();
+  assert.equal(squash(pipMarkup(note)), squash(expected));
+  assert.match(pipMarkup("Tiny fact — x"), /data-note-kind="fact"/);
+  const script = readFileSync(new URL("../templates/_pip.js.j2", import.meta.url), "utf8");
+  assert.equal(readFileSync(new URL("./pip.mjs", import.meta.url), "utf8"), `${script}\nexport { mountPip };\n`);
+});
+
+test("Settings keeps the old funding and events wording and the matching details form", () => {
+  const app = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
+  for (const text of ["Funding & Opportunities", "Include Funding and Opportunities", "Maximum opportunities items",
+    "Grants for researchers in your country: Grants.gov and NIH (US), EU Funding & Tenders (EU and associated countries, including the UK and Switzerland), and national funders such as UKRI and SNSF. Not every funder is covered; check eligibility at the source.",
+    "Events & Calls", "Include Events and Calls", "Maximum events items",
+    "Conferences, workshops and courses (EMBL, EMBO, Keystone, Cold Spring Harbor, FASEB and others, in person and online), plus fellowships and awards such as MSCA, HFSP and EMBO. Not every organiser is covered; check dates and eligibility at the source.",
+    "Research only · add funding, events and more"]) assert.ok(app.includes(text), text);
+  assert.ok(!app.includes("Research only · add industry, AI and more"));
+  const off = opportunityProfileForm(null, false);
+  assert.match(off, /<div class="opportunity-profile" id="opportunity-profile" hidden>/);
+  assert.match(off, /<h3>Your details for funding and event matching<\/h3>/);
+  assert.match(off, /Used only to match calls and events to you, and kept on this device. Your research topics are reused, so there’s no need to describe your research again./);
+  assert.match(off, /<input id="opportunity-country" name="opportunity_country" type="text" data-opportunity-required autocomplete="country-name" placeholder="United States" value="" disabled>/);
+  assert.match(off, /<summary>Optional matching preferences<\/summary>\s*<p class="hint">Add only constraints or preferences that apply to you.<\/p>/);
+  assert.match(off, /<input id="minimum-lead-days" name="minimum_lead_days" type="number" min="0" max="365" value="7" disabled>/);
+  const on = opportunityProfileForm({ career_stage: "Postdoctoral researcher", event_types: ["conference", "workshop"], minimum_lead_days: 14 }, true);
+  assert.match(on, /id="opportunity-profile">/);
+  assert.match(on, /<input id="opportunity-career-stage" name="opportunity_career_stage" type="text" data-opportunity-required placeholder="Postdoctoral researcher" value="Postdoctoral researcher" required>/);
+  assert.match(on, /<input id="event-types" name="event_types" type="text" placeholder="conference, workshop, course" value="conference,workshop">/);
+  assert.match(on, /value="14">/);
+  for (const [label, placeholder] of [["Career stage", "Postdoctoral researcher"], ["Institution type", "Nonprofit university"],
+    ["Current country", "United States"], ["Applicant role", "Fellow or co-investigator"], ["Opportunity types", "grant, fellowship, travel support"],
+    ["Event types", "conference, workshop, course"], ["Event regions", "North America, Europe, online"], ["Event formats", "in person, online, hybrid"],
+    ["Minimum preparation time (days)", null]]) {
+    assert.ok(off.includes(`>${label}</label>`), label);
+    if (placeholder) assert.ok(off.includes(`placeholder="${placeholder}"`), placeholder);
+  }
+});
+
+test("the reader's shell offers Show Pip and the guide explains Interested and Mark known", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  assert.match(html, /<button class="app-utility" id="pip-toggle" type="button" aria-label="Show Pip" aria-pressed="true" hidden>Show Pip<\/button>/);
+  assert.ok(html.includes("<p>On funding and event cards, Interested tracks the deadline under Coming deadlines and on the Saved page; Mark known (under More) stops showing the card.</p>"));
+});
+
+test("demo services: funding and events, Interested, Mark known, calendar file and Pip notes", async () => {
+  const clock = Date.parse("2026-12-15T09:00:00Z");
+  const storage = memoryStorage();
+  const services = checkServices(createDemoServices({ storage, now: () => clock, makeWorker: inlineWorker }));
+  const { defaultProfile } = await import("./services.mjs");
+  const base = { ...defaultProfile(), topics: [{ name: "Protein design", priority: 100, aliases: "", description: "" }], timeZone: "UTC" };
+  // Turning a deadline section on needs the matching details.
+  const on = { ...base, sections: { ...base.sections, opportunities: { on: true, max: 5 }, events: { on: true, max: 5 } } };
+  await assert.rejects(services.saveProfile(on), (e) => e.kind === "invalid"
+    && e.errors.some((x) => x.field === "opportunity_career_stage" && x.message === "Career stage is required when opportunities or events are enabled."));
+  await assert.rejects(services.saveProfile({ ...on, opportunityProfile: { career_stage: "Postdoc", institution_type: "University", country: "France",
+    applicant_role: "Fellow", minimum_lead_days: 400 } }), (e) => e.errors.some((x) => x.message === "Minimum preparation time must be between 0 and 365 days."));
+  const saved = await services.saveProfile({ ...on, opportunityProfile: { career_stage: "Postdoc", institution_type: "University", country: "France",
+    applicant_role: "Fellow", opportunity_types: ["grant"], minimum_lead_days: 14 } });
+  assert.equal(saved.opportunityProfile.country, "France");
+  const { digestId } = await services.brew({ mode: "full" });
+  const digest = await services.getDigest(digestId);
+  const funding = digest.items.filter((it) => it.section === "opportunities");
+  const events = digest.items.filter((it) => it.section === "events");
+  assert.equal(funding.length, 2);
+  assert.equal(events.length, 2);
+  assert.equal(funding[0].opportunity.tracked.word, "Closes");
+  assert.equal(funding[0].opportunity.deadlineIso, "2026-12-24");
+  assert.equal(events[0].opportunity.tracked.word, "Deadline");
+  assert.equal(events[0].opportunity.eligibility, "Eligibility needs verification");
+  assert.equal(funding[0].interested, false);
+  assert.equal("opportunity" in digest.items.find((it) => it.section === "research"), false);
+  // Interested: tracked across digests, soonest first, undated last.
+  for (const it of [...funding, ...events]) await services.setInterested(it.key, true);
+  const tracked = await services.trackedDeadlines();
+  assert.deepEqual(tracked.map((r) => r.key), ["demo-opp-1", "demo-evt-1", "demo-opp-2", "demo-evt-2"]);
+  assert.equal(tracked[2].dateIso, "2027-01-08"); // the letter of intent before the full deadline
+  assert.equal(tracked.at(-1).dateIso, "");
+  await services.setInterested("demo-opp-2", false);
+  assert.equal((await services.trackedDeadlines()).length, 3);
+  assert.equal((await services.getDigest(digestId)).items.find((it) => it.key === "demo-opp-1").interested, true);
+  await assert.rejects(services.setInterested(digest.items[0].key, true), (e) => e.kind === "invalid");
+  // Mark known: only the reader's click; a known item stays out of the next brew.
+  await services.setKnown("demo-evt-1", true);
+  assert.equal((await services.getDigest(digestId)).items.find((it) => it.key === "demo-evt-1").known, true);
+  const next = await services.brew({ mode: "full" });
+  assert.equal((await services.getDigest(next.digestId)).items.some((it) => it.key === "demo-evt-1"), false);
+  const { filename, blob } = await services.calendarFile("demo-opp-1");
+  assert.equal(filename, "dailydigest-demo-opp-1.ics");
+  const ics = await blob.text();
+  assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
+  assert.match(ics, /DTSTART;VALUE=DATE:20261224/);
+  const notes = await services.teaNotes(digestId);
+  assert.ok(notes.length >= 2 && notes.every((n) => typeof n === "string" && n.length <= 2000));
+  assert.ok(notes.some((n) => n.startsWith("Lab joke")));
+});
+
+test("on a phone, Back to top cannot cover Display at the end of the page", () => {
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  const phone = css.slice(css.indexOf("@media (max-width: 760px) {"));
+  const block = phone.slice(0, phone.indexOf("\n  }") + 4);
+  const offset = /\.back-to-top \{ bottom: calc\((.+)\); \}/.exec(block)?.[1];
+  assert.ok(offset, "the phone rule places Back to top");
+  // Display is in the page flow; its bottom margin is the button's offset plus room for the button.
+  const margin = /\.app-utilities \{[^}]*margin: 8px 16px calc\((.+)\) auto; \}/s.exec(block)?.[1];
+  assert.ok(margin, "the phone rule gives Display a bottom margin");
+  assert.ok(margin.startsWith(offset), `${margin} vs ${offset}`);
+  const room = Number(/\+ (\d+)px$/.exec(margin)?.[1]);
+  assert.ok(room >= 44 + 8, `room ${room}px for a 44px touch button and a gap`);
+  // Back to top is the same height as any utility: at most 44px on a touch screen.
+  assert.match(css, /@media \(pointer: coarse\) \{\s*\.btn, \.app-utility, \.app-display-options \.app-utility \{ min-height: 44px; \}/);
 });

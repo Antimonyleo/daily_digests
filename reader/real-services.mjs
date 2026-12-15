@@ -21,10 +21,14 @@ export { parseConnectLink };
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { PLACEHOLDER_BIO, fold } from "./profile.mjs";
 import { latestVotes, signedVoteCount, localDate } from "./digest.mjs";
-import { PROVIDER_DEFAULTS } from "./text.mjs";
+import { PROVIDER_DEFAULTS, friendlyDate } from "./text.mjs";
+import { opportunityDisplay, loadOpportunityProfile } from "./opportunities.mjs";
+import * as ics from "./ics.mjs";
+import { teaDeck } from "./tea.mjs";
 
-const SECTIONS = ["industry", "ai", "regulatory", "world"];
-const ALL_SECTIONS = ["research", ...SECTIONS, "opportunities", "events"];
+const SECTIONS = ["industry", "ai", "regulatory", "world", "opportunities", "events"];
+const ALL_SECTIONS = ["research", ...SECTIONS];
+const DEADLINE_SECTIONS = new Set(["opportunities", "events"]);
 export const API_KEY_SECRET = "LLM_API_KEY"; // the app's .env name (import-old keeps it)
 export const DESKTOP_TOKEN_SECRET = "DESKTOP_APP_TOKEN"; // a credential: left out of backups by default
 export const PREFERENCE_THRESHOLD = 30; // votes.py signed votes before preference ranking
@@ -54,6 +58,24 @@ export function asPercentages(weights) {
   raw.map((r, i) => [r - Math.floor(r), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])
     .forEach(([, i]) => { if (left > 0) { out[i] += 1; left -= 1; } });
   return out.map((x) => Math.max(1, x));
+}
+
+// settings.opportunityProfile (OpportunityProfile field names), cleaned for the page and the store.
+const OPPORTUNITY_TEXT = ["career_stage", "institution_type", "country", "applicant_role"];
+const OPPORTUNITY_LISTS = ["opportunity_types", "event_types", "event_regions", "event_formats"];
+export function cleanOpportunityProfile(value) {
+  if (!value || typeof value !== "object") return null;
+  const out = {};
+  for (const key of OPPORTUNITY_TEXT) out[key] = String(value[key] ?? "").trim();
+  for (const key of OPPORTUNITY_LISTS) {
+    const list = Array.isArray(value[key]) ? value[key] : String(value[key] ?? "").split(",");
+    out[key] = list.map((x) => String(x).trim()).filter(Boolean);
+  }
+  const lead = Number(value.minimum_lead_days);
+  out.minimum_lead_days = Number.isInteger(lead) && lead >= 0 && lead <= 365 ? lead : 7;
+  // Fields an imported profile carried that this form does not edit stay as they were.
+  for (const [key, v] of Object.entries(value)) if (!(key in out)) out[key] = v;
+  return out;
 }
 
 // The stored profile and settings as the Settings page edits them.
@@ -96,6 +118,7 @@ export function toUiProfile(profile, settings = {}, secrets = {}) {
       model: llm.model || PROVIDER_DEFAULTS[backend]?.model || "", hasKey: Boolean(secrets[API_KEY_SECRET]) },
     timeZone: settings.timeZone || "",
     readingMode: ["full", "usual", "minimal"].includes(settings.readingMode) ? settings.readingMode : "usual",
+    opportunityProfile: cleanOpportunityProfile(settings.opportunityProfile),
   };
 }
 
@@ -156,7 +179,9 @@ export function toStoredSettings(ui, previous = {}) {
     if (Number(section.max) >= 1) top[s] = Number(section.max);
   }
   const summary = ui.summary || {};
-  return { ...prev, enabled, top, timeZone: ui.timeZone || prev.timeZone || "",
+  const opportunityProfile = ui.opportunityProfile === undefined ? prev.opportunityProfile ?? null
+    : cleanOpportunityProfile(ui.opportunityProfile);
+  return { ...prev, enabled, top, opportunityProfile, timeZone: ui.timeZone || prev.timeZone || "",
     llm: { backend: summary.backend || "extractive", baseUrl: summary.baseUrl || "", model: summary.model || "" },
     readingMode: ui.readingMode || prev.readingMode || "usual", publicationEnrichment: Boolean(ui.publicationEnrichment) };
 }
@@ -209,9 +234,11 @@ const GRADE_LABELS = { 100: "Must read", 70: "Relevant", 40: "Hmmm", 10: "Not fo
 // A stored paper as the page's DigestItem (web._load_today's per-item fields).
 // text: reader/text.mjs. extra: what the brew knew about the pick beyond its
 // record (digest extras `cards`): {versionLinks, openCopy, selectionReason,
-// whyShown, topicSupport}.
+// whyShown, topicSupport, opportunity}. A funding or events card also gets
+// its facts (extra.opportunity, else displayOf(record)), interested and known.
 export function toDigestItem(text, record, { key, pick = null, vote = null, reasons = [], saved = false, facets = {},
-  readerTerms = [], todayId = null, topPick = false, extra = null, gradeOf = () => null } = {}) {
+  readerTerms = [], todayId = null, topPick = false, extra = null, gradeOf = () => null,
+  interested = false, known = false, displayOf = null } = {}) {
   const ranking = { primary_facet: pick?.primaryFacet || record.ranking?.primary_facet || "",
     content_type: record.facts?.ctype || "", selection_reason: extra?.selectionReason || "" };
   const card = text.cardText(record, { summary: record.summary || "", referenceDay: todayId, ranking, facets, readerTerms });
@@ -258,7 +285,38 @@ export function toDigestItem(text, record, { key, pick = null, vote = null, reas
       .map((c) => ({ title: String(c.title), url: url(c.url), publicationLabel: String(c.publication_label || "") })),
     figure,
     versionNotes, grade, reasons: [...reasons], saved,
+    ...(DEADLINE_SECTIONS.has(section) ? {
+      opportunity: opportunityView(extra?.opportunity || displayOf?.(record, section) || null, record.metadata || {}, todayId || ""),
+      interested: Boolean(interested), known: Boolean(known) } : {}),
   };
+}
+
+// The brew's per-pick facts (opportunities.mjs opportunityDisplay) as the card shows them:
+// the deadline as a calendar date and the date Interested tracks (ics.mjs, web._tracked_date).
+export function opportunityView(display, metadata = {}, todayIso = "") {
+  if (!display || typeof display !== "object") return null;
+  const kind = ["event", "call"].includes(display.kind) ? display.kind : "funding";
+  const str = (v, fallback = "") => (typeof v === "string" && v ? v : fallback);
+  const deadline = typeof display.deadline === "string" ? friendlyDate(display.deadline) : { label: "", iso: "" };
+  const tracked = ics.trackedDate({ ...display, kind }, kind === "event", metadata || {}, todayIso);
+  return {
+    kind, status: str(display.status, "Unknown"), deadlineLabel: deadline.label || "Not stated", deadlineIso: deadline.iso,
+    amount: str(display.amount, "Amount not stated"),
+    // Conservative: only an affirmative assessment reads as eligible.
+    eligibility: display.eligibility === "Potentially eligible" ? "Potentially eligible" : "Eligibility needs verification",
+    eligibilityReason: str(display.eligibility_reason), eligibilityNote: str(display.eligibility_note),
+    eventDatesLabel: ics.friendlySpan(display.event_dates, todayIso || null), location: str(display.location, "Not stated"),
+    format: str(display.format), official: display.official === "Verified official source" ? "Verified official source" : "Verify source",
+    tracked: { ...tracked, kind: kind === "event" ? "Event" : kind === "call" ? "Call" : "Funding" },
+  };
+}
+// ics.mjs trackedView row -> the page's TrackedItem.
+export function trackedRow(v) {
+  return { key: v.key, title: v.title, url: v.url === "#" ? "" : v.url, source: v.source, kind: v.kind,
+    dateIso: v.date_iso, dateLabel: v.date_label, dateWord: v.date_word, eventDatesLabel: v.event_dates_label,
+    location: v.location, amount: v.amount,
+    eligibility: v.eligibility === "Potentially eligible" ? "Potentially eligible" : "Eligibility needs verification",
+    eligibilityNote: v.eligibility_note };
 }
 
 // ---- Network helpers ------------------------------------------------------------------
@@ -479,10 +537,24 @@ export async function createRealServices(deps = {}) {
     return result;
   };
 
+  // The card facts (opportunities.mjs): eligibility is assessed only against a
+  // complete matching profile; without one, or if the assessment fails, it needs verification.
+  const displayFunction = (settings, todayIso) => {
+    let profile = null;
+    try { profile = settings?.opportunityProfile ? loadOpportunityProfile(settings.opportunityProfile) : null; } catch { profile = null; }
+    const today = todayIso || undefined;
+    return (metadata, _profile, section) => {
+      try { return opportunityDisplay(metadata || {}, profile, section, { today }); } catch { return opportunityDisplay(metadata || {}, null, section, { today }); }
+    };
+  };
   // Map each stored digest's picks to page items in one read.
   async function itemsFor(keys, picksByKey = new Map(), { todayId, cards = {} } = {}) {
     const dump = await store.dump();
     const items = new Map(dump.items.map((r) => [r.key, r.record]));
+    const interested = new Set(dump.interested.map((m) => m.key));
+    const known = new Set(dump.known.map((m) => m.key));
+    const display = displayFunction(dump.kv.find((e) => e.name === "settings")?.value, todayId);
+    const displayOf = (record, section) => display(record.metadata, null, section);
     const votes = new Map(dump.votes.map((v) => [v.key, v]));
     const reasons = new Map(dump.reasons.map((r) => [r.key, r.reasons]));
     const saved = new Map(dump.saved.map((s) => [s.key, s.at]));
@@ -491,7 +563,7 @@ export async function createRealServices(deps = {}) {
     return keys.filter((key) => items.has(key)).map((key) => ({
       ...toDigestItem(text, items.get(key), { key, pick: picksByKey.get(key), vote: votes.get(key), reasons: reasons.get(key) || [],
         saved: saved.has(key), facets: profile.canonical_facets || {}, readerTerms: profile.keywords || [], todayId,
-        topPick: tops.has(key), extra: cards[key] || null,
+        topPick: tops.has(key), extra: cards[key] || null, interested: interested.has(key), known: known.has(key), displayOf,
         gradeOf: (k) => { const v = votes.get(k); return v ? v.grade ?? (v.value === 1 ? 70 : v.value === -1 ? 10 : 40) : null; } }),
       savedAt: saved.get(key) ?? null,
     }));
@@ -715,6 +787,47 @@ export async function createRealServices(deps = {}) {
       });
       await changed("pin");
       return { pinned };
+    },
+
+    async setInterested(key, on) {
+      const record = await recordOf(key);
+      if (!record || !DEADLINE_SECTIONS.has(record.section)) throw serviceError("invalid", "Only funding and event items can be tracked.");
+      await wrap(() => store.setInterested(key, Boolean(on), { at: now() }));
+      await changed("interested");
+      return { interested: Boolean(on) };
+    },
+
+    async setKnown(key, on) {
+      const record = await recordOf(key);
+      if (!record || !DEADLINE_SECTIONS.has(record.section)) throw serviceError("invalid", "Only funding and event items can be marked known.");
+      await wrap(() => store.setKnown(key, Boolean(on), { at: now() }));
+      await changed("known");
+      return { known: Boolean(on) };
+    },
+
+    async trackedDeadlines() {
+      const settings = await store.getSettings();
+      const today = localDate(now(), tz(settings));
+      return ics.trackedViews(await store.trackedItems(), { display: displayFunction(settings, today), today }).map(trackedRow);
+    },
+
+    async calendarFile(key) {
+      const record = await recordOf(key);
+      if (!record || !DEADLINE_SECTIONS.has(record.section)) throw serviceError("invalid", "That item has no date to add to a calendar.");
+      const settings = await store.getSettings();
+      let file;
+      try {
+        file = ics.calendarFile({ ...record, key }, displayFunction(settings)(record.metadata, null, record.section), { now: now() });
+      } catch (error) {
+        throw serviceError("invalid", /no usable date/.test(error.message) ? "This item states no date to add to a calendar." : error.message);
+      }
+      return { filename: file.filename, blob: new Blob([file.text], { type: "text/calendar" }) };
+    },
+
+    async teaNotes(digestId) {
+      const deck = await (deps.teaDeck || teaDeck)({ digestId, store, now: now() });
+      const notes = Array.isArray(deck) ? deck : deck?.notes;
+      return (Array.isArray(notes) ? notes : []).filter((n) => typeof n === "string" && n.trim()).slice(0, 32).map((n) => n.slice(0, 2000));
     },
 
     async copyForAI(items, { scope = "item", sectionName = "", date = "" } = {}) {

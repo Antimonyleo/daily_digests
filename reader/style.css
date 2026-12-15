@@ -159,7 +159,11 @@ html[data-theme="dark"] .btn.primary { color: #0e1a13; }
     bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px) + 48px);
   }
 @media (max-width: 760px) {
-    .app-utilities { position: relative; right: auto; bottom: auto; margin: 8px 16px 24px auto; }
+    /* Display ends the page; the space below it is the fixed Back to top button's
+       offset, its touch height (44px) and a 12px gap, so at the end of the page
+       the button never covers Display. */
+    .app-utilities { position: relative; right: auto; bottom: auto;
+      margin: 8px 16px calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px) + 56px) auto; }
     .back-to-top { bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 10px) + var(--dd-vv-bottom, 0px)); }
   }
 .app-utilities > summary { display: flex; align-items: center; gap: 9px; list-style: none; }
@@ -184,7 +188,8 @@ html[data-theme="dark"] .btn.primary { color: #0e1a13; }
     content: "Off"; color: var(--muted); font-size: 12px; font-weight: 500;
   }
 .app-display-options [aria-pressed="true"]::after { content: "On"; color: var(--accent); }
-html[data-pip="hidden"] .tea-break { display: none; }
+/* Above the page-scoped Pip rules, which would otherwise win on specificity. */
+html[data-pip="hidden"] .tea-break, html[data-pip="hidden"]:is([data-page="digest"],[data-page="saved"],[data-page="settings"]) .tea-break { display: none; }
 .sr-only {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -1960,3 +1965,9 @@ html[data-page="digest"] .reading-progress { top: var(--browser-bar-height, 53px
 .old-site-offer p { margin: 4px 0; }
 .old-site-offer div { display: flex; flex-wrap: wrap; gap: 8px; }
 .old-site-offer #old-site-status:empty { display: none; }
+
+/* "Add to calendar" makes the .ics file in this browser, so it is a button drawn as the old link. */
+.add-calendar { margin: 0; padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit;
+  text-decoration: underline; cursor: pointer; }
+html:is([data-page="digest"]) .opportunity-facts .add-calendar { color: var(--accent-strong); font-weight: 600; text-underline-offset: 3px; }
+.add-calendar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

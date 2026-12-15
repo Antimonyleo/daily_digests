@@ -18,11 +18,18 @@
 //   contextKeywords: string,            // "Background interests" (one per line)
 //   downweight: string[],               // "Topics to see less often"
 //   topResearch: number,                // "Maximum research items" 1–30
-//   sections: {industry|ai|regulatory|world: {on: boolean, max: number}},  // max 0–30
+//   sections: {industry|ai|regulatory|world|opportunities|events: {on: boolean, max: number}},  // max 0–30
+//   opportunityProfile: OpportunityProfile|null,  // "Your details for funding and event matching"
 //   publicationEnrichment: boolean,     // "Look up paper details online"
 //   summary: {backend: "extractive"|"api"|"anthropic", baseUrl, model, hasKey: boolean},
 //   timeZone: string,                   // IANA, detected on first save
 //   readingMode: "full"|"usual"|"minimal",  // digest size (the "reading amount")
+// }
+//
+// OpportunityProfile = {               // opportunities.OpportunityProfile field names
+//   career_stage, institution_type, country, applicant_role: string,  // required when either section is on
+//   opportunity_types, event_types, event_regions, event_formats: string[],
+//   minimum_lead_days: number,          // 0–365, default 7
 // }
 //
 // DigestItem = {
@@ -33,7 +40,16 @@
 //   grade: 100|70|40|10|null, reasons: string[], saved: boolean,
 //   optional card text (reader/text.mjs cardText): byline, findingLabel,
 //   publicationLabel, typeLabel, abstractSource, abstractMissing, selectionNote,
+//   funding and events cards only: opportunity: Opportunity|null, interested: boolean, known: boolean,
 // }
+// Opportunity = real-services opportunityView(): the brew's per-pick facts (opportunities.mjs
+//   opportunityDisplay) with their dates ready for the card (ics.mjs trackedDate):
+//   {kind: "event"|"call"|"funding", status, deadlineLabel, deadlineIso, amount,
+//    eligibility: "Potentially eligible"|"Eligibility needs verification", eligibilityReason, eligibilityNote,
+//    eventDatesLabel, location, format, official: "Verified official source"|"Verify source",
+//    tracked: {iso, label, word: "Closes"|"Deadline"|"Starts", kind: "Funding"|"Call"|"Event"}}
+// TrackedItem = {key, title, url, source, kind, dateIso, dateLabel, dateWord, eventDatesLabel,
+//   location, amount, eligibility, eligibilityNote}   (ics.mjs trackedView, web._tracked_view)
 // Digest = {id: "YYYY-MM-DD", brewedAt (ms), mode, summarizer: string,
 //   items: DigestItem[], funnel: {window_days, recent, after_filters, after_quality_gate},
 //   sourceCheck: [{source, status: "ok"|"failed"|"stale", newest (ISO|null)}],
@@ -66,6 +82,8 @@ export const SERVICE_CONTRACT = Object.freeze({
   // fraction}) with stage in ingest|dedupe|rank|summarize|render|done.
   // Resolves only when the new digest is stored; a degraded run rejects
   // {kind:"degraded"} and leaves the previous digest in place.
+  // The ingest progress event may carry emptyDeadlineSections: ["opportunities"|"events"]
+  // (enabled sections with no qualifying records today).
   brew: "({mode, signal, onProgress}) -> {digestId, count}",
   // ---- Digests -------------------------------------------------------------------
   listDigests: "-> [{id, brewedAt, count}] newest first",
@@ -78,6 +96,18 @@ export const SERVICE_CONTRACT = Object.freeze({
   feedbackStats: "-> {good, bad, signed, threshold, useful: [{digestId, useful, rated, shown}]}",
   // "Save for tomorrow" (the overflow shelf): pin one, or every overflow pick of a digest.
   pinForTomorrow: "(digestId, keys[]) -> {pinned: number}",
+  // ---- Funding and events -------------------------------------------------------------
+  // Interested: track this item's date in Coming deadlines and on the Saved page.
+  setInterested: "(key, on) -> {interested}",
+  // Mark known: only the reader's own click retires an item from future digests.
+  setKnown: "(key, on) -> {known}",
+  // Every Interested funding, call or event item, soonest date first, undated last.
+  trackedDeadlines: "-> TrackedItem[]",
+  // "Add to calendar": one item as an iCalendar file.
+  calendarFile: "(key) -> {filename, blob}",
+  // ---- Pip / tea break ---------------------------------------------------------------------
+  // Up to 32 notes for the day's Pip (each ≤ 2000 characters); [] shows no Pip.
+  teaNotes: "(digestId) -> string[]",
   // ---- Text (reader/text.mjs) ------------------------------------------------------------
   copyForAI: "(items DigestItem[], {scope: 'item'|'section', sectionName, date}) -> string",
   copySummary: "(item) -> string",
@@ -113,7 +143,7 @@ export const SERVICE_CONTRACT = Object.freeze({
   companionPush: "-> {summary: string}",
   companionDisconnect: "-> {connected: false}",
   // ---- Display preferences (theme, compact view) ------------------------------------------
-  getPrefs: "-> {theme: 'light'|'dark'|'', display: 'comfortable'|'compact'}",
+  getPrefs: "-> {theme: 'light'|'dark'|'', display: 'comfortable'|'compact', pip?: 'visible'|'hidden'}",
   setPrefs: "(partial) -> prefs",
   // ---- Release notice -----------------------------------------------------------------------
   markReleaseSeen: "(version) -> void",
@@ -121,7 +151,10 @@ export const SERVICE_CONTRACT = Object.freeze({
 });
 
 // Messages follow the old server wording (web.py parse/validate).
-const COUNT_LABEL = { industry: "Industry items", ai: "AI tools and methods items", regulatory: "Clinical and regulatory items", world: "World news items" };
+const COUNT_LABEL = { industry: "Industry items", ai: "AI tools and methods items", regulatory: "Clinical and regulatory items", world: "World news items",
+  opportunities: "Funding and opportunities items", events: "Events and calls items" };
+const OPPORTUNITY_REQUIRED = [["career_stage", "Career stage"], ["institution_type", "Institution type"],
+  ["country", "Current country"], ["applicant_role", "Applicant role"]];
 export function validateProfile(p, hasSavedKey = false) {
   const errors = [];
   const topics = (p.topics || []).filter((t) => t.name?.trim());
@@ -142,6 +175,20 @@ export function validateProfile(p, hasSavedKey = false) {
   if (!(p.topResearch >= 1 && p.topResearch <= 30)) errors.push({ field: "top_research", message: "Research items must be between 1 and 30." });
   for (const [name, s] of Object.entries(p.sections || {})) {
     if (s.on && !(s.max >= 1 && s.max <= 30)) errors.push({ field: `top_${name}`, message: `${COUNT_LABEL[name] || name} must be between 1 and 30.` });
+  }
+  if (p.sections?.opportunities?.on || p.sections?.events?.on) {
+    const o = p.opportunityProfile || {};
+    for (const [key, label] of OPPORTUNITY_REQUIRED) {
+      const value = String(o[key] ?? "").trim();
+      if (!value) errors.push({ field: `opportunity_${key}`, message: `${label} is required when opportunities or events are enabled.` });
+      else if (value.length < 2 || value.length > (key === "applicant_role" ? 160 : 120)) {
+        errors.push({ field: `opportunity_${key}`, message: `${label}: use 2 to ${key === "applicant_role" ? 160 : 120} characters.` });
+      }
+    }
+    const lead = o.minimum_lead_days ?? 7;
+    if (!(Number.isInteger(Number(lead)) && Number(lead) >= 0 && Number(lead) <= 365)) {
+      errors.push({ field: "minimum_lead_days", message: "Minimum preparation time must be between 0 and 365 days." });
+    }
   }
   for (const [label, value] of [["Authors, labs and institutions", p.authors], ["Representative works", p.seedWorks], ["Background interests", p.contextKeywords]]) {
     const lines = String(value || "").split("\n").map((x) => x.trim()).filter(Boolean);
@@ -190,14 +237,15 @@ export function emitReaderEvent(type, detail = {}) {
 // A new reader's settings before the first save (old SETTINGS defaults:
 // optional sections start off on first use, with these maximums).
 const SECTION_DEFAULTS = { industry: { on: false, max: 6 }, ai: { on: false, max: 4 },
-  regulatory: { on: false, max: 3 }, world: { on: false, max: 3 } };
+  regulatory: { on: false, max: 3 }, world: { on: false, max: 3 }, opportunities: { on: false, max: 5 }, events: { on: false, max: 5 } };
 
 export function defaultProfile() {
   return { name: "", topics: [], bio: "", seedWorks: "", authors: "", contextKeywords: "", downweight: [],
     topResearch: 12, sections: structuredClone(SECTION_DEFAULTS), publicationEnrichment: false,
     summary: { backend: "extractive", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", hasKey: false },
-    timeZone: "", readingMode: "usual" };
+    timeZone: "", readingMode: "usual", opportunityProfile: null };
 }
+
 
 
 // Backup reminder (browser/app.mjs): 7 days after the last export or first

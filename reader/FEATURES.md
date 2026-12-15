@@ -1,4 +1,4 @@
-# Reader acceptance checklist (phase 1 and the phase-2 wiring)
+# Reader acceptance checklist (phase 1 and phase 2)
 
 This checklist covers the plain-JS website reader (`reader/index.html` + `app.mjs`). It replaces the
 Pyodide shell (`browser/`) and the server-rendered pages (`templates/`). Every entry names
@@ -220,8 +220,70 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 Tests that pin the old wording and must change when the reader replaces `browser/`: shell-bar.test.mjs:17-18 and :28, :31 and :36 (download-size stamp), verify-browser.mjs:652 (`heat, fan noise and battery use`), and frontend.test.mjs compute pins.
 
-## Phase 2 and app-only (excluded here)
-- Phase 2: Funding & Opportunities and Events & Calls sections, their empty notes and degraded wording; the opportunity profile; opportunity facts and countdowns; `Interested`, `Coming deadlines`, `Tracked deadlines`, `Stop tracking`; `Mark known`; `.ics` export; Pip / tea break and `Show Pip`; the guide paragraph on funding cards.
+## Phase 2: funding, events, deadlines and Pip
+
+Old-code keys as above, plus `P` = _pip.html.j2 / _pip.js.j2 / _pip.css.j2, `CD` = _countdown.js.j2 and `O` = src/dailydigest/opportunities.py.
+Checked in the demo (`?demo`: fictional calls and events stand in for the feed's) by `reader/app.test.mjs`, in the real services by
+`reader/real-services.test.mjs`, and in a browser drive at 390 px and 1360 px (cold, every outside request blocked).
+
+### Sections and their notes (D:763-775, W:2163-2177, R:398-405)
+- [x] Section titles `Funding & Opportunities` and `Events & Calls`, in the contents strip and as section blocks.
+- [x] Today's digest shows an enabled section with no qualified items as an empty block (count 0) with the old notes: `No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.` / `No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.`
+- [~] Brew progress: ` No qualifying funding or events records today.` is appended to the `Fetching from sources…` stage when the brew reports `emptyDeadlineSections` (the worker sends it; not yet seen in a real brew).
+- [~] Degraded wording: `Funding source coverage is degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current digest. Check source health and retry.` (and `Events …`) comes from the brew as a `degraded` error; the brew page shows it as given and the saved digest stays. Needs the worker's funding sources to be seen in a real brew.
+
+### Card facts (D:620-650, W:1063-1082, O:394-454)
+- [x] `.opportunity-facts` with `data-opportunity-kind` event / call / funding.
+- [x] Funding and calls: `Closes:` and the deadline as a date (`Dec 24, 2026`), or the stated text (`Recurring call; see the official page for this round`, `See the announcement for due dates (expires …)`, `Not stated`); `Amount:` (`$a–$b`, `Up to …`, `From …`, `Amount not stated`) and the status unless Open, Recurring or Unknown.
+- [x] Events: `Date:` (`Feb 14–16, 2027`, else `Not stated`) · `Where:` location · format; `Deadline:` when dated.
+- [x] Eligibility: `Potentially eligible` only for an affirmative assessment; anything else reads `check the official call` / `check the official page` with `data-needs-verification`; the specific note after ` · `.
+- [x] `Official call` / `Official page` link (new tab, `safeUrl`) and `(Verified official source)` / `(Verify source)`.
+- [x] `Add to calendar`: an `.ics` file made in this browser (ics.mjs `calendarFile`); an item with no date says `This item states no date to add to a calendar.`
+- [x] Countdowns (CD): ` · today`, ` · tomorrow`, ` · in N days`, ` · in N weeks`, ` · in N months`, ` · passed`, from the reader's local date; `data-deadline-soon` within 14 days; shown on a card only while it is tracked.
+- [x] Byline: `Posted ` before a listing's date; a listed event hides the posting date.
+- [x] The brew's per-pick facts (opportunities.mjs `opportunityDisplay`) are kept in the digest extras `cards`; an older digest without them gets the record's own facts with eligibility needing verification.
+
+### Interested and Coming deadlines (D:575-584, D:731-737, D:1336-1360, D:1605-1640, W:1186-1252)
+- [x] `Interested` button on funding and event cards (`⚐`/`⚑`, `Interested: track this deadline` / `Interested: stop tracking this deadline`, title `Track this deadline in Coming deadlines`).
+- [x] Statuses: `Tracking this deadline…`, `Removing from tracked deadlines…`, `Tracking this deadline in Coming deadlines`, `Tracked · no date stated, see Saved`, `No longer tracking this deadline`, `Tracking was not saved. Try again.`, toast `Could not update tracked deadlines`.
+- [x] `Coming deadlines` strip (hidden while empty): up to six upcoming tracked dates across digests, `Closes` / `Deadline` / `Starts` + date + countdown, title, kind (`Funding` / `Call` / `Event`); `All tracked · N more`. An item on the page opens in place (clearing a filter that hides it); others open their page. Updated at once after Interested.
+- [x] The tracked date (ics.mjs `trackedDate`, W:_tracked_date): the next stated deadline including later stages, else an upcoming event's start, else the last date shown as passed.
+
+### Saved page: Tracked deadlines (S:17-38, S:100-125)
+- [x] `Tracked deadlines` (first page, no search) with `Items you marked Interested. Dates and eligibility come from the listing; confirm them on the official page.`, soonest first, undated last.
+- [x] Row: date word, date and countdown (`data-deadline-soon`, `data-deadline-passed`) or the stated text; title link; `Event · source · dates · location` or `Funding · source · amount`; `Eligibility: …` and `Add to calendar`.
+- [x] `Stop tracking` keeps the row and turns into `Track again`; `Not saved · try again` on failure.
+
+### Mark known (D:742-749, D:1569-1603)
+- [x] Under `More` on funding and event cards: `Mark known` / `Known` (`⊘`/`✓`, `Mark as known so it stops appearing` / `Show this again in future digests`); the menu closes.
+- [x] Statuses: `Updating known status…`, `Marked known - it won't come back`, `Un-marked - it can appear again`, `Known status was not saved. Try again.`, toast `Could not update the known flag`.
+- [x] Only the reader's click sets it (store `known`); the demo's next brew leaves a known item out. In a real brew this is the worker's selection.
+
+### Settings (T:440-546, T:1259-1277, T:1377-1379, W:2018-2052)
+- [x] Toggles `Funding & Opportunities` (`Include Funding and Opportunities`, `Maximum opportunities items`) and `Events & Calls` (`Include Events and Calls`, `Maximum events items`) with the old descriptions; default off, maximum 5.
+- [x] Section summary `Research · Funding · Events`; with none on, `Research only · add funding, events and more`.
+- [x] `Your details for funding and event matching`, its hint, and the required `Career stage`, `Institution type`, `Current country`, `Applicant role` with the old placeholders; hidden, disabled and not required while both sections are off.
+- [x] `Optional matching preferences` (`Add only constraints or preferences that apply to you.`): `Opportunity types`, `Event types`, `Event regions`, `Event formats`, `Minimum preparation time (days)` 0–365, default 7.
+- [x] Messages: `{label} is required when opportunities or events are enabled.`, `Minimum preparation time must be between 0 and 365 days.`, `Funding and opportunities items must be between 1 and 30.`, `Events and calls items must be between 1 and 30.`
+- [x] Kept in settings as `opportunityProfile` (OpportunityProfile field names); kept as saved while both sections are off; fields the form does not edit (from an imported `opportunities.yaml`) survive a save.
+
+### Pip / tea break (P, B:175-183, B:273-287)
+- [x] Pip on the digest, Saved and Settings pages: the old markup and controller (`reader/pip.mjs` is `_pip.js.j2` plus its export; tests keep both identical), the old CSS, leaves `0/10`, `data-note-kind` fact / joke, dragging and keys, docking at 1440 px.
+- [x] Notes: `services.teaNotes(digestId)` (tea.mjs `teaDeck` in the real services, a fixed fictional deck in the demo); no notes, no Pip.
+- [x] `Show Pip` in the Display menu (`aria-pressed`, hidden when the page has no Pip), saved as `dailydigest-pip` and in the interface preferences; `pipvisibilitychange` for the controller; print hides Pip.
+- [x] The hide rule now outranks the page-scoped Pip rules (it did not in the reader's stylesheet, so `Show Pip` off left Pip visible).
+
+### Guide
+- [x] `On funding and event cards, Interested tracks the deadline under Coming deadlines and on the Saved page; Mark known (under More) stops showing the card.`
+
+### Phase-2 deliberate differences
+- `Add to calendar` is a button drawn as the old link: the file is made in the browser, not fetched from `/calendar/{id}.ics`.
+- `All tracked` goes to `#/saved?show=tracked` (was `/saved#tracked`).
+- The old static site's `… · saving browser copy…` statuses do not apply (there is no second copy to wait for).
+- Interested and Mark known apply to the shown card only; the old page also marked other versions of the same work, which funding and event cards do not have in the reader.
+- The old static site's cached reading view had its own `Show Pip` / `Visit Pip` / `Hide Pip` button; the reader has no cached reading view, so the Display menu's `Show Pip` covers it.
+
+## App only (excluded here)
 - App only: morning digest, backups-to-folder row, `Website` row and `Bring it here`, local updater notice, one-click `Save to Zotero`, signed-in Claude Code / Codex running natively.
 
 ## Added in the final UI round

@@ -153,7 +153,8 @@ test("imported settings keep the app's section defaults through a save", async (
   const { readerSettingsFromEnv, parseEnv } = await import("./import-old.mjs");
   const imported = readerSettingsFromEnv(parseEnv('INCLUDE_WORLD="false"\nTOP_RESEARCH="9"\nMIN_TOPIC_RELEVANCE="0.7"\n'));
   const ui = toUiProfile({ name: "x", keywords: ["a"] }, imported, {});
-  assert.deepEqual(Object.fromEntries(Object.entries(ui.sections).map(([k, v]) => [k, v.on])), { industry: true, ai: true, regulatory: true, world: false });
+  assert.deepEqual(Object.fromEntries(Object.entries(ui.sections).map(([k, v]) => [k, v.on])), { industry: true, ai: true, regulatory: true, world: false,
+    opportunities: false, events: false });
   assert.equal(ui.topResearch, 9);
   const { readerSettings } = await import("./embed.mjs");
   assert.deepEqual(readerSettings(settingsFields(toStoredSettings({ ...ui, readingMode: "minimal" }, imported))), readerSettings(settingsFields(imported)));
@@ -321,4 +322,107 @@ test("the personal searches' vectors are kept between brews, per vector space, f
   assert.deepEqual(embedded, ["alpha", "beta"], "unused past SEARCH_VECTOR_DAYS");
   const saved = await store.getValue("searchVectors");
   assert.deepEqual(Object.keys(saved.entries).length, 2, "stale entries are dropped");
+});
+
+// ---- Phase 2: funding and events ----------------------------------------------------------------
+
+const fundingRecord = (over = {}) => ({ key: "opp-1", title: "Seed grants for laboratory methods", url: "https://example.org/call",
+  source: "Northwind Science Foundation", section: "opportunities", published_at: "2026-12-10T00:00:00Z",
+  abstract: "A fictional call.", metadata: { deadline: "2027-01-20", amount_max: 50000, currency: "USD", official: true,
+    deadlines: [{ date: "2027-01-05", label: "Letter of intent" }] }, ...over });
+const eventRecord = (over = {}) => fundingRecord({ key: "evt-1", title: "Imaging workshop", section: "events",
+  metadata: { record_type: "event", deadline: "2026-11-30", event_start: "2027-02-14", event_end: "2027-02-16",
+    location: "Lyon, France", format: "hybrid" }, ...over });
+
+test("funding and events cards carry the brew's facts, Interested and Mark known", async () => {
+  const { toDigestItem, opportunityView } = await import("./real-services.mjs");
+  const today = "2026-12-15";
+  const display = { kind: "funding", status: "Open", deadline: "2027-01-20", amount: "Up to $50,000",
+    eligibility: "Potentially eligible", eligibility_reason: "Country matches", eligibility_note: "Country matches",
+    event_dates: "", location: "Not stated", format: "", official: "Verified official source" };
+  const item = toDigestItem(text, fundingRecord(), { key: "opp-1", todayId: today, extra: { opportunity: display }, interested: true });
+  assert.equal(item.opportunity.deadlineLabel, "Jan 20, 2027");
+  assert.equal(item.opportunity.deadlineIso, "2027-01-20");
+  assert.deepEqual(item.opportunity.tracked, { iso: "2027-01-05", label: "Jan 5, 2027", word: "Closes", kind: "Funding" });
+  assert.equal(item.opportunity.eligibility, "Potentially eligible");
+  assert.equal(item.interested, true);
+  assert.equal(item.known, false);
+  // Without the brew's facts (an older digest) the record's own facts stand, eligibility unverified.
+  const older = toDigestItem(text, eventRecord(), { key: "evt-1", todayId: today,
+    displayOf: (record, section) => ({ kind: "event", deadline: record.metadata.deadline, event_dates: "2027-02-14–2027-02-16", location: "Lyon, France", format: "Hybrid" }) });
+  assert.equal(older.opportunity.kind, "event");
+  assert.equal(older.opportunity.eligibility, "Eligibility needs verification");
+  assert.equal(older.opportunity.eventDatesLabel, "Feb 14–16, 2027");
+  assert.deepEqual(older.opportunity.tracked, { iso: "2027-02-14", label: "Feb 14, 2027", word: "Starts", kind: "Event" });
+  // Research cards carry none of it.
+  const research = toDigestItem(text, fundingRecord({ section: "research" }), { key: "r", todayId: today });
+  assert.equal("opportunity" in research || "interested" in research, false);
+  assert.equal(opportunityView(null), null);
+});
+
+test("Interested, Mark known, tracked deadlines, calendar file and Pip notes use the reader's store", async () => {
+  const clock = { t: Date.parse("2026-12-15T09:00:00Z") };
+  const teaCalls = [];
+  const { services: s, store } = await services({ clock, teaDeck: async (args) => { teaCalls.push(args.digestId); return ["Lab joke — fictional.", 7, "Tiny fact — fictional."]; } });
+  await store.setSettings({ timeZone: "UTC" });
+  for (const record of [fundingRecord(), eventRecord(), fundingRecord({ key: "opp-2", title: "Undated call", metadata: { status: "recurring" } }),
+    fundingRecord({ key: "paper", section: "research" })]) {
+    await store.setInterested(record, true);
+    await store.setInterested(record.key, false);
+  }
+  await s.setInterested("opp-2", true);
+  await s.setInterested("evt-1", true);
+  await s.setInterested("opp-1", true);
+  await assert.rejects(s.setInterested("paper", true), (e) => e.kind === "invalid");
+  const tracked = await s.trackedDeadlines();
+  assert.deepEqual(tracked.map((r) => [r.key, r.dateWord, r.dateIso]), [
+    ["opp-1", "Closes", "2027-01-05"], ["evt-1", "Starts", "2027-02-14"], ["opp-2", "Deadline", ""]]);
+  assert.equal(tracked[0].kind, "Funding");
+  assert.equal(tracked[0].source, "Northwind Science Foundation");
+  assert.equal(tracked[1].location, "Lyon, France");
+  assert.equal(tracked[2].dateLabel, "Recurring call; see the official page for this round");
+  // No matching profile: eligibility is never claimed.
+  assert.ok(tracked.every((r) => r.eligibility === "Eligibility needs verification"));
+  await s.setInterested("evt-1", false);
+  assert.deepEqual((await s.trackedDeadlines()).map((r) => r.key), ["opp-1", "opp-2"]);
+  // Mark known is the reader's own mark, kept in the store.
+  await s.setKnown("opp-1", true);
+  assert.deepEqual((await store.dump()).known.map((k) => k.key), ["opp-1"]);
+  await s.setKnown("opp-1", false);
+  assert.deepEqual((await store.dump()).known, []);
+  await assert.rejects(s.setKnown("paper", true), (e) => e.kind === "invalid");
+  // Add to calendar: an .ics file made here; an item with no date says so.
+  const { filename, blob } = await s.calendarFile("evt-1");
+  assert.equal(filename, "dailydigest-evt-1.ics");
+  const ics = await blob.text();
+  assert.match(ics, /DTSTART;VALUE=DATE:20270214\r\nDTEND;VALUE=DATE:20270217/);
+  await assert.rejects(s.calendarFile("opp-2"), (e) => e.kind === "invalid" && /no date/.test(e.message));
+  // Pip: the day's deck, strings only.
+  assert.deepEqual(await s.teaNotes("2026-12-15"), ["Lab joke — fictional.", "Tiny fact — fictional."]);
+  assert.deepEqual(teaCalls, ["2026-12-15"]);
+});
+
+test("the matching details round-trip through settings and are required with a deadline section", async () => {
+  const { services: s, store } = await services();
+  const ui = { ...fictional(), sections: { ...fictional().sections, events: { on: true, max: 4 } } };
+  await assert.rejects(s.saveProfile(ui), (e) => e.errors.map((x) => x.field).join() ===
+    "opportunity_career_stage,opportunity_institution_type,opportunity_country,opportunity_applicant_role");
+  const saved = await s.saveProfile({ ...ui, opportunityProfile: { career_stage: " Postdoctoral researcher ", institution_type: "Nonprofit university",
+    country: "France", applicant_role: "Fellow", event_types: ["conference", " workshop "], minimum_lead_days: 21 } });
+  assert.deepEqual(saved.sections.events, { on: true, max: 4 });
+  assert.equal(saved.sections.opportunities.on, false);
+  assert.deepEqual(saved.opportunityProfile, { career_stage: "Postdoctoral researcher", institution_type: "Nonprofit university", country: "France",
+    applicant_role: "Fellow", opportunity_types: [], event_types: ["conference", "workshop"], event_regions: [], event_formats: [], minimum_lead_days: 21 });
+  const settings = await store.getSettings();
+  assert.equal(settings.enabled.events, true);
+  assert.equal(settings.top.events, 4);
+  assert.equal(settings.opportunityProfile.country, "France");
+  assert.equal(settingsFields(settings).include_events, true);
+  // Switching both sections off keeps the details for later.
+  await s.saveProfile({ ...saved, sections: { ...saved.sections, events: { on: false, max: 4 } } });
+  assert.equal((await store.getSettings()).opportunityProfile.country, "France");
+  // An imported profile's extra fields (citizenship, travel support) survive a save.
+  await store.setSettings({ ...(await store.getSettings()), opportunityProfile: { ...settings.opportunityProfile, citizenship_or_residency: "EU", requires_travel_support: true } });
+  await s.saveProfile({ ...(await s.getProfile()), name: "Ada" });
+  assert.equal((await store.getSettings()).opportunityProfile.citizenship_or_residency, "EU");
 });

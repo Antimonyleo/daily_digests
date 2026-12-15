@@ -4,6 +4,9 @@
 // demo key; the brew is real (reader/worker.mjs runs brewDigest on the
 // fictional golden feed in reader/fixtures/), nothing is sent anywhere.
 import { serviceError, defaultProfile, backupReminderDue, validateProfile } from "./services.mjs";
+// The same card facts and tracked rows as the reader's own data (ics.mjs, web.py).
+import { opportunityView, trackedRow } from "./real-services.mjs";
+import { trackedViews } from "./ics.mjs";
 
 const KEY = "dailydigest-reader-demo-v1";
 export const DEMO_RELEASE = { version: "2026.12.14", date: "2026-12-14",
@@ -46,14 +49,59 @@ export function pickToItem(pick, index, counters) {
   };
 }
 
+// Fictional funding calls and events (opportunities.mjs opportunityDisplay
+// shapes), dated from the brew day so countdowns and Coming deadlines show.
+const addDays = (iso, days) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+export function demoOpportunities(digestId) {
+  const d = (n) => addDays(digestId, n);
+  return [
+    { key: "demo-opp-1", section: "opportunities", title: "Seed grants for early-career laboratory methods", venue: "Northwind Science Foundation",
+      url: "https://example.org/northwind/seed-grants", publishedAt: `${d(-3)}T00:00:00Z`,
+      abstract: "Fictional demo call: one-year awards for new laboratory methods led by researchers within ten years of their doctorate.",
+      metadata: { deadline: d(9) },
+      display: { kind: "funding", status: "Open", deadline: d(9), amount: "$20,000–$50,000", eligibility: "Potentially eligible",
+        eligibility_reason: "Career stage and country match the call", eligibility_note: "Career stage and country match the call",
+        event_dates: "", location: "Not stated", format: "", official: "Verified official source" } },
+    { key: "demo-opp-2", section: "opportunities", title: "Collaborative instrument-sharing awards", venue: "Example Research Council",
+      url: "https://example.org/erc-demo/instrument-sharing", publishedAt: `${d(-10)}T00:00:00Z`,
+      abstract: "Fictional demo call: support for shared instruments across two or more institutions.",
+      metadata: { deadline: d(52), deadlines: [{ date: d(24), label: "Letter of intent" }] },
+      display: { kind: "funding", status: "Forecasted", deadline: d(52), amount: "Up to €250,000", eligibility: "Eligibility needs verification",
+        eligibility_reason: "Applicant country is not stated in the call", eligibility_note: "Applicant country is not stated in the call",
+        event_dates: "", location: "Not stated", format: "", official: "Verify source" } },
+    { key: "demo-evt-1", section: "events", title: "Winter workshop on quantitative imaging", venue: "Lakeside Institute",
+      url: "https://example.org/lakeside/imaging-workshop", publishedAt: `${d(-5)}T00:00:00Z`,
+      abstract: "Fictional demo event: three days of talks and hands-on sessions on quantitative light microscopy.",
+      metadata: { deadline: d(18), event_start: d(61), event_end: d(63) },
+      display: { kind: "event", status: "Open", deadline: d(18), amount: "Amount not stated", eligibility: "Eligibility needs verification",
+        eligibility_reason: "Check official requirements", eligibility_note: "",
+        event_dates: `${d(61)}–${d(63)}`, location: "Lyon, France", format: "Hybrid", official: "Verified official source" } },
+    { key: "demo-evt-2", section: "events", title: "Travel fellowships for summer courses", venue: "Example Biology Society",
+      url: "https://example.org/ebs/travel-fellowships", publishedAt: `${d(-1)}T00:00:00Z`,
+      abstract: "Fictional demo call: travel support for course participants.",
+      metadata: { deadline: "Recurring call; see the official page for this round" },
+      display: { kind: "call", status: "Recurring", deadline: "Recurring call; see the official page for this round", amount: "Up to $1,500",
+        eligibility: "Eligibility needs verification", eligibility_reason: "Check official requirements", eligibility_note: "",
+        event_dates: "", location: "Not stated", format: "", official: "Verified official source" } },
+  ];
+}
+export const DEMO_TEA_NOTES = [
+  "Tiny fact — Demo note: a cup of tea cools faster when stirred, because stirring keeps bringing warm liquid to the surface.",
+  "Lab joke — Demo note: the centrifuge was unbalanced, so it went to therapy. It is still spinning the story.",
+  "Tiny fact — Demo note: a leaf's colour comes from the light it reflects; chlorophyll absorbs most of the red and blue.",
+  "Lab joke — Demo note: my experiment worked first time. I am now repeating it to find out what went wrong.",
+];
+const icsText = (lines) => lines.join("\r\n");
+
 export function createDemoServices({ storage = globalThis.localStorage, now = () => Date.now(), simulateRelease = false,
   makeWorker = () => new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" }) } = {}) {
   const load = () => {
     try { return JSON.parse(storage.getItem(KEY)) || null; } catch { return null; }
   };
-  const initialState = () => ({ profile: null, digests: {}, votes: {}, saved: {}, prefs: { theme: "", display: "comfortable" },
+  const initialState = () => ({ profile: null, digests: {}, votes: {}, saved: {}, interested: {}, known: {}, prefs: { theme: "", display: "comfortable" },
     releaseSeen: null, backup: { lastExportAt: null, changesSince: 0, laterAt: null }, companion: null, shown: [] });
   let state = load() || initialState();
+  state.interested ||= {}; state.known ||= {};
   const save = () => {
     try { storage.setItem(KEY, JSON.stringify(state)); } catch (error) {
       throw serviceError("storage", `This browser would not save the change: ${error.message}`);
@@ -61,10 +109,17 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
   };
   const changed = () => { state.backup.changesSince += 1; save(); };
   const allItems = () => Object.values(state.digests).flatMap((d) => d.items);
-  const findItem = (key) => allItems().find((it) => it.key === key) || state.saved[key]?.item;
-  const decorate = (item) => ({ ...item, grade: state.votes[item.key]?.grade ?? null,
-    reasons: state.votes[item.key]?.reasons ?? [], saved: !!state.saved[item.key] });
+  // A tracked or known item is kept after its digest is replaced, as the store keeps its record.
+  const findItem = (key) => allItems().find((it) => it.key === key) || state.saved[key]?.item || state.kept?.[key];
   const tz = () => state.profile?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const decorate = (item) => {
+    const { facts, ...rest } = item;
+    const out = { ...rest, grade: state.votes[item.key]?.grade ?? null,
+      reasons: state.votes[item.key]?.reasons ?? [], saved: !!state.saved[item.key] };
+    if (facts) Object.assign(out, { opportunity: opportunityView(facts.display, facts.metadata, localDay(now(), tz())),
+      interested: !!state.interested[item.key], known: !!state.known[item.key] });
+    return out;
+  };
 
   const validate = validateProfile;
 
@@ -134,7 +189,9 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
           worker.addEventListener("error", (event) => reject(serviceError("failed", event.message || "The brewing worker stopped")));
           worker.postMessage({ type: "brew", id, input: { source: "demo", base: new URL("./", import.meta.url).href,
             now: t, digestId, timeZone: tz(), mode, lastDigestAt: last ? state.digests[last].brewedAt : null,
-            history, reader: null, sections: state.profile?.sections, topResearch: state.profile?.topResearch } });
+            // Funding and events are the demo's own fictional items (below), not the worker's.
+            history, reader: null, sections: Object.fromEntries(Object.entries(state.profile?.sections || {})
+              .filter(([name]) => name !== "opportunities" && name !== "events")), topResearch: state.profile?.topResearch } });
         });
         const failed = result.sources.filter((s) => !s.ok);
         if (failed.length > result.sources.length / 2) {
@@ -147,6 +204,19 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
           item.record = { key: p.item.key, identity: p.item.identity, source: p.item.source, bucket: p.item.bucket, facts: p.item.facts };
           return item;
         });
+        // The demo feed has no funding or events; fictional ones stand in when
+        // the reader turned those sections on (a known one stays out).
+        for (const section of ["opportunities", "events"]) {
+          const on = state.profile?.sections?.[section];
+          if (!on?.on) continue;
+          demoOpportunities(digestId).filter((o) => o.section === section && !state.known[o.key]).slice(0, on.max || 5).forEach((o, n) => {
+            items.push({ key: o.key, label: `${section === "events" ? "E" : "F"}${n + 1}`, section, title: o.title, url: o.url, venue: o.venue,
+              authors: "", publishedAt: o.publishedAt, abstract: o.abstract, doi: "", preprint: false, sourceBucket: "",
+              topic: "", topPick: n === 0, priority: "read", summary: { keyFinding: "", whyRead: "", caveat: "" },
+              plainSummary: o.abstract, whyShown: [], topicSupport: null,
+              facts: { display: o.display, metadata: o.metadata }, record: { key: o.key, identity: [], source: o.venue } });
+          });
+        }
         state.digests[digestId] = { id: digestId, brewedAt: t, mode, summarizer: "Extractive", items,
           funnel: result.funnel, sourceCheck: result.sources.map((s) => ({ source: s.source, status: s.ok ? "ok" : "failed",
             items: s.items, newest: result.feedGeneratedAt })) };
@@ -265,6 +335,38 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
       return { summary: `Restored ${Object.keys(state.digests).length} digests, ${Object.keys(state.votes).length} ratings and ${Object.keys(state.saved).length} saved papers.` };
     },
     async pinForTomorrow(digestId, keys) { return { pinned: keys.length }; },
+    async setInterested(key, on) {
+      if (!findItem(key)?.facts) throw serviceError("invalid", "Only funding and event items can be tracked.");
+      if (on) { state.interested[key] = now(); (state.kept ||= {})[key] = findItem(key); } else delete state.interested[key];
+      changed();
+      return { interested: !!on };
+    },
+    async setKnown(key, on) {
+      if (!findItem(key)?.facts) throw serviceError("invalid", "Only funding and event items can be marked known.");
+      if (on) { state.known[key] = now(); (state.kept ||= {})[key] = findItem(key); } else delete state.known[key];
+      changed();
+      return { known: !!on };
+    },
+    async trackedDeadlines() {
+      const today = localDay(now(), tz());
+      const entries = Object.entries(state.interested).sort((a, b) => a[1] - b[1]).map(([key]) => ({ key, item: findItem(key) }))
+        .filter((e) => e.item?.facts).map(({ key, item }) => ({ key, record: { key, title: item.title, url: item.url, source: item.venue,
+          section: item.section, metadata: item.facts.metadata, display: item.facts.display } }));
+      const byKey = new Map(entries.map((e) => [e.record.metadata, e.record.display]));
+      return trackedViews(entries, { display: (metadata) => byKey.get(metadata), today }).map(trackedRow);
+    },
+    async calendarFile(key) {
+      const item = findItem(key);
+      if (!item?.facts) throw serviceError("invalid", "That item has no date to add to a calendar.");
+      const view = opportunityView(item.facts.display, item.facts.metadata, localDay(now(), tz()));
+      const day = (view.tracked.iso || localDay(now(), tz())).replaceAll("-", "");
+      const text = icsText(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//DailyDigest//Demo//EN", "BEGIN:VEVENT",
+        `UID:${key}@demo.dailydigest`, `DTSTAMP:${new Date(now()).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+        `DTSTART;VALUE=DATE:${day}`, `SUMMARY:${view.tracked.word}: ${item.title}`, `URL:${item.url}`,
+        "DESCRIPTION:Fictional demo item. Confirm dates and eligibility on the official page.", "END:VEVENT", "END:VCALENDAR", ""]);
+      return { filename: `dailydigest-${key}.ics`, blob: new Blob([text], { type: "text/calendar" }) };
+    },
+    async teaNotes() { return [...DEMO_TEA_NOTES]; },
     async storageState() {
       return { granted: false, canRequest: true, atRisk: false, status: "Stored on this device. Export a backup before clearing browser data.",
         buttonDisabled: false, showBanner: false };
