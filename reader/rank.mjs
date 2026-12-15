@@ -174,7 +174,16 @@ export function knnScores(candidates, exemplars, k = 8) {
       products[t] = f32(weights[t] * exemplars[topIdx[t]].gw);
     }
     const den = sumF32(weights, kk);
-    return den > 0 ? f32(sumF32(products, kk) / den) : 0;
+    if (!(den > 0)) return 0;
+    // Neighbours of one grade give exactly that grade (votes._knn_scores), so
+    // such papers tie for real instead of by float rounding noise.
+    let grade = null, single = true;
+    for (let t = 0; t < kk; t++) {
+      if (!(weights[t] > 0)) continue;
+      const g = exemplars[topIdx[t]].gw;
+      if (grade === null) grade = g; else if (g !== grade) { single = false; break; }
+    }
+    return single ? f32(grade) : f32(sumF32(products, kk) / den);
   });
 }
 

@@ -164,3 +164,17 @@ def test_golden_file_exercises_every_scoring_branch(monkeypatch):
     assert any(topic[i] > 0.7 and f["label"] in {"Review", "Perspective"}
                and f["bucket"] == "published_journal" for i, f in items.items() if i in topic)
     assert any(f["ctype"] in {"editorial", "commentary"} for f in facts)
+
+
+def test_neighbours_of_one_grade_give_exactly_that_grade():
+    """Same-grade neighbours are a true tie, not a float-noise ordering."""
+    rng = np.random.default_rng(3)
+    ex = rng.normal(size=(5, 16)).astype(np.float32)
+    ex /= np.linalg.norm(ex, axis=1, keepdims=True)
+    cand = rng.normal(size=(4, 16)).astype(np.float32)
+    cand /= np.linalg.norm(cand, axis=1, keepdims=True)
+    ids = np.arange(5)
+    same = votes._knn_scores(cand, [None] * 4, ids, ex, np.full(5, 0.4, np.float32), 3)
+    assert same[same != 0].tolist() == [np.float32(0.4)] * int((same != 0).sum())
+    mixed = votes._knn_scores(cand, [None] * 4, ids, ex, np.array([1, 0.4, -0.8, 0.4, -0.2], np.float32), 5)
+    assert len(set(mixed.tolist())) > 1

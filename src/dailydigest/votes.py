@@ -271,7 +271,13 @@ def _knn_scores(
         w = np.maximum(srow[idx], 0.0) ** 2
         denom = float(w.sum())
         if denom > 0:
-            out[i] = float((w * gw[idx]).sum() / denom)
+            grades = gw[idx][w > 0]
+            # Neighbours of one grade give exactly that grade, so such
+            # candidates tie for real instead of by float rounding noise.
+            if (grades == grades[0]).all():
+                out[i] = grades[0]
+            else:
+                out[i] = float((w * gw[idx]).sum() / denom)
     return out
 
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { containsTerm, freshness, fuse, scorePool } from "./rank.mjs";
+import { containsTerm, freshness, fuse, knnScores, scorePool } from "./rank.mjs";
 
 const golden = JSON.parse(readFileSync(new URL("./fixtures/rank-golden.json", import.meta.url)));
 
@@ -49,4 +49,14 @@ test("research older than two days loses a little, brand-new work gains a little
     published_at: new Date(now - days * 86400000).toISOString() });
   assert.equal(freshness(f(1), now), -0.05);
   assert.equal(freshness(f(30), now), 0.08);
+});
+
+test("neighbours of one grade give exactly that grade, as the Python brew does", () => {
+  const unit = (v) => { const n = Math.hypot(...v); return Float32Array.from(v.map((x) => x / n)); };
+  const ex = [[1, 0.2, 0], [0.8, 0.5, 0.1], [0.9, 0, 0.3]].map((v, i) => ({ id: i + 1, key: `e${i}`, u: unit(v), gw: Math.fround(0.4) }));
+  const cands = [[1, 0.1, 0.1], [0.7, 0.6, 0.2]].map((v, i) => ({ id: 10 + i, key: `c${i}`, u: unit(v) }));
+  assert.deepEqual(knnScores(cands, ex, 3), [Math.fround(0.4), Math.fround(0.4)]);
+  ex[1].gw = Math.fround(-0.8);
+  const mixed = knnScores(cands, ex, 3);
+  assert.ok(mixed.every((s) => s < 0.4 && s > -0.8));
 });
