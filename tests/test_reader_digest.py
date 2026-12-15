@@ -25,6 +25,8 @@ import numpy as np
 import pytest
 import yaml
 
+from tests.reader_golden import assert_matches_golden
+
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "reader" / "fixtures" / "digest-golden.json"
 NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
@@ -729,10 +731,6 @@ def generate(monkeypatch, tmp_path):
             "coverage": coverage_cases(monkeypatch, tmp_path), "topic_support": support_cases()}
 
 
-def _comparable(golden):
-    return json.loads(json.dumps(golden, sort_keys=True))
-
-
 @pytest.fixture
 def frozen_modules_restored():
     """Modules first imported during a brew bound the fixed clock or fake
@@ -756,7 +754,7 @@ def test_reader_digest_golden(monkeypatch, tmp_path, frozen_modules_restored):
     if os.environ.get("DAILYDIGEST_UPDATE_GOLDEN"):
         GOLDEN.write_text(json.dumps(golden, sort_keys=True, separators=(",", ":")) + "\n")
     stored = json.loads(GOLDEN.read_text())
-    assert _comparable(golden) == stored
+    assert_matches_golden(golden, stored)
 
 
 def test_golden_covers_the_hard_cases():

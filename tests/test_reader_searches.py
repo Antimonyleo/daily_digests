@@ -33,6 +33,7 @@ import numpy as np
 import yaml
 
 from tests import test_reader_digest as digest
+from tests.reader_golden import assert_matches_golden
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "reader" / "fixtures" / "searches-golden.json"
@@ -452,7 +453,7 @@ def test_reader_searches_golden(monkeypatch, tmp_path, frozen_modules_restored):
     golden = generate(monkeypatch, tmp_path)
     if os.environ.get("DAILYDIGEST_UPDATE_GOLDEN"):
         GOLDEN.write_text(json.dumps(golden, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
-    assert json.loads(json.dumps(golden, sort_keys=True)) == json.loads(GOLDEN.read_text())
+    assert_matches_golden(golden, json.loads(GOLDEN.read_text()))
 
 
 

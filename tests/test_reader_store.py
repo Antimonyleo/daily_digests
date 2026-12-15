@@ -33,6 +33,8 @@ import numpy as np
 import pytest
 import yaml
 
+from tests.reader_golden import assert_matches_golden
+
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "reader" / "fixtures" / "store-import.json"
 NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
@@ -378,7 +380,7 @@ def test_reader_store_import_golden(monkeypatch, tmp_path):
     golden = generate(monkeypatch, tmp_path)
     if os.environ.get("DAILYDIGEST_UPDATE_GOLDEN"):
         GOLDEN.write_text(json.dumps(golden, sort_keys=True, separators=(",", ":")) + "\n")
-    assert _comparable(golden) == json.loads(GOLDEN.read_text())
+    assert_matches_golden(golden, json.loads(GOLDEN.read_text()))
 
 
 def test_fixture_covers_the_hard_cases():
