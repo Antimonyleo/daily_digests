@@ -36,8 +36,10 @@ MAX_DAYS = 14
 # Every reader's window (min_window_days, 4) plus up to two days of snapshot
 # age; older items go to the catch-up file.
 MAIN_DAYS = 6
-# Phase 1 of the thin website. Funding and events follow in phase 2.
-SECTIONS = ("research", "industry", "ai", "regulatory", "world")
+SECTIONS = ("research", "industry", "ai", "regulatory", "world", "opportunities", "events")
+# Funding calls and events: every brew re-fetches the open records, so they are
+# always in a reader's window (store.recent_items, upsert_items).
+DEADLINE_SECTIONS = frozenset({"opportunities", "events"})
 # recent_items() accepts publication dates up to a day ahead (timezone skew).
 FUTURE_SKEW = timedelta(days=1)
 
@@ -115,10 +117,10 @@ def _snapshot_only_adapters(snapshot, catchup, now, listing_order=None):
     from dailydigest.ingest.biorxiv import BiorxivSource
     from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.ingest.rss import RSSSource
-    from dailydigest.snapshot_kinds import SNAPSHOT_PAGE_KINDS
+    from dailydigest.snapshot_kinds import SNAPSHOT_BUNDLED_KINDS, SNAPSHOT_PAGE_KINDS
 
     classes = (RSSSource, ArxivSource, BiorxivSource, OpenAlexVenuesSource,
-               *(source_class(kind) for kind in sorted(SNAPSHOT_PAGE_KINDS)))
+               *(source_class(kind) for kind in sorted(SNAPSHOT_PAGE_KINDS | SNAPSHOT_BUNDLED_KINDS)))
     saved = {cls: cls.fetch for cls in classes}
 
     def offline(self, spec, days=2):
@@ -130,7 +132,7 @@ def _snapshot_only_adapters(snapshot, catchup, now, listing_order=None):
         _network_module().install_public_source_fallback(
             "assets/public-sources.json", loader=lambda: deepcopy(snapshot),
             catchup_loader=(lambda: deepcopy(catchup)) if catchup is not None else None,
-            on_catchup=lambda: None, now=lambda: now)
+            on_catchup=lambda: None, now=lambda: now, extra_kinds=SNAPSHOT_BUNDLED_KINDS)
         replay = ArxivSource.fetch
 
         def ordered(self, spec, days=2):
@@ -159,12 +161,16 @@ def item_key(row) -> str:
     return hashlib.sha256(raw).hexdigest()[:20]
 
 
-def window_date(row, first_seen):
-    """The date recent_items() filters on: publication date, else first sighting."""
+def window_date(row, first_seen, fetched=None):
+    """The date recent_items() filters on: publication date, else first sighting.
+
+    A funding call or event is refreshed by every brew that fetches it again
+    (store.upsert_items sets its fetch time), so it dates from this build.
+    """
     published = _utc(row.published_at)
-    if (row.section or "") in {"opportunities", "events"} or published is None:
-        return first_seen
-    return published
+    if (row.section or "") in DEADLINE_SECTIONS:
+        return fetched or first_seen
+    return first_seen if published is None else published
 
 
 def _keep_address_copies(items):
@@ -366,7 +372,7 @@ def _vector_index(manifests):
     return where
 
 
-def _record(row, deduped, *, first_seen, when, vectors, companions=()):
+def _record(row, deduped, *, first_seen, when, vectors, companions=(), regions=(), spec=None):
     from dailydigest.article_figure import display_figure
     from dailydigest.dedupe import _candidate_representative_score, candidate_identity_keys
     from dailydigest.pipeline import _quality_gate
@@ -395,7 +401,9 @@ def _record(row, deduped, *, first_seen, when, vectors, companions=()):
         "facts": paper_facts(deduped),
         # Every section's kind of source, for reason-chip penalties.
         "bucket": source_bucket(deduped),
-        "quality_ok": bool(_quality_gate([deduped])[0]),
+        "quality_ok": not (drops := _quality_gate([deduped])[1]),
+        # The gate's reason as the brew's quality_gate_drops audit records it.
+        "quality_reason": drops[0]["reason"] if drops else None,
         # Durable keys only; same-day title copies are listed as peers.
         "identity": [key for key in candidate_identity_keys(row) if not key.startswith("title_day:")],
         "rep_score": round(float(_candidate_representative_score(deduped)), 6),
@@ -406,12 +414,30 @@ def _record(row, deduped, *, first_seen, when, vectors, companions=()):
         record["figure"] = figure
     if companions:
         record["companions"] = list(companions)
+    if (row.section or "") in DEADLINE_SECTIONS:
+        if record["metadata"].get("record_type") == "call":
+            # A fellowship or award: Events & Calls when the reader shows it,
+            # else Funding (pipeline._route_calls). Built with Events on.
+            record["call"] = True
+        if regions:
+            # The source's applicant regions (pipeline._reader_sources); a
+            # call's own regions stay in its metadata.
+            record["source_regions"] = list(regions)
+        if spec and spec != row.source:
+            # The configured source that fetched it, when the item names
+            # another: whether the reader's sections and country keep it.
+            record["spec"] = spec
     return record
 
 
 SPEC_FIELDS = ("name", "kind", "section", "category", "quality_tier", "prestige_score", "impact_floor",
                "promo_risk", "paywalled", "profile_driven", "local_only", "query", "openalex_types",
                "polite_email")
+# What a funding or event source adds: how far ahead it reads, whom it serves,
+# whether it lists fellowships and awards, and where a browser reads it.
+DEADLINE_SPEC_FIELDS = ("url", "endpoint", "condition", "lookahead_days", "applicant_regions", "calls")
+# Funding sources the website fetches from the browser (CORS-open official APIs).
+BROWSER_FUNDING_KINDS = frozenset({"grants_gov", "nih_guide", "eu_funding"})
 
 
 def _personal(spec) -> bool:
@@ -421,7 +447,26 @@ def _personal(spec) -> bool:
         or spec.kind == "openalex_authors")
 
 
-def _source_specs(configured, stored, snapshot, catchup):
+def _fetch_mode(spec, snapshot_kinds) -> str:
+    """Where a reader's copy of a source comes from.
+
+    ``snapshot``: in this feed. ``browser``: fetched by the website itself
+    (personal searches, the funding APIs). ``bundled``: lists shipped with the
+    app that this snapshot does not carry. ``local``: installed app only
+    (terms forbid the public snapshot).
+    """
+    from dailydigest.pipeline import BUNDLED_SOURCE_KINDS
+
+    if getattr(spec, "local_only", False):
+        return "local"
+    if spec.kind in snapshot_kinds and not getattr(spec, "profile_driven", False):
+        return "snapshot"
+    if spec.kind in BUNDLED_SOURCE_KINDS:
+        return "bundled"
+    return "browser"
+
+
+def _source_specs(configured, stored, snapshot, catchup, snapshot_kinds=frozenset()):
     """The configured sources' public fields, in the brew's fetch order.
 
     A personal search's ``seq_after`` is the last row stored from a source
@@ -442,15 +487,41 @@ def _source_specs(configured, stored, snapshot, catchup):
             last[index] = max(last.get(index, 0), int(row.id))
     out = []
     for index, spec in enumerate(configured):
-        public = {"section": getattr(spec, "section", None) or "research"}
-        for field in SPEC_FIELDS:
+        section = getattr(spec, "section", None) or "research"
+        public = {"section": section}
+        fields = SPEC_FIELDS + (DEADLINE_SPEC_FIELDS if section in DEADLINE_SECTIONS else ())
+        for field in fields:
             value = getattr(spec, field, None)
             if value is not None and field != "section":
                 public[field] = list(value) if isinstance(value, tuple) else value
-        if _personal(spec):
+        if section in DEADLINE_SECTIONS:
+            public["fetch"] = _fetch_mode(spec, snapshot_kinds)
+        if _personal(spec) or public.get("fetch") == "browser":
             public["seq_after"] = max((seq for before, seq in last.items() if before < index), default=0)
         out.append(public)
     return out
+
+
+def _item_specs(snapshot, catchup):
+    """(source, external id) -> the name of the snapshot record (source spec) it came in."""
+    out = {}
+    for document in (snapshot, catchup or {}):
+        for name, entry in (document.get("sources") or {}).items():
+            for item in entry.get("items") or ():
+                out.setdefault((item.get("source"), item.get("external_id")), name)
+    return out
+
+
+def _deadline_snapshot_error(spec, snapshot):
+    """Why the snapshot holds no usable copy of a funding or event source, if so."""
+    if (getattr(spec, "section", None) or "") not in DEADLINE_SECTIONS:
+        return None
+    record = (snapshot.get("sources") or {}).get(spec.name)
+    if not record:
+        return f"Public source snapshot missing for {spec.name}"
+    if record.get("status") != "ok":
+        return str(record.get("error") or f"Public source snapshot failed for {spec.name}")[:500]
+    return None
 
 
 def _source_supply(name, configured, supply):
@@ -479,7 +550,10 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
     with tempfile.TemporaryDirectory(prefix="dailydigest-reader-feed-") as scratch:
         with collect_sources.isolated_settings(Path(scratch)) as settings, _scratch_store(settings):
             settings.sources_path = str(sources_path)
-            settings.include_opportunities = settings.include_events = False
+            # Every section, Events on: a fellowship or award lands in Events &
+            # Calls and is marked a call, which a reader without Events moves
+            # to Funding (pipeline._route_calls). No reader country applies.
+            settings.include_opportunities = settings.include_events = True
             settings.publication_enrichment = False
             from dailydigest import pipeline
             from dailydigest.ingest.arxiv import ArxivSource
@@ -488,15 +562,25 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
             init_db()
             fetched, executor = pipeline._fetched_sources, pipeline.ThreadPoolExecutor
             by_url = pipeline.dedupe_by_url
-            stats, listing_order, configured = [], {}, []
+            stats, listing_order, configured, unavailable = [], {}, [], {}
             try:
                 # Only what the snapshot carries. Personal searches and watched
                 # authors belong to the reader; the website runs them itself.
                 def snapshot_sources(section_settings=None):
                     configured[:] = fetched(section_settings)
-                    return [spec for spec in configured
-                            if spec.kind in collect_sources.SNAPSHOT_KINDS
-                            and not spec.profile_driven and not spec.local_only]
+                    out = []
+                    for spec in configured:
+                        if (spec.kind not in collect_sources.SNAPSHOT_KINDS
+                                or spec.profile_driven or spec.local_only):
+                            continue
+                        if (error := _deadline_snapshot_error(spec, snapshot)) is not None:
+                            # Whether a funding or event source matters depends on
+                            # the reader's country and sections, so its failure is
+                            # the reader's coverage decision, not every reader's.
+                            unavailable[spec.name] = error
+                            continue
+                        out.append(spec)
+                    return out
 
                 pipeline._fetched_sources = snapshot_sources
                 pipeline.ThreadPoolExecutor = _SerialExecutor
@@ -517,11 +601,12 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
             cutoff = now - timedelta(days=MAX_DAYS)
             dated = []
             for row in stored:
-                when = window_date(row, first_seen[row.id])
+                when = window_date(row, first_seen[row.id], now)
                 published = _utc(row.published_at)
                 if (row.section or "") not in SECTIONS or when < cutoff:
                     continue
-                if published is not None and published > now + FUTURE_SKEW:
+                if (row.section or "") not in DEADLINE_SECTIONS and published is not None \
+                        and published > now + FUTURE_SKEW:
                     continue
                 dated.append((when, row))
             # recent_items(): newest first by publication date, else fetch time.
@@ -534,6 +619,9 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
 
             title_peers, version_peers = _peers(rows, [candidate_identity_keys(row) for row in rows])
             keys = {row.id: item_key(row) for row in stored}
+            item_specs = _item_specs(snapshot, catchup)
+            regions = {spec.name: list(spec.applicant_regions) for spec in configured
+                       if getattr(spec, "applicant_regions", None)}
             companions = _companions(rows, keys)
             records, groups = [None] * len(rows), {}
             for members in _components(rows):
@@ -544,9 +632,11 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                     # Facts of the copy dedupe keeps from the whole group, as a
                     # reader with the longest window ranks it.
                     deduped = full.get(index, kept_rows.get(index, rows[index]))
+                    fetched_by = item_specs.get((rows[index].source, rows[index].external_id))
                     records[index] = _record(rows[index], deduped, first_seen=first_seen[rows[index].id],
                                              when=dates[index], vectors=vectors,
-                                             companions=companions.get(rows[index].id, ()))
+                                             companions=companions.get(rows[index].id, ()),
+                                             spec=fetched_by, regions=regions.get(fetched_by, ()))
                 if len(members) > 1:
                     group = f"g{len(groups)}"
                     for index in members:
@@ -581,16 +671,19 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                         record[field] = sorted(records[other]["key"] for other in peers[index])
             return {
                 "version": FEED_VERSION, "public_only": True,
-                "source_specs": _source_specs(configured, stored, snapshot, catchup),
+                "source_specs": _source_specs(configured, stored, snapshot, catchup,
+                                              frozenset(collect_sources.SNAPSHOT_KINDS)),
                 "generated_at": now.isoformat(), "snapshot_generated_at": snapshot.get("generated_at"),
                 "max_days": MAX_DAYS, "sections": list(SECTIONS),
                 # A reader of `days` keeps an arXiv listing's first
                 # min(per_two_days * ceil(days / 2), max) papers (browser/network.py).
                 "arxiv_results": {"per_two_days": ArxivSource.MAX_RESULTS, "max": 400},
                 "vectors": vector_files,
-                "sources": {stat.source: {"ok": stat.ok, "items": stat.items, "error": stat.error,
-                                          **_source_supply(stat.source, configured, supply)}
-                            for stat in stats},
+                "sources": {**{stat.source: {"ok": stat.ok, "items": stat.items, "error": stat.error,
+                                             **_source_supply(stat.source, configured, supply)}
+                               for stat in stats},
+                            **{name: {"ok": False, "items": 0, "error": error}
+                               for name, error in unavailable.items()}},
                 # English research papers left after duplicate addresses, per window.
                 "distinct_research": distinct,
                 "companion_keys": _companion_keys(),
@@ -606,8 +699,13 @@ def split_feed(feed, main_days=MAIN_DAYS):
     start = (datetime.fromisoformat(feed["generated_at"]) - timedelta(days=main_days)).isoformat()
     main = [item for item in feed["items"] if item["window_date"] >= start]
     older = [item for item in feed["items"] if item["window_date"] < start]
-    if feed["items"] != main + older:
+    # Funding calls and events date from this build, so they are always in the
+    # main file; one with an old posting date sorts among older papers.
+    dated = [item for item in feed["items"] if item["section"] not in DEADLINE_SECTIONS]
+    if dated != [item for item in main if item["section"] not in DEADLINE_SECTIONS] + older:
         raise ValueError("Feed items are not in window order")
+    if any(item["section"] in DEADLINE_SECTIONS for item in older):
+        raise ValueError("A funding call or event is missing from the main feed")
     header = {key: value for key, value in feed.items() if key not in {"items", "groups"}}
     return ({**header, "main_from": start, "catchup_items": len(older), "items": main, "groups": feed["groups"]},
             {"version": FEED_VERSION, "public_only": True, "generated_at": feed["generated_at"],

@@ -295,7 +295,8 @@ def test_every_actual_configured_public_source_section_can_publish(tmp_path):
     assert {spec.server for spec in sources if spec.kind == 'biorxiv'} == {'biorxiv', 'medrxiv'}
     assert not any(spec.profile_driven for spec in sources)
     # Funding and event pages without CORS access ride along as optional kinds.
-    assert {spec.kind for spec in sources} == {'rss', 'arxiv', 'biorxiv', 'openalex_venues', *collector.PAGE_KINDS}
+    assert {spec.kind for spec in sources} == {'rss', 'arxiv', 'biorxiv', 'openalex_venues', *collector.PAGE_KINDS,
+                                               *collector.BUNDLED_KINDS}
     assert {row['section'] for row in data['sources'].values()} >= {'research', 'industry', 'ai', 'regulatory', 'world'}
 
 
@@ -645,3 +646,27 @@ def test_every_page_kind_is_snapshot_wrapped_and_audited():
         adapter = dispatch_source(SourceSpec(name=kind, kind=kind, section='events'))
         assert hasattr(type(adapter).fetch, '_public_snapshot_original'), kind
         assert f"case '{kind}':" in audit, kind
+    # The bundled lists ride along for the thin reader; this site reads its own
+    # copy, so a snapshot record never adds a second one.
+    for kind in collector.BUNDLED_KINDS:
+        adapter = dispatch_source(SourceSpec(name=kind, kind=kind, section='events'))
+        assert not hasattr(type(adapter).fetch, '_public_snapshot_original'), kind
+        assert f"case '{kind}':" in audit, kind
+
+
+def test_bundled_lists_are_collected_from_the_app_files_without_requests(monkeypatch):
+    from dailydigest.models import SourceSpec
+
+    monkeypatch.setattr('dailydigest.ingest.curated._today', lambda: NOW.date())
+    specs = [SourceSpec(name='Fellowships and awards', kind='curated_calls', section='events', calls=True,
+                        endpoint='calls.yaml', lookahead_days=365),
+             SourceSpec(name='Flagship meetings', kind='curated_events', section='events',
+                        endpoint='meetings.yaml', lookahead_days=548)]
+    snapshot = collector.collect(specs, now=lambda: NOW)
+    for spec in specs:
+        record = snapshot['sources'][spec.name]
+        assert record['status'] == 'ok' and record['kind'] == spec.kind and record['section'] == 'events'
+        assert record['items'] and all(item['source'] == spec.name for item in record['items'])
+    calls = snapshot['sources']['Fellowships and awards']['items']
+    assert all(item['metadata']['record_type'] == 'call' for item in calls)
+    assert collector.validate_report(snapshot, now=NOW)['fresh_ok'] == 2

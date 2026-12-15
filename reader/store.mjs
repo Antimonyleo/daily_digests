@@ -54,7 +54,7 @@ export const SEED_WORKS_MESSAGE = "Replace each unmatched DOI with its paper tit
 // backup, a dump or the counts.
 export const isRecoveryName = (name) => typeof name === "string" && (name === "recovery" || name.startsWith("recovery:"));
 // Caches a brew rebuilds on its own; backups leave them out.
-export const isLocalCacheName = (name) => name === "searchVectors";
+export const isLocalCacheName = (name) => name === "searchVectors" || name === "opportunityQuery";
 
 // Object stores and the field each is keyed by.
 export const STORES = Object.freeze({

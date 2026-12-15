@@ -225,7 +225,7 @@ def _use_catchup_comparisons():
 
 
 def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=None,
-                                   catchup_loader=None, on_catchup=None, now=None):
+                                   catchup_loader=None, on_catchup=None, now=None, extra_kinds=()):
     """Use public metadata up to 48 hours old, then try direct fetching.
 
     The worker supplies a same-origin asset URL; no reader information is sent.
@@ -534,7 +534,9 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
     # Reinstalling updates the URL/cache without stacking wrappers. Public
     # funding and event listings are read from the snapshot first, so a site
     # that withdraws CORS access does not break browser brews.
+    # ``extra_kinds``: the reader feed build also replays the bundled lists
+    # (snapshot_kinds.SNAPSHOT_BUNDLED_KINDS); this site reads its own copy.
     for source in (RSSSource, ArxivSource, BiorxivSource, OpenAlexVenuesSource,
-                   *(source_class(kind) for kind in sorted(SNAPSHOT_PAGE_KINDS))):
+                   *(source_class(kind) for kind in sorted(SNAPSHOT_PAGE_KINDS | set(extra_kinds)))):
         original = getattr(source.fetch, "_public_snapshot_original", source.fetch)
         source.fetch = wrap(original)

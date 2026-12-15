@@ -3,7 +3,7 @@
 // copies, cross-day repeats, quality gate, scoring, then selection.
 // Everything that does not depend on the reader comes precomputed in the feed
 // (browser/reader_feed.py); this module only applies the reader's own state.
-import { scorePool, unit } from "./rank.mjs";
+import { scorePool, unit, fuse, negativePenalty, DEFAULTS as RANK_DEFAULTS } from "./rank.mjs";
 import { attributeItems, topicSelectionOrder, fold } from "./profile.mjs";
 import {
   SELECT_DEFAULTS, DEADLINE_SECTIONS, filterOffTopic, dynamicSectionCaps, researchCeiling, pickTopPerSection,
@@ -13,6 +13,10 @@ import {
 import { articleDoi, canonicalizeUrl, extractArxivId, hostname, openAccessLocation, urlsplit } from "./searches.mjs";
 import { displaySourceName, safeUrl } from "./text.mjs";
 import { stem } from "./stem.mjs";
+import {
+  assessOpportunity, fundingRegions, isAppOnly, isBundled, loadOpportunityProfile, opportunityDisplay,
+  readerSourceSections, routeCall, servesReader,
+} from "./opportunities.mjs";
 
 const DAY = 86400000;
 // The feed reaches back this far (its preprint and journal-listing catch-up).
@@ -171,11 +175,12 @@ export function fetchedItems(items, { days, sections, arxiv }) {
   return fetched.filter((it) => !it.address || first.get(it.address) === it);
 }
 
-// store.recent_items: published in the window (a day's clock skew allowed).
+// store.recent_items: published in the window (a day's clock skew allowed);
+// funding calls and events by when they were fetched alone.
 export function windowItems(items, { now, days }) {
   const cutoff = now - days * DAY, future = now + DAY;
   return items.filter((it) => Date.parse(it.window_date) >= cutoff
-    && (it.published_at == null || Date.parse(it.published_at) <= future));
+    && (DEADLINE_SECTIONS.has(it.section) || it.published_at == null || Date.parse(it.published_at) <= future));
 }
 
 // ---- Reader filters (store.py) -----------------------------------------------
@@ -261,8 +266,22 @@ const cosine = (a, b) => {
   return dot / ((Math.sqrt(na) + 1e-9) * (Math.sqrt(nb) + 1e-9));
 };
 
+// The window's research rows as the brew counts them before store.exclude_publication_companions:
+// the feed folds a linked commentary into its paper's record, so count each one back once.
+function researchConsidered(pool) {
+  const research = pool.filter((it) => it.section === "research");
+  const companions = new Set(research.flatMap((it) => (it.companions || []).map((c) => c.key)));
+  return research.length + companions.size;
+}
+
+// The brew's audit row for an item a pre-ranking filter dropped (near_dup._audit, pipeline._audit_item).
+const dropAudit = (it, stage, reason) => ({ stage, reason, key: it.key, source: it.source || "",
+  section: it.section || "", title: it.title || "", url: it.url || "" });
+
+// `drops`, when given, collects one near_dup audit row per dropped item: a recent version of the
+// same research work (match_type, matched_key) or an embedding near-copy (max_similarity).
 export function hideRecentRepeats(items, shown, { now, digestId, vectorOf,
-  days = NEAR_DUP_DAYS, threshold = NEAR_DUP_THRESHOLD }) {
+  days = NEAR_DUP_DAYS, threshold = NEAR_DUP_THRESHOLD, drops = [] }) {
   const candidates = new Set(items.map((it) => it.key));
   const recent = (lookback) => {
     const byKey = new Map();
@@ -272,16 +291,32 @@ export function hideRecentRepeats(items, shown, { now, digestId, vectorOf,
     return [...byKey.values()];
   };
   const history = recent(VERSION_COOLDOWN_DAYS).filter((s) => s.section === "research");
-  const identifiers = new Set(history.flatMap((s) => s.identity || []));
+  const identifiers = new Map();
+  for (const s of history) for (const k of s.identity || []) identifiers.set(k, s);
   const versions = new Set(history.map((s) => s.key));
-  let kept = items.filter((it) => it.section !== "research" || !(it.identity.some((k) => identifiers.has(k))
-    || (it.version_peers || []).some((k) => versions.has(k))));
+  let kept = items.filter((it) => {
+    if (it.section !== "research") return true;
+    const byId = it.identity.find((k) => identifiers.has(k));
+    const peers = new Set(it.version_peers || []);
+    const matched = byId !== undefined ? identifiers.get(byId)
+      : peers.size && [...peers].some((k) => versions.has(k)) ? history.find((s) => peers.has(s.key)) : null;
+    if (!matched) return true;
+    drops.push({ ...dropAudit(it, "cross_day_near_dup", "same research work in a recent digest"),
+      match_type: byId !== undefined ? "identifier" : "preprint_journal_title", matched_key: matched.key,
+      cooldown_days: VERSION_COOLDOWN_DAYS });
+    return false;
+  });
   const lately = recent(days).map((s) => vectorOf(s.key, s)).filter(Boolean);
   if (!lately.length) return kept;
   kept = kept.filter((it) => {
     if (DEADLINE_SECTIONS.has(it.section)) return true;
     const vec = vectorOf(it.key, it);
-    return !vec || !lately.some((other) => cosine(vec, other) >= threshold);
+    if (!vec) return true;
+    const best = lately.reduce((m, other) => Math.max(m, cosine(vec, other)), -Infinity);
+    if (best < threshold) return true;
+    drops.push({ ...dropAudit(it, "cross_day_near_dup", "near-duplicate of a recently shown item"),
+      max_similarity: round4(best) });
+    return false;
   });
   return kept;
 }
@@ -321,6 +356,97 @@ export function authorMatch(authors, watchlist) {
   return 0;
 }
 
+// ---- Sources and sections for one reader (pipeline._fetched_sources) -----------
+
+// config.section_enabled: an optional section is on when switched on with a
+// size above zero; research is always on.
+export function sectionOn(settings, section) {
+  if (section === "research") return true;
+  return Boolean(settings.enabled?.[section]) && Number(settings.top?.[section] ?? 1) > 0;
+}
+
+// Every source the feed describes ({name, section, kind, calls,
+// applicant_regions, ok, items, by_days, ...}), from its sources and specs.
+export function feedSpecs(feed) {
+  const specs = new Map();
+  for (const [name, source] of Object.entries(feed.sources || {})) specs.set(name, { name, ...source });
+  for (const spec of feed.source_specs || []) specs.set(spec.name, { ...(specs.get(spec.name) || {}), ...spec });
+  return specs;
+}
+
+// Each source's section for this reader (null: not fetched), given settings
+// and the reader's normalised opportunity profile (or null).
+export function readerSections(feed, settings, opportunityProfile = null) {
+  const s = { ...SELECT_DEFAULTS, ...settings };
+  const specs = feedSpecs(feed);
+  const on = (name) => sectionOn(s, name);
+  return { specs, on, sections: readerSourceSections([...specs.values()], on, opportunityProfile),
+    regions: opportunityProfile ? fundingRegions(opportunityProfile.country) : undefined };
+}
+
+// Place a feed item as this reader's brew stores it (null: the brew would not
+// have it). A funding or events item from a source the reader does not fetch,
+// or for applicants in other countries (`source_regions`), is dropped; a call
+// source's items take its section; fellowships and awards (`call`) go to
+// Events & Calls when it is on, else to Funding, else nowhere (_route_calls).
+export function placeItem(item, { specs, sections, on, regions }, eventsOn = on?.("events")) {
+  if (!DEADLINE_SECTIONS.has(item.section)) return item;
+  const spec = specs.get(item.spec ?? item.source);
+  let placed = item;
+  if (spec && sections.has(spec.name)) {
+    const section = sections.get(spec.name);
+    if (section == null) return null;
+    if (spec.calls) placed = { ...item, section };
+  } else if (on && item.call === true && !on("events") && !on("opportunities")) {
+    return null;
+  }
+  if (regions !== undefined && item.source_regions != null && !servesReader(item.source_regions, regions)) return null;
+  return routeCall(placed, spec, eventsOn);
+}
+
+// The enabled sources a browser cannot fetch: the installed app's own (local_only).
+export function appOnlySources(feed, settings) {
+  const s = { ...SELECT_DEFAULTS, ...settings };
+  return [...feedSpecs(feed).values()].filter((spec) => isAppOnly(spec) && sectionOn(s, spec.calls
+    ? (sectionOn(s, "events") ? "events" : "opportunities") : spec.section || "research")).map((spec) => spec.name);
+}
+
+// pipeline.ingest_all's funding/events supply: the deadline sections with a
+// networked source configured, those where one answered, and those where an
+// answering source returned records. `days` selects the feed's window;
+// `deadlineStats` ([{source, ok, items}]) reports the sources this browser
+// fetched itself (fetch "browser"); null when it fetched none, so those are
+// judged by the feed alone.
+export function deadlineSupply(feed, { days, settings = {}, opportunityProfile = null, deadlineStats = null } = {}) {
+  const { specs, sections } = readerSections(feed, settings, opportunityProfile);
+  const stats = new Map((deadlineStats || []).map((stat) => [stat.source, stat]));
+  const maxDays = feed.max_days ?? FEED_MAX_DAYS;
+  const index = Math.max(1, Math.min(Math.round(days ?? maxDays), maxDays)) - 1;
+  const configured = new Set(), successful = new Set(), nonempty = new Set();
+  for (const [name, section] of sections) {
+    const spec = specs.get(name);
+    if (!DEADLINE_SECTIONS.has(section) || isBundled(spec)) continue;
+    const browser = spec.fetch === "browser";
+    if (browser && !deadlineStats) continue;
+    configured.add(section);
+    const by = spec.by_days;
+    const stat = browser ? stats.get(name) || { ok: false, items: 0 } : null;
+    const ok = stat ? stat.ok : by ? by.ok[index] : spec.ok;
+    const items = stat ? stat.items : by ? by.items[index] : spec.items;
+    if (ok) {
+      successful.add(section);
+      if (items) nonempty.add(section);
+    }
+  }
+  const sorted = (set) => [...set].sort(compareCodePoints);
+  return { configured: sorted(configured), failed: sorted([...configured].filter((x) => !successful.has(x))),
+    empty: sorted([...successful].filter((x) => !nonempty.has(x))) };
+}
+
+const DEADLINE_DEGRADED = (section) => `${section === "opportunities" ? "Funding" : "Events"} source coverage is `
+  + "degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current "
+  + "digest. Check source health and retry.";
+
 // ---- Coverage gates (pipeline.ingest_all) --------------------------------------
 
 const NO_ITEMS = "No items were retrieved from any configured source; brew stopped to avoid stale "
@@ -344,24 +470,29 @@ const isSearch = (spec) => !spec.local_only && (spec.kind === "openalex_authors"
 // `personalStats` and `personal` are runPersonalSearches' stats and items
 // (null stats: the searches were not run, so the shared feed is judged alone).
 // Returns null, or {gate, message} with the brew's message.
-export function coverageError(feed, personalStats = null, { days, settings = {}, personal = [] } = {}) {
+export function coverageError(feed, personalStats = null, { days, settings = {}, personal = [],
+  opportunityProfile = null, deadlineStats = null } = {}) {
   const s = { ...SELECT_DEFAULTS, ...settings };
-  const enabled = new Set(Object.entries(s.enabled).filter(([, on]) => on).map(([name]) => name));
+  const enabled = new Set(Object.keys(s.top).filter((name) => sectionOn(s, name)));
   enabled.add("research");
+  const { sections: placed, specs: allSpecs } = readerSections(feed, s, opportunityProfile);
+  const fetchedHere = new Map((deadlineStats || []).map((stat) => [stat.source, stat]));
   const maxDays = feed.max_days ?? FEED_MAX_DAYS;
   const index = Math.max(1, Math.min(Math.round(days ?? maxDays), maxDays)) - 1;
   let total = 0, research = 0, english = 0;
   const configured = new Set(), responded = new Set();
-  for (const source of Object.values(feed.sources || {})) {
-    const section = source.section || "research";
-    if (!enabled.has(section)) continue;
+  for (const [name, source] of Object.entries(feed.sources || {})) {
+    const section = placed.get(name);
+    if (section == null) continue;
     const by = source.by_days;
-    const ok = by ? by.ok[index] : source.ok;
-    const items = by ? by.items[index] : source.items;
+    // Funding and events this browser fetched itself: its own counts.
+    const own = allSpecs.get(name)?.fetch === "browser" && deadlineStats ? fetchedHere.get(name) || { ok: false, items: 0 } : null;
+    const ok = own ? own.ok : by ? by.ok[index] : source.ok;
+    const items = own ? own.items || 0 : by ? by.items[index] : source.items || 0;
     const found = by ? by.research[index] : (section === "research" ? source.items : 0);
     total += items;
     research += found;
-    english += by ? by.english[index] : items;
+    english += by && !own ? by.english[index] : items;
     if (section === "research" && source.family) configured.add(source.family);
     if (ok && source.family && found) responded.add(source.family);
   }
@@ -384,6 +515,8 @@ export function coverageError(feed, personalStats = null, { days, settings = {},
   research += personalResearch;
   english += personal.length;
   if (!total) return { gate: "no_items", message: NO_ITEMS };
+  const [failed] = deadlineSupply(feed, { days: index + 1, settings: s, opportunityProfile, deadlineStats }).failed;
+  if (failed) return { gate: "deadline", section: failed, message: DEADLINE_DEGRADED(failed) };
   if (personalized.length && !personalized.some((stat) => stat.ok)) {
     return { gate: "personalized", message: PERSONALIZED };
   }
@@ -575,6 +708,40 @@ export function pickTopicSupport(record, primaryFacet, profile = {}) {
 
 // ---- The digest ----------------------------------------------------------------
 
+// pipeline._filter_actionable_opportunities for one candidate: without a
+// profile everything stays; an events record with no type is an event.
+export function isActionable(section, metadata, opportunityProfile, today) {
+  if (!opportunityProfile || !DEADLINE_SECTIONS.has(section)) return true;
+  const md = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : {};
+  return assessOpportunity(section === "events" && !md.record_type ? { ...md, record_type: "event" } : md,
+    opportunityProfile, { today }).actionable;
+}
+
+// pipeline._apply_opportunity_profile_relevance: funding and events gain up to
+// 0.10 for closeness to the reader's opportunity profile, added to the score
+// before the negative-interest penalty; the brew then re-sorts by score only
+// when that penalty ran (the reader has avoided topics).
+export function opportunityRelevance(scored, byId, query, { negAxes = [], negWeights = [] } = {}) {
+  if (!scored.some((r) => DEADLINE_SECTIONS.has(byId.get(r.id)?.section))) return scored;
+  const q = unit(query);
+  const axes = negAxes.map(unit);
+  // scorePool's fused score, before its penalty: rank fusion is order-free.
+  const fused = fuse(scored.map((r) => r.confidence), scored.map((r) => r.preference),
+    RANK_DEFAULTS.PREFERENCE_WEIGHT, RANK_DEFAULTS.RRF_K);
+  const out = scored.map((r, i) => {
+    const it = byId.get(r.id);
+    if (!DEADLINE_SECTIONS.has(it.section)) return r;
+    const u = unit(it.vec);
+    const similarity = Math.min(1, Math.max(0, u.reduce((sum, x, d) => sum + x * q[d], 0)));
+    const penalty = RANK_DEFAULTS.NEG_W * negativePenalty(u, r.topic, axes, negWeights, RANK_DEFAULTS.NEG_MARGIN);
+    return { ...r, opportunityProfileScore: similarity,
+      score: Math.max(0, Math.min(1, fused[i] + 0.10 * similarity) - penalty) };
+  });
+  if (!axes.length) return out;
+  return out.map((r, i) => [r, fused[i]]).sort(([a, x], [b, y]) => b.score - a.score || y - x || a.id - b.id)
+    .map(([r]) => r);
+}
+
 const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract.trim()}` : it.title.trim());
 
 // feed: {items, groups}; reader: {profileMatrix, staticRows, facets, negAxes,
@@ -582,21 +749,40 @@ const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract
 // carryover, facetHistory}; vectorOf(key, record) -> Float32Array | null;
 // personalStats / personalItems: runPersonalSearches' stats and items (null
 // stats when the searches were not run); profile: the reader's profile.yaml
-// shape (keywords, canonical_facets), for the cards' topic-term evidence.
+// shape (keywords, canonical_facets), for the cards' topic-term evidence;
+// opportunityProfile: the mapping data/opportunities.yaml holds (default
+// reader.settings.opportunityProfile), required when Funding or Events is on;
+// opportunityQuery: the embedded opportunityContext(profile) query vector (the
+// funding/events relevance nudge is skipped without it); today: the reader's
+// local date for deadlines (default: now in timeZone); deadlineStats: the
+// funding/events sources this browser fetched itself ([{source, ok, items}],
+// their items already in the feed), for the coverage gate.
 export function brewDigest(feed, reader, history, { now, digestId, windowDays, mode = "full",
-  timeZone = "UTC", backfillDays, vectorOf, personalStats = null, personalItems = [], profile: readerProfile = null }) {
+  timeZone = "UTC", backfillDays, vectorOf, personalStats = null, personalItems = [], profile: readerProfile = null,
+  opportunityProfile = reader.settings?.opportunityProfile, opportunityQuery = null, today = null,
+  deadlineStats = null }) {
   const settings = { ...SELECT_DEFAULTS, ...(reader.settings || {}) };
-  const sections = new Set(Object.entries(settings.enabled).filter(([, on]) => on).map(([s]) => s));
+  const sections = new Set(Object.keys(settings.top).filter((name) => sectionOn(settings, name)));
   sections.add("research");
+  const asOf = today || localDate(now, timeZone);
+  // run_all loads the opportunity profile whenever Funding or Events is on; a
+  // missing or invalid profile stops the brew.
+  const deadlineOn = sections.has("opportunities") || sections.has("events");
+  const oppProfile = deadlineOn ? loadOpportunityProfile(opportunityProfile) : null;
+  const placement = readerSections(feed, settings, oppProfile);
+  const eventsOn = sections.has("events");
+  const place = (it) => placeItem(it, placement, eventsOn);
+  const feedItems = deadlineOn ? feed.items.map(place).filter(Boolean) : feed.items;
   const days = poolDays(windowDays, { backfillDays, minWindowDays: settings.minWindowDays ?? 4 });
-  let pool = windowItems(fetchedItems(feed.items, { days, sections, arxiv: feed.arxiv_results }), { now, days });
+  let pool = windowItems(fetchedItems(feedItems, { days, sections, arxiv: feed.arxiv_results }), { now, days });
   // "Save for tomorrow" pins get one more evaluation beside the fresh pool.
   const present = new Set(pool.map((it) => it.key));
   const pins = (history.carryover || []).filter((p) => p.pinnedDigestId !== digestId);
   const evaluated = new Set();
   for (const pin of pins) {
+    const item = deadlineOn ? place(pin.item) : pin.item;
     if (present.has(pin.item.key)) evaluated.add(pin.item.key);
-    else if (sections.has(pin.item.section)) { pool.push(pin.item); evaluated.add(pin.item.key); present.add(pin.item.key); }
+    else if (item && sections.has(item.section)) { pool.push(item); evaluated.add(item.key); present.add(item.key); }
   }
   const latest = latestVotes(history.votes || []);
   const reviewed = new Map([...latest.values()].filter((v) => v.value !== 1).map((v) => [v.key, v.record?.identity]));
@@ -604,8 +790,22 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   items = hidePreviouslyShown(items, history.shown || [], { now, digestId });
   items = hideWithCopies(items, new Map((history.known || []).map((k) => [k.key, k.identity])));
   items = collapseCopies(items, feed.groups || {});
-  items = hideRecentRepeats(items, history.shown || [], { now, digestId, vectorOf });
-  const funnel = { window_days: days, recent: pool.length, after_filters: items.length };
+  const afterDedupe = items.length;
+  const nearDups = [];
+  items = hideRecentRepeats(items, history.shown || [], { now, digestId, vectorOf, drops: nearDups });
+  // pipeline.run_all's candidate_funnel audit (the tea deck reads it); `recent` and
+  // `after_filters` are the reader's own names, kept for the diagnostics panel.
+  const funnel = { window_days: days, recent: pool.length, after_filters: items.length,
+    recent_research_items: researchConsidered(pool),
+    after_cross_source_dedupe: afterDedupe, after_cross_day_near_dup: items.length,
+    cross_day_near_dup_drops: nearDups.slice(0, 100) };
+  // The feed carries the gate's verdict, not its reason, so a drop row names none unless the
+  // feed adds `quality_reason`.
+  funnel.quality_gate_drops = items.filter((it) => !it.quality_ok).slice(0, 100).map((it) => {
+    const row = { ...dropAudit(it, "quality_gate", it.quality_reason), source_bucket: it.bucket || "" };
+    if (row.reason === undefined) delete row.reason;
+    return row;
+  });
   items = items.filter((it) => it.quality_ok);
   funnel.after_quality_gate = items.length;
 
@@ -621,8 +821,10 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const scored = scorePool(scorable, { profile, exemplars, signedVotes: signedVoteCount(latest),
     negAxes: reader.negAxes || [], negWeights: reader.negWeights || [], downweight: reader.downweight || [], now });
   const byId = new Map(scorable.map((it) => [it.id, it]));
+  const nudged = oppProfile && opportunityQuery ? opportunityRelevance(scored, byId, opportunityQuery,
+    { negAxes: reader.negAxes || [], negWeights: reader.negWeights || [] }) : scored;
   const watchlist = (reader.authors || []).map(String).map((s) => s.trim()).filter(Boolean);
-  let ranked = scored.map((s) => {
+  let ranked = nudged.map((s) => {
     const it = byId.get(s.id);
     const boost = watchlist.length ? 0.12 * authorMatch(it.authors || "", watchlist) : 0;
     return { ...s, item: it, score: boost ? Math.min(1, s.score + boost) : s.score };
@@ -637,17 +839,23 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
     score: r.score, attribution: attribution[i],
     feature: { topic: r.topic, confidence: r.gateConfidence, negative: r.negative },
   }));
-  const ordered = topicSelectionOrder(candidates, { history: history.facetHistory || new Map(), now,
+  // pipeline._filter_actionable_opportunities: closed, late, mismatched or
+  // ineligible funding and events leave before the topic gate.
+  const actionable = candidates.filter((c) => isActionable(c.section, c.item.metadata, oppProfile, asOf));
+  const ordered = topicSelectionOrder(actionable, { history: history.facetHistory || new Map(), now,
     minTopicRelevance: settings.minTopicRelevance });
   // select.selectDigest, keeping the picks before the reading mode trims them.
   const pickable = filterOffTopic(ordered, settings);
   const caps = dynamicSectionCaps(pickable, researchCeiling(windowDays, settings), settings);
   const qualified = restoreResearchOrder(pickTopPerSection(pickable, caps, windowDays > 2, settings), pickable);
-  const picks = applyReadingMode(qualified, mode, localDate(now, timeZone), true).map((pick) => {
+  const picks = applyReadingMode(qualified, mode, asOf, true).map((pick) => {
     const versionLinks = pick.item.version_links || [];
     return { ...pick, versionLinks, openCopy: openCopyLink(pick.item, versionLinks),
       selectionReason: selectionReason(pick.item), whyShown: whyShown(pick.item, pick.feature?.topic ?? pick.score),
-      topicSupport: pick.section === "research" ? pickTopicSupport(pick.item, pick.attribution?.primary || "", readerProfile) : null };
+      topicSupport: pick.section === "research" ? pickTopicSupport(pick.item, pick.attribution?.primary || "", readerProfile) : null,
+      // web._load_today's funding/event facts (eligibility judged on the brew's day).
+      opportunity: DEADLINE_SECTIONS.has(pick.section)
+        ? opportunityDisplay(pick.item.metadata, oppProfile, pick.section, { today: asOf }) : null };
   });
   const shown = new Set(picks.map((p) => p.id));
   // pipeline._build_reading_mode_overflow_audit: qualified picks only the
@@ -663,8 +871,13 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
     score: round4(r.score), topic_score: round4(r.topic ?? r.score), source_bucket: r.item.bucket,
     reason: "below the final cutoff after topic fit, diversity caps, and feedback penalties",
   }));
-  const coverage = coverageError(feed, personalStats, { days, settings, personal: personalItems });
-  return { picks, overflow, notShown, coverage, funnel, consumedPins: [...evaluated],
+  const coverage = coverageError(feed, personalStats, { days, settings, personal: personalItems,
+    opportunityProfile: oppProfile, deadlineStats });
+  // Deadline sections whose sources answered with no records ("No qualifying … records today").
+  const emptyDeadlineSections = deadlineOn
+    ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }).empty : [];
+  return { picks, overflow, notShown, coverage, emptyDeadlineSections, appOnlySources: appOnlySources(feed, settings),
+    funnel, consumedPins: [...evaluated],
     candidates: items.map((it) => it.key),
     scored: ranked.map((r) => ({ key: r.item.key, score: r.score, topic: r.topic, negative: r.negative,
       confidence: r.gateConfidence })) };

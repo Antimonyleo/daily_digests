@@ -10,6 +10,7 @@ import {
   versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport,
 } from "./digest.mjs";
 import { stem } from "./stem.mjs";
+import { brewObservations } from "./tea.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import {
   abstractMissing, abstractSource, contentTypeLabel, displayPublicationLabel, publicationLabel, safeUrl,
@@ -103,8 +104,35 @@ for (const scenario of golden.scenarios) {
     sameAudit(out.notShown, scenario.expected.not_shown, ["score", "topic_score"]);
     assert.equal(out.coverage, null);
     assert.deepEqual(Object.fromEntries(out.picks.map((p) => [p.id, card(p)])), scenario.expected.cards);
+    // The candidate funnel the tea deck reads (pipeline's candidate_funnel audit).
+    const { cross_day_near_dup_drops: nearDups, quality_gate_drops: gated, ...counts } = scenario.expected.funnel;
+    for (const [field, value] of Object.entries(counts)) assert.equal(out.funnel[field], value, field);
+    const similarity = (drops) => drops.map((d) => d.max_similarity ?? null);
+    similarity(out.funnel.cross_day_near_dup_drops).forEach((got, i) =>
+      (got === null ? assert.equal(similarity(nearDups)[i], null) : near(got, similarity(nearDups)[i], "max_similarity")));
+    const strip = (drops) => drops.map(({ max_similarity: _, ...rest }) => rest);
+    sameAudit(strip(out.funnel.cross_day_near_dup_drops), strip(nearDups), []);
+    sameAudit(out.funnel.quality_gate_drops, gated, []);
   });
 }
+
+test("the brew's funnel feeds Pip's considered-papers, near-copy and door cards", () => {
+  const scenario = golden.scenarios.find((s) => s.expected.funnel.cross_day_near_dup_drops.length);
+  const h = scenario.history;
+  const windowDays = catchUpWindow({ lastDigestAt: Date.parse(h.last), now });
+  const out = brewDigest(golden.feed, readerOf(scenario.reader), historyOf(h),
+    { now, digestId: localDate(now), windowDays, vectorOf, mode: scenario.mode, profile: golden.profile });
+  const research = out.picks.filter((p) => p.section === "research").map((p) => ({ source: p.item.source }));
+  const cards = brewObservations({ funnel: out.funnel, slate: out.picks.length, research }, { now });
+  const f = scenario.expected.funnel;
+  const best = Math.max(...f.cross_day_near_dup_drops.map((d) => d.max_similarity ?? 0));
+  assert.ok(cards.some((c) => c.includes(`Pip considered ${f.recent_research_items} research papers from the last `
+    + `${f.window_days} days and kept ${research.length}.`)), cards.join("\n"));
+  const nearCopies = f.after_cross_source_dedupe - f.after_cross_day_near_dup;
+  assert.ok(cards.some((c) => c.includes(`${nearCopies} items in the candidate pool turned out to be a near-copy`)
+    && c.includes(`The closest matched at ${Math.round(best * 100)}%.`)), cards.join("\n"));
+  assert.ok(cards.some((c) => c.includes(`${f.after_cross_day_near_dup - f.after_quality_gate} items were shown the door`)));
+});
 
 for (const c of golden.coverage.cases) {
   test(`the brew's coverage decision: ${c.name}`, () => {

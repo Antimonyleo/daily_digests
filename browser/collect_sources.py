@@ -22,7 +22,7 @@ import yaml
 
 # Import-free, so settings stay unloaded until isolated_settings() runs.
 from dailydigest.snapshot_kinds import (
-    SNAPSHOT_PAGE_KINDS, merge_catchup, validate_preprint_record, validate_venue_stop,
+    SNAPSHOT_BUNDLED_KINDS, SNAPSHOT_PAGE_KINDS, merge_catchup, validate_preprint_record, validate_venue_stop,
 )
 
 # Public funding and event listings (``dailydigest.snapshot_kinds``). They are
@@ -31,9 +31,11 @@ from dailydigest.snapshot_kinds import (
 # (terms forbid public re-posting) are never collected; the website does not
 # read them either.
 PAGE_KINDS = set(SNAPSHOT_PAGE_KINDS)
+# Bundled hand-kept lists, carried for the thin reader only (snapshot_kinds).
+BUNDLED_KINDS = set(SNAPSHOT_BUNDLED_KINDS)
 # Kinds whose configured, non-profile queries are reproduced from the snapshot.
 # Profile-driven and author-driven sources stay live.
-SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", "openalex_venues", *PAGE_KINDS}
+SNAPSHOT_KINDS = {"rss", "arxiv", "biorxiv", "openalex_venues", *PAGE_KINDS, *BUNDLED_KINDS}
 # OpenAlex journal listings (PNAS, ACS, ChemRxiv). Readers ask for the newest
 # 120 papers of their window (min_window_days, 4). The main snapshot holds the
 # whole 5-day window, uncapped, newest first, so a reader's window is a filter
@@ -166,7 +168,7 @@ def collect(specs, days=21, adapters=None, now=None):
         adapters = {"rss": RSSSource, "arxiv": ArxivSource, "biorxiv": BiorxivSource,
                     "openalex_venues": OpenAlexVenuesSource}
         for spec in specs:
-            if spec.kind in PAGE_KINDS:
+            if spec.kind in PAGE_KINDS | BUNDLED_KINDS:
                 adapters.setdefault(spec.kind, lambda spec=spec: dispatch_source(spec))
     now = now or (lambda: datetime.now(timezone.utc))
     catchup = {}
@@ -214,7 +216,7 @@ def collect(specs, days=21, adapters=None, now=None):
     for spec in (spec for spec in specs if spec.kind in {"biorxiv", "openalex_venues"}):
         name, record = fetch(spec)
         sources[name] = record
-    pages = [spec for spec in specs if spec.kind in PAGE_KINDS]
+    pages = [spec for spec in specs if spec.kind in PAGE_KINDS | BUNDLED_KINDS]
     with ThreadPoolExecutor(max_workers=4) as pool:
         sources.update(dict(pool.map(fetch, pages)))
     generated = now().isoformat()

@@ -12,7 +12,8 @@
 //     (digest.mjs), writes the summaries (text.mjs) and records it (store.mjs).
 //     input = {source: "reader", now: ms, digestId, timeZone, mode, backfillDays?}
 //   "demo" (runBrew): the fictional golden fixture, recorded by the page.
-import { brewDigest, catchUpWindow, poolDays, versionLinkView } from "./digest.mjs";
+import { brewDigest, catchUpWindow, poolDays, sectionOn, versionLinkView } from "./digest.mjs";
+import { fundingRegions, loadOpportunityProfile, opportunityContext } from "./opportunities.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { DIGEST_EXTRAS } from "./services.mjs";
 
@@ -131,6 +132,27 @@ export const READER_CACHE = "readerCache"; // kv: {key, reader}
 export const SEARCH_VECTORS = "searchVectors"; // kv: {tag, entries: {hash: {vec, at}}}
 export const SEARCH_VECTOR_DAYS = 15;
 export const SEARCH_VECTOR_MAX = 4000;
+export const OPPORTUNITY_QUERY = "opportunityQuery"; // kv cache: {tag, vec}
+
+// The embedded opportunityContext(profile) query for the funding/events
+// relevance nudge (pipeline._apply_opportunity_profile_relevance), kept until
+// the profile text or the vector space changes. Null when neither deadline
+// section is on or the profile cannot be read (brewDigest then reports the
+// profile problem as run_all does).
+export async function opportunityQueryVector({ store, settings, readerSettings, tag, embedQueries }) {
+  const merged = { ...SELECT_DEFAULTS, ...(readerSettings || {}) };
+  if (!["opportunities", "events"].some((name) => sectionOn(merged, name))) return null;
+  let text;
+  try { text = opportunityContext(loadOpportunityProfile(settings.opportunityProfile ?? null)); } catch { return null; }
+  if (!text) return null;
+  const key = JSON.stringify([tag, text]);
+  const kept = await store.getValue(OPPORTUNITY_QUERY, null);
+  if (kept?.tag === key && kept.vec instanceof Float32Array && kept.vec.length) return kept.vec;
+  const [vec] = await embedQueries([text]);
+  const value = Float32Array.from(vec);
+  try { await store.setValue(OPPORTUNITY_QUERY, { tag: key, vec: value }); } catch { /* embedded again next brew */ }
+  return value;
+}
 
 async function textHash(text) {
   const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -263,27 +285,61 @@ export async function runReaderBrew(input, progress, deps) {
   reader = reader.reader;
   check();
 
-  // Personal searches: the reader's topics to PubMed and OpenAlex, when the feed lists them.
+  // Personal searches (the reader's topics to PubMed and OpenAlex) and the
+  // funding and event sources this browser fetches itself run side by side:
+  // they ask different hosts.
   let brewFeed = feed, personalStats = [], personalItems = [];
+  let deadlineStats = null; // null: not asked (brewDigest's coverage gate skips them)
   const specs = feed.source_specs || [];
-  if (specs.some(searches.isPersonalSource)) {
-    progress("ingest", "Searching PubMed and OpenAlex for your topics…", 0.35);
-    const found = await searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch),
-      ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+  const specByName = new Map(specs.map((spec) => [spec.name, spec]));
+  const embedPassages = async (texts) => (await keptPassageVectors(texts, { store, now,
+    tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
+    embed: async (missing) => (await model()).embedPassages(missing) })).vectors;
+  const merged = { ...SELECT_DEFAULTS, ...(reader.settings || {}) };
+  const deadlineOn = { opportunities: sectionOn(merged, "opportunities"), events: sectionOn(merged, "events") };
+  let opportunityProfile = null;
+  if (deadlineOn.opportunities || deadlineOn.events) {
+    try { opportunityProfile = loadOpportunityProfile(settings.opportunityProfile ?? null); } catch { /* brewDigest reports it */ }
+  }
+  const fundingSpecs = deps.funding && opportunityProfile ? specs.filter((spec) => spec.fetch === "browser") : [];
+  const personal = specs.some(searches.isPersonalSource);
+  if (personal || fundingSpecs.length) {
+    progress("ingest", personal && fundingSpecs.length ? "Searching PubMed, OpenAlex and funding sources for your topics…"
+      : personal ? "Searching PubMed and OpenAlex for your topics…" : "Checking funding and event sources…", 0.35);
+  }
+  const sleep = deps.sleep ? { sleep: deps.sleep } : {};
+  const [found, funding] = await Promise.all([
+    personal ? searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
+    fundingSpecs.length ? deps.funding.runFundingSearches({ profile, specs: fundingSpecs, now, fetch: searchFetch(deps.fetch),
+      sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
+      .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
+        ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null,
+  ]);
+  check();
+  if (found) {
     personalStats = found.stats;
     personalItems = found.items;
     const degraded = searches.personalCoverageError(specs, found.stats);
     if (degraded) throw brewError("degraded", degraded, { sources: personalStats });
-    check();
     if (found.items.length) {
       progress("ingest", `Comparing ${found.items.length} papers from your own searches…`, 0.45);
       deps.onEmbedding?.("papers");
-      const embedPassages = async (texts) => (await keptPassageVectors(texts, { store, now,
-        tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
-        embed: async (missing) => (await model()).embedPassages(missing) })).vectors;
       const records = await searches.personalRecords(found.items, { now, specs, embedPassages });
       loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
-      brewFeed = searches.mergePersonal(feed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+      brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+    }
+    check();
+  }
+  if (funding) {
+    deadlineStats = funding.stats;
+    if (funding.items.length) {
+      progress("ingest", `Comparing ${funding.items.length} funding and event records…`, 0.5);
+      deps.onEmbedding?.("papers");
+      const records = await searches.personalRecords(funding.items, { now, specs, embedPassages,
+        recordFields: (row) => ({ ...deps.funding.deadlineRecordFields(row, specByName.get(row.spec)),
+          ...(row.spec && row.spec !== row.source ? { spec: row.spec } : {}) }) });
+      loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
+      brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
     }
     check();
   }
@@ -292,11 +348,19 @@ export async function runReaderBrew(input, progress, deps) {
   const history = await store.history({ now, digestId, minTopicRelevance: reader.settings?.minTopicRelevance });
   check();
   progress("rank", "Ranking against your interests…", 0.65);
+  const opportunityQuery = await opportunityQueryVector({ store, settings, readerSettings: reader.settings,
+    tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
+    embedQueries: async (texts) => (await model()).embedQueries(texts) });
+  check();
   const out = brewDigest(brewFeed, reader, history, { now, digestId, windowDays, mode: input.mode || "usual", timeZone,
-    vectorOf: loaded.vectorOf, personalStats, personalItems, profile });
+    vectorOf: loaded.vectorOf, personalStats, personalItems, profile,
+    opportunityProfile: settings.opportunityProfile ?? null, opportunityQuery, deadlineStats });
   // pipeline.ingest_all's coverage gates (digest.mjs coverageError): a degraded
   // brew stops, and the saved digest stays.
   if (out.coverage) throw brewError("degraded", out.coverage.message || String(out.coverage), { gate: out.coverage.gate });
+  if (out.emptyDeadlineSections?.length) {
+    progress("rank", "Ranking against your interests…", 0.7, { emptyDeadlineSections: out.emptyDeadlineSections });
+  }
   if (!out.picks.length) {
     throw brewError("degraded", "No papers matched your topics in this window. Your saved digest is unchanged; try again after the next feed update.");
   }
@@ -338,13 +402,27 @@ export async function runReaderBrew(input, progress, deps) {
     cards: Object.fromEntries(picks.map((p) => [p.id ?? p.item.key, {
       versionLinks: (p.versionLinks || []).map(versionLinkView),
       openCopy: p.openCopy || null, selectionReason: p.selectionReason || "",
-      whyShown: p.whyShown || [], topicSupport: p.topicSupport || null }])),
+      whyShown: p.whyShown || [], topicSupport: p.topicSupport || null, opportunity: p.opportunity || null }])),
+    // Enabled deadline sections with no qualifying record ("No qualifying
+    // funding or events records today.").
+    emptyDeadlineSections: out.emptyDeadlineSections || [],
+    appOnlySources: out.appOnlySources || [],
   });
+  // Pip's deck for this digest, rebuilt from the brew as run_all does. Pip
+  // must never break a brew.
+  if (deps.tea) {
+    try {
+      const catchupLoaded = feed.main_from && feed.items.some((it) => it.window_date < feed.main_from);
+      await deps.tea.teaDeck({ digestId, store, feedItems: brewFeed.items, profile, now, refresh: true,
+        feedCoveredSince: feed.main_from && !catchupLoaded ? Date.parse(feed.main_from) : null });
+    } catch { /* the reading page composes a deck on its own */ }
+  }
   try {
     await store.prune({ now });
     await store.pruneVectors({ now });
   } catch { /* retention runs again after the next brew */ }
   return { digestId, count: recorded.picks.length, summarizer: summarizerLine(summarized.provenance, llm), windowDays,
+    emptyDeadlineSections: out.emptyDeadlineSections || [],
     feedGeneratedAt: feed.generated_at ?? null, firstBrew: !previous && recorded.createdAt === now };
 }
 
@@ -356,19 +434,21 @@ if (inWorker) {
     const { type, id, input } = event.data || {};
     if (type === "cancel") { cancelled.add(id); return; }
     if (type !== "brew") return;
-    const progress = (stage, detail, fraction) => globalThis.postMessage({ type: "progress", id, stage, detail, fraction });
+    const progress = (stage, detail, fraction, extra = {}) =>
+      globalThis.postMessage({ ...extra, type: "progress", id, stage, detail, fraction });
     try {
       let result;
       if (input.source === "reader") {
         const [storeModule, feedModule, embedModule, modelModule, searches, text, services] = await Promise.all([
           import("./store.mjs"), import("./feed.mjs"), import("./embed.mjs"), import("./model.mjs"), import("./searches.mjs"),
           import("./text.mjs"), import("./real-services.mjs")]);
+        const [tea, funding] = await Promise.all([import("./tea.mjs"), import("./funding-sources.mjs")]);
         const store = await storeModule.openBrowserStore(globalThis.indexedDB);
         const info = await modelModule.readerBuildInfo();
         const controller = new AbortController();
         let embedding = "papers";
         result = await runReaderBrew(input, progress, {
-          store, searches, text, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
+          store, searches, text, tea, funding, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
           cancelled: () => { if (cancelled.has(id)) controller.abort(); return cancelled.has(id); },
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },

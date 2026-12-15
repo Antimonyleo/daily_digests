@@ -371,6 +371,28 @@ def _cards(digest_id, keys):
     return cards
 
 
+FUNNEL_FIELDS = ("window_days", "recent_research_items", "after_cross_source_dedupe", "after_cross_day_near_dup",
+                 "after_quality_gate")
+
+
+def _funnel(digest_id, keys):
+    """The brew's candidate_funnel audit: the counts and drop lists the tea deck reads, by feed key."""
+    from dailydigest.store import load_digest_audit
+
+    [funnel] = load_digest_audit(digest_id, "candidate_funnel")
+
+    def keyed(entry):
+        out = {k: v for k, v in entry.items() if k not in {"item_id", "matched_item_id"}}
+        out["key"] = keys.get(entry["item_id"])
+        if "matched_item_id" in entry:
+            out["matched_key"] = keys.get(entry["matched_item_id"])
+        return out
+
+    return {**{field: funnel[field] for field in FUNNEL_FIELDS},
+            "cross_day_near_dup_drops": [keyed(e) for e in funnel["cross_day_near_dup_drops"]],
+            "quality_gate_drops": [keyed(e) for e in funnel["quality_gate_drops"]]}
+
+
 def _audit(digest_id, name, keys):
     from dailydigest.store import load_digest_audit
 
@@ -452,6 +474,7 @@ def brew(monkeypatch, tmp_path, snapshot, sources_path, *, gap=None, cold_picks=
         out["overflow"] = _audit(today, "reading_mode_overflow", keys)
         out["not_shown"] = _audit(today, "missed_top_journals", keys)
         out["cards"] = _cards(today, keys)
+        out["funnel"] = _funnel(today, keys)
         out["pool"] = captured["pool"]
         out["picks"] = captured["picks"]
         out["scores"] = captured["scores"]
@@ -724,7 +747,7 @@ def generate(monkeypatch, tmp_path):
             "expected": {"pool": result["pool"], "scores": result["scores"],
                          "picks": [reader_feed.item_key(SimpleNamespace(**p)) for p in result["picks"]],
                          "overflow": result["overflow"], "not_shown": result["not_shown"],
-                         "cards": result["cards"]},
+                         "cards": result["cards"], "funnel": result["funnel"]},
         })
     return {"now": NOW.isoformat(), "feed": feed, "vectors": vectors, "scenarios": scenarios,
             "profile": {"keywords": PROFILE["keywords"], "canonical_facets": PROFILE.get("canonical_facets", {})},

@@ -798,15 +798,20 @@ export function sourceRules(specs = []) {
     };
   }
 
-  // pipeline._quality_gate for one row
-  function qualityOk(row) {
+  // pipeline._quality_gate for one row: its audit reason, or null when it passes
+  function qualityReason(row) {
     const title = str(row.title).trim(), abstract = str(row.abstract).trim();
     const high = isHighQuality(row);
     const official = ["opportunities", "events"].includes(section(row).toLowerCase());
-    if (cpLength(title) < 15 && !high && !official) return false;
-    if (TITLE_BLOCKLIST.test(title) || shouldSkip(row)) return false;
-    return !(section(row).toLowerCase() === "research" && cpLength(abstract) < 30 && !high);
+    if (cpLength(title) < 15 && !high && !official) return "short title";
+    if (TITLE_BLOCKLIST.test(title)) return "metadata or low-information title";
+    if (shouldSkip(row)) return "low-information commentary or cover item";
+    if (section(row).toLowerCase() === "research" && cpLength(abstract) < 30 && !high) {
+      return "thin abstract from non-protected source";
+    }
+    return null;
   }
+  const qualityOk = (row) => qualityReason(row) === null;
 
   // dedupe._candidate_representative_score
   function representativeScore(row) {
@@ -820,7 +825,7 @@ export function sourceRules(specs = []) {
       - (JOURNAL_ISSUE_SUFFIX.test(str(row.title)) ? 0.02 : 0);
   }
 
-  return { sourceQuality, sourceBucket, isPreprint, shouldSkip, paperFacts, qualityOk, representativeScore,
+  return { sourceQuality, sourceBucket, isPreprint, shouldSkip, paperFacts, qualityOk, qualityReason, representativeScore,
     publicationMetadata, displaySource };
 }
 
@@ -1296,6 +1301,7 @@ function makeRecord(rules, row, deduped, base) {
     abstract: str(row.abstract), authors: str(row.authors), url: str(row.url), published_at: pyIso(row.published_at),
     first_seen: base.first_seen, window_date: base.window_date, metadata: structuredClone(deduped.metadata),
     facts: rules.paperFacts(deduped), bucket: rules.sourceBucket(deduped), quality_ok: rules.qualityOk(deduped),
+    quality_reason: rules.qualityReason(deduped),
     identity: identityKeys(row).filter((k) => !k.startsWith("title_day:")),
     rep_score: round6(rules.representativeScore(deduped)), vector: base.vector ?? null,
   };
@@ -1305,7 +1311,11 @@ function makeRecord(rules, row, deduped, base) {
 // fetch order, inside the feed's window. Each record's `seq` places it among the
 // feed's rows as the brew's row id would: after the rows of every source
 // configured before its own (`seq_after` of its spec).
-export async function personalRecords(items, { now, specs = [], embedPassages, seqAfter = 1e9 }) {
+// Funding and event rows (funding-sources.mjs) date from this fetch, as the
+// feed's do (reader_feed.window_date); recordFields(item) adds the feed's
+// per-item fields (call, source_regions, spec).
+const DEADLINE_SET = new Set(["opportunities", "events"]);
+export async function personalRecords(items, { now, specs = [], embedPassages, seqAfter = 1e9, recordFields = null }) {
   const rules = sourceRules(specs);
   const after = new Map(specs.map((spec) => [spec.name, spec.seq_after ?? seqAfter]));
   const seen = new Set();
@@ -1314,9 +1324,10 @@ export async function personalRecords(items, { now, specs = [], embedPassages, s
     const id = `${item.source}\n${item.external_id}`;
     if (seen.has(id) && !preprintVersion(item.metadata || {})) continue;
     seen.add(id);
-    const when = item.published_at ?? now;
-    if (!SECTION_SET.has(item.section) || when < now - FEED_MAX_DAYS * DAY
-        || (item.published_at != null && item.published_at > now + FUTURE_SKEW)) continue;
+    const deadline = DEADLINE_SET.has(item.section);
+    const when = deadline ? now : item.published_at ?? now;
+    if (!deadline && (!SECTION_SET.has(item.section) || when < now - FEED_MAX_DAYS * DAY
+        || (item.published_at != null && item.published_at > now + FUTURE_SKEW))) continue;
     rows.push({ ...item, abstract: Array.from(str(item.abstract)).slice(0, 16000).join(""),
       metadata: structuredClone(item.metadata || {}), fetched_at: now, window: when,
       after: after.get(item.spec) ?? seqAfter });
@@ -1336,6 +1347,7 @@ export async function personalRecords(items, { now, specs = [], embedPassages, s
   d.preservePreprintLinks(copies);
   d.preserveExclusions(copies);
   return rows.map((row, i) => makeRecord(rules, row, copies[i], {
+    ...(recordFields ? recordFields(row) : {}),
     external_id: row.external_id, first_seen: pyIso(now), window_date: pyIso(row.window), vector: vectors[i] ?? null,
   }));
 }

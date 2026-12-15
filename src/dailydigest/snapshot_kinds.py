@@ -16,6 +16,13 @@ SNAPSHOT_PAGE_KINDS = frozenset({
     "crs_events", "febs_events", "eci_events", "faseb_src_events",
 })
 
+# Hand-kept fellowships, awards and meetings bundled with the app
+# (``dailydigest/curated``). The snapshot carries a copy for the thin reader,
+# which runs no Python and gets their public vectors from it. The Pyodide site
+# reads its bundled YAML as before: browser/network.py replays only the page
+# kinds above, so it never counts these twice.
+SNAPSHOT_BUNDLED_KINDS = frozenset({"curated_calls", "curated_events"})
+
 
 def _merge_rows(recent, older, positions):
     """Interleave older rows back at their recorded positions."""

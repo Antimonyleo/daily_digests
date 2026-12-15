@@ -25,6 +25,19 @@ def test_snapshot_feeds_and_bundled_lists_are_not_direct_sources():
     # The website never reads local-only sources, so they cannot fail its check.
     for name in ("Biophysical Society Meetings", "Import AI (Jack Clark)"):
         assert name not in direct and name not in carried
+    # The thin reader gets the bundled lists only from the snapshot.
+    assert {carried[name].kind for name in ("Fellowships and awards", "Flagship meetings")} == {
+        "curated_calls", "curated_events"}
+
+
+def test_a_bundled_list_needs_its_snapshot_record():
+    """Nothing probes a bundled list directly, so only its record keeps it reachable."""
+    specs = {"Fellowships and awards": _carried("Fellowships and awards", "curated_calls"),
+             "Flagship meetings": _carried("Flagship meetings", "curated_events")}
+    snapshot = {"sources": {"Fellowships and awards": _record(specs["Fellowships and awards"])}}
+    failures, missing, _aging, _busy = check.judge({"results": []}, {}, specs, snapshot, now=NOW)
+    assert [name for name, *_ in failures] == ["Flagship meetings"] and missing == []
+    assert "not in the snapshot; direct read not probed" in failures[0][1]
 
 
 def test_unreadable_or_unprobed_direct_source_fails(tmp_path, monkeypatch):

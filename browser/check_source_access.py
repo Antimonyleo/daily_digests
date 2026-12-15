@@ -24,8 +24,9 @@ sys.path.insert(0, str(HERE.parent / "src"))
 
 from collect_sources import SNAPSHOT_KINDS  # noqa: E402
 
-# Kinds with no network fetch at all.
-OFFLINE_KINDS = {"curated_calls", "curated_events"}
+# The bundled lists (curated_calls, curated_events) need no network read: the
+# Pyodide site reads them from its own files, and the thin reader only from
+# the snapshot, so their snapshot record is judged like any carried source's.
 # Readers ignore records older than this (browser/network.py).
 SNAPSHOT_MAX_AGE = timedelta(hours=48)
 # Two missed twice-daily refreshes: still served, but close to expiring.
@@ -47,7 +48,7 @@ def website_sources(config_path):
     from dailydigest.config import load_sources
 
     return [spec for spec in load_sources(str(config_path))
-            if spec.kind not in OFFLINE_KINDS and not spec.local_only]
+            if not spec.local_only]
 
 
 def carried(spec):
