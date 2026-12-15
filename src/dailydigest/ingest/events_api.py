@@ -177,6 +177,14 @@ class EMBLEventsSource:
         )
 
 
+_DIGIT_RE = re.compile(r"\d")
+
+
+def _session_id(url: str, start: date) -> str:
+    """A stable id for an EMBO session without a code: its first day and page."""
+    return f"{start.isoformat()}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:10]}"
+
+
 class EMBOEventsSource:
     """EMBO workshops, courses, lectures and symposia held worldwide."""
 
@@ -202,7 +210,12 @@ class EMBOEventsSource:
         title = _plain(row.get("title"))
         url = canonicalize_url(str(row.get("website") or ""))
         event_id = str(row.get("event_id") or row.get("mosform_internal_id") or "").strip()
-        if start is None or not title or not url or not event_id or start < today or start > horizon:
+        if not _DIGIT_RE.search(event_id):
+            # Training sessions come as "XXX" (EMBO's codes all carry the year),
+            # and the store keys on the id: name the session by its own page
+            # and first day instead, so repeated sessions stay apart.
+            event_id = ""
+        if start is None or not title or not url or start < today or start > horizon:
             return None
         if str(row.get("registration_status") or "").casefold() == "closed":
             return None
@@ -216,7 +229,7 @@ class EMBOEventsSource:
         kind = _plain(row.get("event_type"))
         topics = " ".join(part for part in (_plain(row.get("topic_areas")), _plain(row.get("event_keywords"))) if part)
         return _event_item(
-            spec, external_id=f"embo-{event_id}", url=url, title=title,
+            spec, external_id=f"embo-{event_id or _session_id(url, start)}", url=url, title=title,
             abstract=" · ".join(part for part in (kind, topics) if part),
             start=start, end=end, deadlines=deadlines,
             location=place or ("Virtual" if fmt == "online" else ""), fmt=fmt,

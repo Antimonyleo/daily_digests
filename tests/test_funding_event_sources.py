@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import date
+import json
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -189,6 +190,85 @@ def test_embl_listing_keeps_saved_event_identity_and_reads_every_route(monkeypat
     assert meta["format"] == "hybrid" and meta["event_type"] == "conference"
     assert "Germany" in meta["location"]
     assert len(requests) == 1, "A short page is the last page"
+
+
+def test_embo_training_sessions_with_a_placeholder_id_stay_distinct(monkeypatch):
+    """EMBO lists repeated training sessions as event_id "XXX"; the store keys on
+    the id, so one shared id folded dozens of sessions into one row."""
+    from dailydigest.ingest import events_api
+
+    course = "https://training.example.org/course/lab-leadership-for-postdocs"
+
+    def session(start, event_id="XXX", **extra):
+        return {"event_id": event_id, "title": "EMBO Training: Lab Leadership for Postdocs", "start_date": start,
+                "end_date": start, "event_type": "EMBO Training", "website": course, "event_medium": "virtual",
+                "registration_status": "open", **extra}
+
+    rows = [session("2027-01-12"), session("2027-01-26"), session("2027-02-16", event_id="xxx"),
+            {**session("2027-03-09", event_id="XXX"), "website": "https://training.example.org/course/negotiation",
+             "title": "EMBO Training: Negotiation for Scientists"},
+            session("2027-04-13", event_id="TBC"), session("2027-05-11", event_id=""),
+            {"event_id": "ws27-01", "title": "RNA workshop", "start_date": "2027-03-02", "event_type": "EMBO Workshop",
+             "website": "https://meetings.example.org/rna/", "registration_status": "open"}]
+    monkeypatch.setattr(events_api, "_get_json", lambda url, params=None: {"data": rows, "page": 1})
+    monkeypatch.setattr(events_api, "_today", lambda: TODAY)
+    spec = _spec(name="EMBO Events", kind="embo_events", section="events", lookahead_days=365)
+
+    items = events_api.EMBOEventsSource().fetch(spec)
+    ids = [item.external_id for item in items]
+    assert len(set(ids)) == len(rows) == len(ids)
+    assert ids[-1] == "embo-ws27-01", "a real, unique code is kept as before"
+    assert not {"embo-XXX", "embo-xxx", "embo-TBC"} & set(ids)
+    # Stable across brews and independent of listing order.
+    again = events_api.EMBOEventsSource().fetch(spec)
+    assert [item.external_id for item in again] == ids
+    rows.reverse()
+    assert sorted(item.external_id for item in events_api.EMBOEventsSource().fetch(spec)) == sorted(ids)
+    # A placeholder is not an official id.
+    assert {item.metadata["official_id"] for item in items[:-1]} == {""}
+    assert items[-1].metadata["official_id"] == "ws27-01"
+    assert ids[0].startswith("embo-2027-01-12-")
+
+
+def test_marks_on_a_folded_embo_row_survive_the_new_ids(monkeypatch):
+    """A reader's database already holds one "embo-XXX" row: the last session a
+    brew wrote into it. Nothing migrates it. Its known and interested marks
+    stay on it, and the known mark still hides that same session (same page and
+    first day) under its new id, never the other sessions."""
+    from dailydigest import store
+    from dailydigest.ingest import events_api
+    from dailydigest.store import ItemRow, session_scope
+
+    course = "https://training.example.org/course/lab-leadership-for-postdocs"
+
+    def session(start):
+        return {"event_id": "XXX", "title": "EMBO Training: Lab Leadership for Postdocs", "start_date": start,
+                "end_date": start, "event_type": "EMBO Training", "website": course, "event_medium": "virtual",
+                "registration_status": "open"}
+
+    monkeypatch.setattr(events_api, "_today", lambda: TODAY)
+    spec = _spec(name="EMBO Events", kind="embo_events", section="events", lookahead_days=365)
+    rows = [session("2027-01-12"), session("2027-01-26")]
+    # Before the fix every session was stored under one id; the last one won.
+    folded = events_api.EMBOEventsSource()._item(spec, rows[1], TODAY, TODAY + timedelta(days=365))
+    folded.external_id = "embo-XXX"
+    store.upsert_items([folded])
+    with session_scope() as s:
+        old_id = s.query(ItemRow).filter_by(external_id="embo-XXX").one().id
+    assert store.set_item_known(old_id, True) and store.set_item_interested(old_id, True)
+
+    monkeypatch.setattr(events_api, "_get_json", lambda url, params=None: {"data": rows, "page": 1})
+    store.upsert_items(events_api.EMBOEventsSource().fetch(spec))
+    with session_scope() as s:
+        stored = {row.external_id: row for row in s.query(ItemRow).filter_by(source="EMBO Events")}
+        for row in stored.values():
+            s.expunge(row)
+    assert len(stored) == 3 and "embo-XXX" in stored
+    assert store.known_item_ids([old_id]) == {old_id}
+    assert [row.id for row in store.interested_items()] == [old_id]
+    new = [row for key, row in stored.items() if key != "embo-XXX"]
+    visible = store.exclude_known_items(new)
+    assert [json.loads(row.metadata_json)["event_start"] for row in visible] == ["2027-01-12"]
 
 
 def test_embo_events_drop_contacts_and_closed_registration(monkeypatch):
