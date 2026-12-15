@@ -168,3 +168,15 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
     for marker in ('npm audit ', 'collect_sources.py', 'python browser/build.py', 'make_test_fixture.py', 'verify-browser.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert 'if' not in step, marker
+
+
+def test_reader_feed_is_built_from_this_snapshot_and_its_published_vectors():
+    workflow = yaml.load((Path(__file__).resolve().parents[1]/'.github/workflows/browser-pages.yml').read_text(), Loader=yaml.BaseLoader)
+    steps = workflow['jobs']['build']['steps']
+    build = next(i for i, step in enumerate(steps) if 'python browser/build.py' in step.get('run', ''))
+    feed = next(i for i, step in enumerate(steps) if 'browser/reader_feed.py' in step.get('run', ''))
+    upload = next(i for i, step in enumerate(steps) if 'upload-pages-artifact' in step.get('uses', ''))
+    assert build < feed < upload, 'vectors are published by build.py; the feed points into them'
+    run = steps[feed]['run']
+    assert 'browser/dist/assets/public-embeddings.json' in run and '--previous' in run
+    assert 'rm -f browser/dist/assets/reader-feed' in run, 'a failed build must not publish a partial feed'

@@ -460,6 +460,12 @@ def main():
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
     feed = build_feed(snapshot, catchup, now=now, sources_path=args.sources,
                       vector_manifests=args.vectors, previous=previous)
+    missing = sum(item["vector"] is None for item in feed["items"])
+    if args.vectors and missing:
+        # The reader cannot score a paper without its vector; publishing such a
+        # feed would fail every brew that reaches it.
+        print(f"{missing} of {len(feed['items'])} papers have no public vector", file=sys.stderr)
+        return 1
     main, older = split_feed(feed)
     for document, path in ((older, args.catchup_output), (main, args.output)):
         temporary = path.with_suffix(path.suffix + ".part")

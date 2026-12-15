@@ -80,7 +80,7 @@ jobs:
       - name: Browser bridge checks
         if: ${{ steps.scope.outputs.full == 'true' }}
         run: |
-          node --test --test-isolation=none browser/*.test.mjs
+          node --test --test-isolation=none browser/*.test.mjs reader/*.test.mjs
           node --test --test-isolation=none prototypes/browser-compute/browser.test.mjs
       - name: Reject vulnerable Node dependencies
         working-directory: prototypes/browser-compute
@@ -99,6 +99,23 @@ jobs:
         run: uv run python browser/fetch_public_embeddings.py
       - name: Build static application
         run: uv run python browser/build.py
+      # The plain-JS reader's daily feed (reader/): the brew's own ingest over
+      # this snapshot, pointing into the vectors just published. Not served to
+      # readers yet, so a failure warns instead of blocking the current site;
+      # make it blocking when the reader replaces the Pyodide site.
+      - name: Build the reader feed
+        continue-on-error: true
+        run: |
+          base=https://antimonyleo.github.io/daily_digests/assets
+          curl --fail --location --max-time 30 --output browser/.build-cache/previous-reader-feed.json "$base/reader-feed.json" || rm -f browser/.build-cache/previous-reader-feed.json
+          curl --fail --location --max-time 30 --output browser/.build-cache/previous-reader-feed-catchup.json "$base/reader-feed-catchup.json" || rm -f browser/.build-cache/previous-reader-feed-catchup.json
+          set -- --vectors browser/dist/assets/public-embeddings.json
+          if [ -f browser/.build-cache/public-sources-catchup.json ]; then set -- "$@" --catchup browser/.build-cache/public-sources-catchup.json; fi
+          if [ -f browser/dist/assets/public-catchup-embeddings.json ]; then set -- "$@" --vectors browser/dist/assets/public-catchup-embeddings.json; fi
+          uv run python browser/reader_feed.py --snapshot browser/.build-cache/public-sources.json "$@" \
+            --previous browser/.build-cache/previous-reader-feed.json --previous browser/.build-cache/previous-reader-feed-catchup.json \
+            --output browser/dist/assets/reader-feed.json --catchup-output browser/dist/assets/reader-feed-catchup.json \
+            || { echo "::warning::Reader feed not built; the current site is unaffected."; rm -f browser/dist/assets/reader-feed*.json*; exit 1; }
       # Always runs: the full browser acceptance below reads these fixtures.
       - name: Prepare isolated browser acceptance fixtures
         run: uv run python browser/make_test_fixture.py --output .full-review/browser-launch-2026-10-13
