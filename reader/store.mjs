@@ -18,6 +18,10 @@
 //   Vectors:   personalVectors() -> [[key, Float32Array]] for feed.setPersonal; missingVectors({now}) -> [{key, text}]
 //              to embed once; putVectors(entries); refreshRecords(feed.items) on every feed load
 //   Reading:   getItem(key), digest(id), digests(), counts()
+//   Deadlines: setInterested(item, on) tracks, setInterested(key, false) is "Stop tracking";
+//              setKnown(item, on) / setKnown(key, false) is "Mark known" (manual only);
+//              trackedItems() -> [{key, at, record}] oldest mark first, for ics.mjs trackedViews/comingDeadlines
+//   Pip:       teaDeckForDay(day), teaNoteLastShown(), recordTeaDeck(day, cards), teaBrewInputs(digestId) (tea.mjs)
 //   Settings:  resolvePaperExamples(entries, {feedItems}) -> {resolved, missing}: seed works by DOI; when
 //              `missing` is non-empty show SEED_WORKS_MESSAGE + missing.join(", ")
 //   Upkeep:    prune({now, retentionDays}) after each brew (prune.py's retention rules)
@@ -58,14 +62,14 @@ export const STORES = Object.freeze({
   votes: "key", // {key, value, grade, at, logId}: the current rating (votes)
   voteLog: "id", // {id, key, value, grade, at, cleared?}: every rating action (feedback_events)
   reasons: "key", // {key, reasons}: reason chips on a non-positive rating (vote_reasons)
-  digests: "id", // {id, createdAt, runId, runAt, itemCount, mode, windowDays, funnel, picks}
+  digests: "id", // {id, createdAt, runId, runAt, itemCount, mode, windowDays, funnel, picks, missedTopJournals}
   shown: "id", // {id, key, digestId, at, section, kind}: papers a digest showed
   known: "key", // {key, at}: "I've seen this" (known_items)
   saved: "key", // {key, at}: Saved (bookmarks)
   interested: "key", // {key, at}: tracked deadlines (interested_items)
   carryover: "key", // {key, pinnedDigestId, at, order}: "save for tomorrow" (carryover_items)
   vectors: "key", // {key, vec: Float32Array}: this paper's comparison vector
-  kv: "name", // {name, value}: profile, settings, uiPrefs, meta
+  kv: "name", // {name, value}: profile, settings (opportunityProfile), uiPrefs, meta, teaDecks, carriedFiles
   secrets: "name", // {name, value}: API keys; never leave this device unless asked
 });
 const STORE_NAMES = Object.keys(STORES);
@@ -452,7 +456,9 @@ export function openStore(adapter) {
         }
         for (const key of result.consumedPins || []) await t.delete("carryover", key);
         const digest = { id: digestId, createdAt, runId, runAt: now, itemCount: stored.length, mode, windowDays,
-          funnel: result.funnel || null, picks: stored };
+          funnel: result.funnel || null, picks: stored,
+          // missed_top_journals, which Pip's brew cards read ("The nearest miss was ...").
+          missedTopJournals: (result.notShown || []).map((m) => ({ source: m.source || "", score: m.score ?? null })) };
         await t.put("digests", digest);
         return digest;
       });
@@ -509,6 +515,61 @@ export function openStore(adapter) {
     async counts() {
       const s = await store.dump();
       return Object.fromEntries(STORE_NAMES.map((n) => [n, s[n].length]));
+    },
+
+    // ---- Tracked deadlines (store.interested_items) ----
+    // Every tracked paper with its record, oldest mark first. Tracked and known
+    // papers survive prune(), as voted and saved ones do.
+    async trackedItems() {
+      return tx(["interested", "items"], "readonly", async (t) => {
+        const out = [];
+        for (const mark of await t.scan("interested")) {
+          const row = await t.get("items", mark.key);
+          if (row) out.push({ key: mark.key, at: mark.at ?? null, seq: row.seq, record: row.record });
+        }
+        return out.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.seq - b.seq).map(({ seq, ...rest }) => rest);
+      });
+    },
+
+    // ---- Pip's tea deck (store.tea_deck_for_day, tea_note_last_shown, record_tea_deck) ----
+    async teaDeckForDay(day) {
+      const decks = await store.getValue("teaDecks", {});
+      const notes = decks?.[String(day)];
+      return Array.isArray(notes) ? notes.map(String) : null;
+    },
+    async teaNoteLastShown() {
+      const decks = await store.getValue("teaDecks", {});
+      const last = {};
+      for (const [day, notes] of Object.entries(decks || {})) {
+        if (!Array.isArray(notes)) continue;
+        for (const note of notes.map(String)) if (day > (last[note] ?? "")) last[note] = day;
+      }
+      return last;
+    },
+    async recordTeaDeck(day, notes, { keepDays = 400 } = {}) {
+      return tx(["kv"], "readwrite", async (t) => {
+        const decks = { ...((await t.get("kv", "teaDecks"))?.value || {}) };
+        decks[String(day)] = notes.map(String);
+        const kept = Object.keys(decks).sort().reverse();
+        for (const old of kept.slice(keepDays)) delete decks[old];
+        await t.put("kv", { name: "teaDecks", value: decks });
+      });
+    },
+    // What tea.brewObservations reads about a digest (tea_live._brew_observations).
+    async teaBrewInputs(digestId) {
+      return tx(["digests", "items", "votes"], "readonly", async (t) => {
+        const digest = await t.get("digests", digestId);
+        const voteTotal = (await t.scan("votes")).length;
+        if (!digest) return { funnel: null, slate: 0, research: [], missed: [], voteTotal };
+        const research = [];
+        for (const pick of digest.picks || []) {
+          if (!String(pick.label || "").startsWith("R")) continue;
+          const row = await t.get("items", pick.key);
+          if (row) research.push({ source: row.record?.source ?? "", published_at: row.record?.published_at ?? null });
+        }
+        return { funnel: digest.funnel || null, slate: (digest.picks || []).length, research,
+          missed: digest.missedTopJournals || [], voteTotal };
+      });
     },
 
     // ---- Whole-store copies (backup.mjs) ----

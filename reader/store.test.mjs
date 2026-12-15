@@ -534,3 +534,38 @@ test("backups leave out the personal searches' vector cache", async () => {
   const kv = JSON.parse(backup.text).stores.kv.map((r) => r.name);
   assert.ok(kv.includes("profile") && !kv.includes("searchVectors"), kv.join());
 });
+
+// ---- Tracked deadlines, Pip's ledger and the opportunity profile ------------------------------
+
+test("the old site's tracked deadlines, Pip's ledger and opportunity profile come over as the app read them", async () => {
+  const { trackedViews } = await import("./ics.mjs");
+  const { store, report } = await imported();
+  assert.deepEqual(await store.teaNoteLastShown(), expected.tea_last_shown);
+  const settings = await store.getSettings();
+  assert.deepEqual(settings.opportunityProfile, expected.opportunity_profile);
+  assert.equal((await store.getValue("carriedFiles"))["data/opportunities.yaml"], fixture.files["data/opportunities.yaml"]);
+  assert.ok(!report.warnings.some((w) => w.includes("opportunities.yaml")));
+  // The facts opportunityDisplay gives (stream C's port), as the app computed them.
+  const items = await store.trackedItems();
+  const factsFor = new Map(items.map((e) => [JSON.stringify([e.record.section, e.record.metadata]), expected.tracked_facts[e.key]]));
+  const display = (metadata, profile, section) => factsFor.get(JSON.stringify([section, metadata]));
+  assert.deepEqual(trackedViews(items, { display, today: fixture.digest_id }), expected.tracked);
+  // Stop tracking, then track again; the paper stays either way, and prune keeps it.
+  const [first] = items;
+  assert.equal(await store.setInterested(first.key, false), true);
+  assert.equal((await store.trackedItems()).length, items.length - 1);
+  assert.ok(await store.getItem(first.key));
+  assert.equal(await store.setInterested(first.key, true), true);
+  assert.equal((await store.prune({ now: now + 400 * DAY })).items >= 0, true);
+  assert.deepEqual((await store.trackedItems()).map((e) => e.key).sort(), items.map((e) => e.key).sort());
+  for (const key of expected.known.map(([k]) => k)) assert.ok(await store.getItem(key), "known papers outlive retention");
+});
+
+test("opportunities.yaml is read as load_opportunity_profile reads it, or refused as it is", async () => {
+  const { opportunityProfileFromYaml } = await import("./import-old.mjs");
+  for (const [text, want] of fixture.opportunity_cases) {
+    let got = null;
+    try { got = opportunityProfileFromYaml(text); } catch { got = null; }
+    assert.deepEqual(got, want, JSON.stringify(text));
+  }
+});

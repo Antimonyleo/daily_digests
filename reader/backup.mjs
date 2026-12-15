@@ -384,6 +384,11 @@ export const APP_SCHEMA = [
     "FOREIGN KEY(digest_id) REFERENCES digests (id) ON DELETE CASCADE",
     "FOREIGN KEY(item_id) REFERENCES items (id) ON DELETE CASCADE",
   ]),
+  table("tea_deck_days", [
+    "day VARCHAR NOT NULL",
+    "notes_json TEXT NOT NULL",
+    "PRIMARY KEY (day)",
+  ]),
   "CREATE INDEX ix_items_digest_id ON items (digest_id)",
   "CREATE INDEX ix_items_fetched_at ON items (fetched_at)",
   "CREATE INDEX ix_items_published_at ON items (published_at)",
@@ -462,6 +467,11 @@ export function appDatabaseStatements(dump) {
     for (const m of [...(dump[store] || [])].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
       if (have(m.key)) insert(table, { item_id: idOf.get(m.key), created_at: sqlDateTime(m.at) });
     }
+  }
+  // Pip's served decks (tea_deck_days), so the app keeps rotating where the reader left off.
+  const teaDecks = (dump.kv || []).find((e) => e.name === "teaDecks")?.value || {};
+  for (const day of Object.keys(teaDecks).sort()) {
+    if (Array.isArray(teaDecks[day])) insert("tea_deck_days", { day, notes_json: pyJson(teaDecks[day].map(String)) });
   }
   for (const c of [...(dump.carryover || [])].sort((a, b) => a.order - b.order)) {
     if (have(c.key)) insert("carryover_items", { item_id: idOf.get(c.key), pinned_digest_id: c.pinnedDigestId ?? null, created_at: sqlDateTime(c.at) });

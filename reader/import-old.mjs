@@ -738,7 +738,54 @@ function parseJson(text, fallback) {
 
 const TABLES = ["items", "votes", "feedback_events", "vote_reasons", "digests", "digest_items", "digest_item_features",
   "impressions", "email_digest_items", "known_items", "bookmarks", "interested_items", "carryover_items",
-  "item_embeddings"];
+  "item_embeddings", "tea_deck_days"];
+
+// opportunities.OpportunityProfile(**yaml.safe_load(text)): pydantic's lax
+// coercion of each field, unknown keys ignored. Throws where the app does.
+const OPPORTUNITY_TEXT = { description: [0, 4000], career_stage: [2, 120], institution_type: [2, 120], country: [2, 120],
+  applicant_role: [2, 160], citizenship_or_residency: [0, 240] };
+const OPPORTUNITY_REQUIRED = ["career_stage", "institution_type", "country", "applicant_role"];
+const OPPORTUNITY_LISTS = ["opportunity_types", "event_types", "event_regions", "event_formats"];
+const PY_EDGE_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+const pyStrip = (text) => text.replace(PY_EDGE_SPACE, "");
+const pyStrOf = (v) => (v === true ? "True" : v === false ? "False" : v == null ? "None" : Array.isArray(v) || typeof v === "object"
+  ? JSON.stringify(v) : String(v));
+export function opportunityProfileFromYaml(yamlText) {
+  const data = parseSimpleYaml(yamlText) ?? {};
+  if (typeof data !== "object" || Array.isArray(data)) throw new Error("Opportunity profile must be a YAML mapping");
+  const has = (k) => Object.hasOwn(data, k);
+  const out = {};
+  for (const [field, [min, max]] of Object.entries(OPPORTUNITY_TEXT)) {
+    if (!has(field)) {
+      if (OPPORTUNITY_REQUIRED.includes(field)) throw new Error(`${field}: field required`);
+      out[field] = "";
+      continue;
+    }
+    const value = pyStrip(pyStrOf(data[field] || ""));
+    const length = [...value].length;
+    if (length < min || length > max) throw new Error(`${field}: length must be ${min}-${max}`);
+    out[field] = value;
+  }
+  for (const field of OPPORTUNITY_LISTS) {
+    let value = has(field) ? data[field] : [];
+    if (value == null) value = [];
+    if (typeof value === "string") value = value.split(",");
+    if (!Array.isArray(value)) value = [];
+    out[field] = [...new Set(value.map((item) => pyStrip(pyStrOf(item))).filter(Boolean))];
+  }
+  const travel = has("requires_travel_support") ? data.requires_travel_support : false;
+  const truth = { 0: false, off: false, f: false, false: false, n: false, no: false, 1: true, on: true, t: true, true: true, y: true, yes: true };
+  if (typeof travel === "boolean") out.requires_travel_support = travel;
+  else if (typeof travel === "number" && (travel === 0 || travel === 1)) out.requires_travel_support = travel === 1;
+  else if (typeof travel === "string" && Object.hasOwn(truth, travel.toLowerCase())) out.requires_travel_support = truth[travel.toLowerCase()];
+  else throw new Error("requires_travel_support: not a boolean");
+  let lead = has("minimum_lead_days") ? data.minimum_lead_days : 7;
+  if (typeof lead === "boolean") lead = Number(lead);
+  else if (typeof lead === "string" && /^\s*[+-]?\d+(?:\.0*)?\s*$/.test(lead)) lead = Number(lead.trim());
+  if (typeof lead !== "number" || !Number.isInteger(lead) || lead < 0 || lead > 365) throw new Error("minimum_lead_days: 0-365 days");
+  out.minimum_lead_days = lead;
+  return out;
+}
 
 // Read the tables the reader needs (missing ones in older databases are empty).
 export function readOldTables(db) {
@@ -926,6 +973,14 @@ export async function convertOldDesk(tables, files, { feedItems = [], vectorMode
   }
   report.vectorsImported = out.vectors.length;
 
+  // Pip's served decks (tea_deck_days): which cards came up when.
+  const teaDecks = {};
+  for (const row of tables.tea_deck_days || []) {
+    const notes = parseJson(row.notes_json, null);
+    if (row.day != null && Array.isArray(notes)) teaDecks[String(row.day)] = notes.map(String);
+  }
+  if (Object.keys(teaDecks).length) out.kv.push({ name: "teaDecks", value: teaDecks });
+
   // Files: profile, interface preferences, settings and credentials.
   const profileText = text("data/profile.yaml");
   if (profileText != null) {
@@ -944,7 +999,17 @@ export async function convertOldDesk(tables, files, { feedItems = [], vectorMode
   }
   const env = text(".env") != null ? parseEnv(text(".env")) : {};
   const plain = Object.fromEntries(Object.entries(env).filter(([k]) => !isCredentialKey(k)));
-  out.kv.push({ name: "settings", value: { ...readerSettingsFromEnv(plain), appEnv: plain } });
+  const settings = { ...readerSettingsFromEnv(plain), appEnv: plain };
+  // data/opportunities.yaml as opportunities.load_opportunity_profile reads it.
+  // An unreadable profile stays carried as text; eligibility then stays
+  // "needs verification", as the app shows it without a profile.
+  const opportunityText = text("data/opportunities.yaml");
+  if (opportunityText != null) {
+    try { settings.opportunityProfile = opportunityProfileFromYaml(opportunityText); } catch (error) {
+      report.warnings.push(`opportunities.yaml kept as text for review: ${error.message}`);
+    }
+  }
+  out.kv.push({ name: "settings", value: settings });
   for (const [name, value] of Object.entries(env)) if (isCredentialKey(name) && value) out.secrets.push({ name, value });
   // Small sidecars the reader does not use but the app does: carried as-is to "bring over".
   const carried = {};

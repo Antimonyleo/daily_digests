@@ -26,7 +26,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +42,7 @@ TODAY = NOW.date().isoformat()
 DIM = 384
 TABLES = ["items", "votes", "feedback_events", "vote_reasons", "digests", "digest_items", "digest_item_features",
           "impressions", "email_digest_items", "known_items", "bookmarks", "interested_items", "carryover_items",
-          "item_embeddings"]
+          "item_embeddings", "tea_deck_days"]
 
 
 class _Meta(type):
@@ -60,8 +60,11 @@ def _freeze(monkeypatch):
     from dailydigest import store
     from dailydigest.rank import near_dup
 
+    from dailydigest import web
+
     monkeypatch.setattr(store, "datetime", _Frozen)
     monkeypatch.setattr(near_dup, "datetime", _Frozen)
+    monkeypatch.setattr(web, "_digest_id", lambda: TODAY)
 
 
 def item_key(source, external_id):
@@ -127,7 +130,7 @@ def build_old_desk(monkeypatch):
     from dailydigest.store import (
         BookmarkRow, CarryoverItemRow, DigestItemFeatureRow, DigestItemRow, DigestRow, EmailDigestItemRow,
         FeedbackEventRow, ImpressionRow, InterestedItemRow, ItemEmbeddingRow, ItemRow, KnownItemRow,
-        VoteReasonRow, VoteRow,
+        TeaDeckDayRow, VoteReasonRow, VoteRow,
     )
 
     monkeypatch.setattr(embed, "_resolved_backend_name", lambda: "browser-onnx")
@@ -202,6 +205,10 @@ def build_old_desk(monkeypatch):
         s.add(BookmarkRow(item_id=i("am-12"), created_at=ago(3)))
         s.add(BookmarkRow(item_id=i("nat-13"), created_at=ago(70)))
         s.add(InterestedItemRow(item_id=i("event-10"), created_at=ago(2)))
+        s.add(InterestedItemRow(item_id=i("grant-9"), created_at=ago(1)))
+        # Pip's ledger: two days' decks share a card, which keeps its later day.
+        s.add(TeaDeckDayRow(day=ago(2).date().isoformat(), notes_json=json.dumps(["Lab joke — one", "Tiny fact — two"])))
+        s.add(TeaDeckDayRow(day=ago(1).date().isoformat(), notes_json=json.dumps(["Lab joke — one", "From your brew — ünï"])))
         s.add(CarryoverItemRow(item_id=i("nat-11"), pinned_digest_id=digests["y"], created_at=ago(1)))
         s.add(CarryoverItemRow(item_id=i("am-12"), pinned_digest_id=TODAY, created_at=ago(0, 1)))
         # Vectors: current, another backend's, and one for an old text.
@@ -251,7 +258,22 @@ def what_the_app_reads(ids, digests):
     everything = list(rows.values())
     hidden_shown = {key[r.id] for r in everything} - {key[r.id] for r in store.exclude_previously_shown(
         everything, exclude_digest_id=TODAY)}
+    from dailydigest import web
+    from dailydigest.opportunities import opportunity_display
+    from dailydigest.store import item_metadata
+
+    tracked = []
+    for view in web._tracked_items(None):
+        view = dict(view)
+        view["key"] = key[view.pop("id")]
+        view.pop("calendar_url")
+        tracked.append(view)
+    facts = {key[i]: opportunity_display(item_metadata(r), None, r.section or "") for i, r in rows.items()
+             if r.section in ("opportunities", "events")}
     return {
+        "tea_last_shown": store.tea_note_last_shown(),
+        "tracked": tracked,
+        "tracked_facts": facts,
         "votes": {key[i]: {"value": value, "grade": votes[i].grade, "reasons": reasons.get(str(i), []),
                            "at": _utc(votes[i].created_at), "seq": i,
                            "record": {"source": rows[i].source, "bucket": source_bucket(rows[i]),
@@ -299,6 +321,38 @@ PROFILE = {
     "notes": "line one\nline two\n",
     "empty": [], "none": None, "flag": True, "nested": [{"a": 1, "b": [1, 2]}, [3, 4]],
 }
+
+
+OPPORTUNITIES_YAML = yaml.safe_dump({
+    "career_stage": "postdoc", "institution_type": "university", "country": "Germany", "applicant_role": "PI",
+    "opportunity_types": ["grant", "fellowship", "grant"], "event_types": "conference, workshop", "event_regions": None,
+    "minimum_lead_days": "14", "requires_travel_support": "yes", "unknown_key": 1}, sort_keys=False)
+OPPORTUNITY_CASES = [
+    "career_stage: postdoc\n",
+    "",
+    "- a list\n",
+    "career_stage: ' postdoc '\ninstitution_type: university\ncountry: DE\napplicant_role: PI\n",
+    "career_stage: x\ninstitution_type: university\ncountry: DE\napplicant_role: PI\n",
+    "career_stage: postdoc\ninstitution_type: university\ncountry: DE\napplicant_role: PI\nminimum_lead_days: 400\n",
+    "career_stage: postdoc\ninstitution_type: university\ncountry: DE\napplicant_role: PI\nminimum_lead_days: true\n"
+    "requires_travel_support: 0\nevent_formats:\n- online\n- ' hybrid '\n- ''\n- online\nopportunity_types: 5\n",
+    "career_stage: postdoc\ninstitution_type: university\ncountry: DE\napplicant_role: PI\nrequires_travel_support: maybe\n",
+    "career_stage: postdoc\ninstitution_type: university\ncountry: DE\napplicant_role: PI\nminimum_lead_days: '7.0'\n"
+    "description: A fictional lab.\ncitizenship_or_residency: EU\nevent_regions:\n- Europe\n- null\n",
+]
+
+
+def _opportunity_profile(text):
+    """What opportunities.load_opportunity_profile reads from the file, or None where it refuses."""
+    from dailydigest.opportunities import OpportunityProfile
+
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        return None
+    try:
+        return OpportunityProfile(**data).model_dump()
+    except Exception:  # noqa: BLE001 - the app refuses the profile
+        return None
 
 
 def yaml_cases():
@@ -356,7 +410,7 @@ def generate(monkeypatch, tmp_path):
            'TOP_RESEARCH="9"\nMIN_TOPIC_RELEVANCE="0.7"\nUSER_TZ="Europe/Berlin"\nZOTERO_API_KEY="zot-test"\n')
     files = {"data/profile.yaml": yaml.safe_dump(PROFILE, sort_keys=False),
              "data/ui_prefs.json": json.dumps({"theme": "dark", "density": "compact"}),
-             "data/opportunities.yaml": "career_stage: postdoc\n", ".env": env,
+             "data/opportunities.yaml": OPPORTUNITIES_YAML, ".env": env,
              "data/vote_reasons.json": json.dumps({str(ids["world-8"]): ["off_topic"], str(ids["nat-13"]): []})}
     vectors = {item_key(r[0], r[2]): None for r in PAPERS}
     for entry in tables["item_embeddings"]:
@@ -366,9 +420,10 @@ def generate(monkeypatch, tmp_path):
     return {
         "now": NOW.isoformat(), "digest_id": TODAY, "vector_model": model,
         "files": files, "tables": tables, "feed_items": [feed_item],
-        "expected": {**expected, "profile": PROFILE,
+        "expected": {**expected, "profile": PROFILE, "opportunity_profile": _opportunity_profile(OPPORTUNITIES_YAML),
                      "vectors": sorted(item_key(p[0], p[2]) for p in PAPERS if p[2] in ("nat-1", "2612.01234v2", "nat-13", "world-8"))},
         "yaml_cases": yaml_cases(),
+        "opportunity_cases": [[text, _opportunity_profile(text)] for text in OPPORTUNITY_CASES],
     }
 
 
@@ -396,7 +451,7 @@ def test_fixture_covers_the_hard_cases():
     assert any(v["reasons"] for v in expected["votes"].values())
 
 
-APP_DDL_TABLES = {"items", "votes", "feedback_events", "vote_reasons", "bookmarks", "known_items", "interested_items",
+APP_DDL_TABLES = {"tea_deck_days", "items", "votes", "feedback_events", "vote_reasons", "bookmarks", "known_items", "interested_items",
                   "carryover_items", "digests", "digest_items", "digest_item_features", "impressions",
                   "email_digest_items"}
 
@@ -471,7 +526,7 @@ def test_bring_over_reads_back_as_the_same_desk(monkeypatch, tmp_path):
     seen = what_the_app_reads(ids, None)
     expected = golden["expected"]
     for name in ("hidden_as_shown", "recent_shown", "known", "carryover", "facet_history", "saved", "interested",
-                 "identity", "digests"):
+                 "identity", "digests", "tea_last_shown", "tracked", "tracked_facts"):
         want = expected[name]
         if name == "identity":
             want = {k: v for k, v in want.items() if k in seen["identity"]}
@@ -601,3 +656,110 @@ def test_old_desk_changes_still_in_the_wal_come_over(monkeypatch, tmp_path):
     # A torn last frame loses only the transaction it belonged to, as in SQLite.
     assert out[str(pairs["torn"])] == torn
     assert torn["bookmarks"] == [] and torn["known_items"], "the last commit (known_items) is the torn one"
+
+
+# ---------------------------------------------------------------------------
+# Tracked deadlines and calendar files (reader/ics.mjs)
+# ---------------------------------------------------------------------------
+
+DEADLINES_GOLDEN = ROOT / "reader" / "fixtures" / "deadlines-golden.json"
+LONG_ABSTRACT = ("Line one; with, commas\\and a backslash\r\nline two\rline three\nline four. " + "\U0001F9EC" * 3
+                 + " Funding for fictional nanomedicine. " * 40)
+# (section, external_id, title, url, abstract, metadata)
+DEADLINE_ITEMS = [
+    ("opportunities", "dl-grant", "Fictional nanomedicine grant", "https://grants.example/1", LONG_ABSTRACT,
+     {"deadline": "2027-01-15", "deadlines": [{"date": "2026-12-01"}, {"date": "2027-02-01"}, {"date": None}, "bad",
+                                             {"date": "2027-01-15"}],
+      "amount_min": 50000, "amount_max": 250000, "currency": "usd", "status": "open"}),
+    ("events", "dl-event", "Fictional Colloids Meeting", "https://society.example/m", "A meeting.",
+     {"record_type": "event", "event_start": "2027-03-02", "event_end": "2027-03-05", "deadline": "2027-02-01",
+      "location": "Fictional City"}),
+    ("events", "dl-past", "Past fictional workshop", "https://society.example/p", "", {"event_start": "2026-11-01"}),
+    ("events", "dl-span", "Fictional winter school", "javascript:alert(1)", "School; with, punctuation",
+     {"record_type": "event", "event_start": "2026-12-30", "event_end": "2027-01-02"}),
+    ("opportunities", "dl-call", "", "https://calls.example/c", "", {"record_type": "call", "expires": "2027-05-01"}),
+    ("opportunities", "dl-recurring", "Recurring fictional fellowship", "https://calls.example/r", "",
+     {"status": "recurring", "amount_max": 1000, "currency": "EUR"}),
+    ("opportunities", "dl-impossible", "Impossible date call", "https://calls.example/i", "", {"deadline": "2027-02-30"}),
+    ("opportunities", "dl-timed", "Timed deadline call", "https://calls.example/t", "",
+     {"deadline": "2027-01-20T17:00:00Z", "amount_min": 7, "currency": "JPY"}),
+    ("opportunities", "dl-basic", "Basic-format date call", "https://calls.example/b", "", {"deadline": "20270301"}),
+    ("events", "dl-same", "Same-day fictional seminar", "https://society.example/s", "",
+     {"record_type": "event", "event_start": "2027-04-09", "event_end": "2027-04-09", "deadline": "2027-04-01"}),
+    ("research", "dl-paper", "Not an opportunity", "https://example.org/x", "", {"deadline": "2027-01-01"}),
+]
+DEADLINE_TODAYS = ["2026-12-10", "2027-01-20", "2027-06-01"]
+
+
+def test_reader_deadlines_golden(monkeypatch):
+    from fastapi import HTTPException
+
+    from dailydigest import store, web
+    from dailydigest.opportunities import opportunity_display
+    from dailydigest.store import InterestedItemRow, ItemRow, item_metadata
+
+    _freeze(monkeypatch)
+    monkeypatch.setattr(web, "datetime", _Frozen)
+    monkeypatch.setattr(web, "_require_local_origin", lambda request: None)
+    store.init_db()
+    ids = {}
+    with store.session_scope() as s:
+        for n, (section, ext, title, url, abstract, metadata) in enumerate(DEADLINE_ITEMS):
+            row = ItemRow(source="Fictional Board (recent)", section=section, external_id=ext, url=url, title=title,
+                          abstract=abstract, metadata_json=json.dumps(metadata), fetched_at=NOW)
+            s.add(row)
+            s.flush()
+            ids[ext] = row.id
+            if section != "research":
+                s.add(InterestedItemRow(item_id=row.id, created_at=NOW - timedelta(minutes=50 - n)))
+    records, calendars = [], []
+    with store.session_scope() as s:
+        rows = {r.external_id: r for r in s.query(ItemRow)}
+        for section, ext, *_ in DEADLINE_ITEMS:
+            row = rows[ext]
+            record = {"key": item_key(row.source, ext), "source": row.source, "section": section, "title": row.title,
+                      "url": row.url, "abstract": row.abstract, "metadata": item_metadata(row)}
+            facts = opportunity_display(item_metadata(row), None, section) if section != "research" else None
+            records.append({"record": record, "facts": facts, "at": _utc(NOW - timedelta(minutes=50 - len(records))),
+                            "id": row.id,
+                            "tracked_date": {today: web._tracked_date(facts, facts["kind"] == "event", item_metadata(row),
+                                                                     date.fromisoformat(today))
+                                             for today in DEADLINE_TODAYS} if facts else None,
+                            "spans": [web._friendly_span(facts["event_dates"], None),
+                                      web._friendly_span(facts["event_dates"], date(2026, 12, 10))] if facts else None})
+    for _section, ext, *_ in DEADLINE_ITEMS:
+        try:
+            response = web.calendar_item(None, ids[ext])
+            calendars.append({"key": ext, "id": ids[ext], "text": response.body.decode(),
+                              "disposition": response.headers["content-disposition"]})
+        except HTTPException as exc:
+            calendars.append({"key": ext, "id": ids[ext], "error": exc.detail})
+    views = {}
+    for today in DEADLINE_TODAYS:
+        monkeypatch.setattr(web, "_digest_id", lambda today=today: today)
+        on_page = [{"entries": [{"id": ids["dl-event"]}]}]
+        views[today] = {"tracked": web._tracked_items(None),
+                        "coming": web._tracked_deadlines(on_page, date.fromisoformat(today)),
+                        "coming_two": web._tracked_deadlines(on_page, date.fromisoformat(today), limit=2)}
+    spans = {text: [web._friendly_span(text, None), web._friendly_span(text, date(2026, 12, 10))]
+             for text in ["2026-11-03–2026-11-05", "2026-11-30–2026-12-02", "2026-12-30–2027-01-02", "2027-02-30–2027-03-01",
+                          "2026-12-10", "2027-12-10", "late spring", "", "2026-11-03 – 2026-11-05"]}
+    golden = {"now": NOW.isoformat(), "items": records, "calendars": calendars, "views": views, "spans": spans,
+              "id_to_key": {str(ids[ext]): item_key("Fictional Board (recent)", ext) for _s, ext, *_ in DEADLINE_ITEMS}}
+    golden = json.loads(json.dumps(golden))
+    if os.environ.get("DAILYDIGEST_UPDATE_GOLDEN"):
+        DEADLINES_GOLDEN.write_text(json.dumps(golden, ensure_ascii=False, separators=(",", ":")) + "\n")
+    assert golden == json.loads(DEADLINES_GOLDEN.read_text())
+    calendar_texts = [c["text"] for c in golden["calendars"] if "text" in c]
+    assert any("\\;" in t and "\\," in t and "\\n" in t and "\\\\" in t for t in calendar_texts)
+    assert any(c.get("error") == "this item has no usable date" for c in golden["calendars"])
+    assert {v["date_word"] for v in golden["views"]["2026-12-10"]["tracked"]} >= {"Closes", "Deadline", "Starts"}
+
+
+def test_node_replays_the_deadlines_golden():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "--test", "--test-isolation=none", "reader/ics.test.mjs"], cwd=ROOT, capture_output=True,
+                            text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
