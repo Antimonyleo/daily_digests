@@ -1,0 +1,93 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { loadFeed, needsCatchup, float16, decodeVectors, DIMENSION } from "./feed.mjs";
+
+const DAY = 86400000;
+const now = Date.parse("2026-12-10T15:00:00Z");
+const hex = async (bytes) => Buffer.from(await webcrypto.subtle.digest("SHA-256", bytes)).toString("hex");
+
+function f16bits(x) { // enough for test values: exact halves
+  const buf = new DataView(new ArrayBuffer(4)); buf.setFloat32(0, x);
+  const b = buf.getUint32(0), sign = (b >>> 16) & 0x8000, exp = ((b >>> 23) & 0xff) - 127 + 15, frac = (b >>> 13) & 0x3ff;
+  return x === 0 ? 0 : sign | (exp << 10) | frac;
+}
+async function manifestFor(rows, name) {
+  const bits = new Uint16Array(rows.length * DIMENSION);
+  rows.forEach((value, r) => { for (let i = 0; i < DIMENSION; i++) bits[r * DIMENSION + i] = f16bits(i === r ? value : 0); });
+  const bytes = bits.buffer;
+  const sha256 = await hex(bytes);
+  return { bytes, manifest: { version: 1, public_only: true, signature: "sig", backend: "browser-onnx", dimension: DIMENSION,
+    dtype: "float16-le", hashes: rows.map((_, i) => String(i).repeat(64).slice(0, 64)), bytes: bytes.byteLength, sha256,
+    file: `public-embeddings-${name}.f16` } };
+}
+
+async function site({ tamper = false } = {}) {
+  const a = await manifestFor([1, 0.5], "a"), b = await manifestFor([0.25], "b");
+  const main = { version: 1, public_only: true, generated_at: "g", main_from: new Date(now - 6 * DAY).toISOString(),
+    catchup_items: 1, vectors: [a.manifest.sha256, b.manifest.sha256],
+    items: [{ key: "k1", vector: [0, 1] }, { key: "k2", vector: [0, 0] }] };
+  const older = { version: 1, public_only: true, generated_at: "g", main_from: main.main_from,
+    items: [{ key: "k3", vector: [1, 0] }] };
+  const files = { "reader-feed.json": main, "reader-feed-catchup.json": older,
+    "public-embeddings.json": a.manifest, "public-catchup-embeddings.json": b.manifest,
+    [a.manifest.file]: tamper ? new Uint8Array(a.bytes.byteLength).buffer : a.bytes, [b.manifest.file]: b.bytes };
+  const asked = [];
+  const fetcher = async (url, init) => {
+    assert.equal(init.credentials, "omit");
+    const name = String(url).split("/").pop();
+    asked.push(name);
+    const body = files[name];
+    if (!body) return { ok: false, status: 404 };
+    return { ok: true, text: async () => JSON.stringify(body), arrayBuffer: async () => body };
+  };
+  return { fetcher, asked };
+}
+
+test("a short gap reads only the recent file and its vectors", async () => {
+  const { fetcher, asked } = await site();
+  const { feed, vectorOf } = await loadFeed({ base: "https://x.example/assets/", now, days: 4, signature: "sig",
+    fetcher, crypto: webcrypto });
+  assert.deepEqual(feed.items.map((it) => it.key), ["k1", "k2"]);
+  assert.ok(!asked.includes("reader-feed-catchup.json") && !asked.includes("public-embeddings-b.f16"));
+  assert.equal(vectorOf("k1", feed.items[0])[1], 0.5);
+  assert.equal(vectorOf("k2", feed.items[1])[0], 1);
+});
+
+test("a long gap adds the older file and the vectors it points at", async () => {
+  const { fetcher } = await site();
+  const { feed, vectorOf } = await loadFeed({ base: "https://x.example/assets/", now, days: 9, fetcher, crypto: webcrypto });
+  assert.deepEqual(feed.items.map((it) => it.key), ["k1", "k2", "k3"]);
+  assert.equal(vectorOf("k3", feed.items[2])[0], 0.25);
+});
+
+test("a stored record's vector reference from an older build is never trusted", async () => {
+  const { fetcher } = await site();
+  const { vectorOf, setPersonal } = await loadFeed({ base: "https://x.example/assets/", now, days: 4, fetcher, crypto: webcrypto });
+  assert.equal(vectorOf("old", { key: "old", vector: [0, 1] }), null);
+  const own = new Float32Array(DIMENSION).fill(0.1);
+  setPersonal([["old", own]]);
+  assert.equal(vectorOf("old", { key: "old", vector: [0, 1] }), own);
+});
+
+test("corrupt vectors and a mismatched model are refused", async () => {
+  const { fetcher } = await site({ tamper: true });
+  await assert.rejects(loadFeed({ base: "https://x.example/assets/", now, days: 4, fetcher, crypto: webcrypto }), /checksum/);
+  const good = await site();
+  await assert.rejects(loadFeed({ base: "https://x.example/assets/", now, days: 4, signature: "other",
+    fetcher: good.fetcher, crypto: webcrypto }), /another model/);
+});
+
+test("half precision decodes as the build wrote it", () => {
+  assert.equal(float16(0x3c00), 1);
+  assert.equal(float16(0xb800), -0.5);
+  assert.equal(float16(0x0001), 2 ** -24);
+  assert.ok(Number.isNaN(float16(0x7e00)));
+  assert.equal(needsCatchup({ catchup_items: 0, main_from: "2026-12-04T15:00:00Z" }, { now, days: 14 }), false);
+  assert.equal(needsCatchup({ catchup_items: 5, main_from: "2026-12-04T15:00:00Z" }, { now, days: 6 }), false);
+  assert.equal(needsCatchup({ catchup_items: 5, main_from: "2026-12-04T15:00:00Z" }, { now, days: 7 }), true);
+});
+
+test("format errors are caught before decoding", async () => {
+  await assert.rejects(decodeVectors({ version: 2 }, new ArrayBuffer(0)), /format/);
+});
