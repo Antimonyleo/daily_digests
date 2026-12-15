@@ -1,8 +1,8 @@
 """Compare a freshly generated reader golden with the committed one.
 
 The goldens run the real embedding model, whose last float bits differ
-between CPUs: a score rounded to six places can move by one in the last
-digit, and stored float32 vectors by an ulp. Everything else must match
+between CPUs: a rounded score can move by one in its last decimal place,
+and stored float32 vectors by an ulp. Everything else must match
 exactly, so a changed pick, order, key or text still fails.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 
 import numpy as np
 
@@ -36,10 +35,23 @@ def _differences(actual, expected, path, out):
         for index, (a, e) in enumerate(zip(actual, expected, strict=True)):
             _differences(a, e, f"{path}[{index}]", out)
     elif _is_number(actual) and _is_number(expected) and (isinstance(actual, float) or isinstance(expected, float)):
-        if not math.isclose(actual, expected, rel_tol=FLOAT_TOLERANCE, abs_tol=FLOAT_TOLERANCE):
+        if abs(actual - expected) > _tolerance(actual, expected):
             out.append(f"{path}: {actual!r} != {expected!r}")
     elif actual != expected or type(actual) is not type(expected):
         out.append(f"{path}: {actual!r} != {expected!r}")
+
+
+def _decimals(value) -> int:
+    text = repr(float(value))
+    return len(text.split(".")[1]) if "." in text and "e" not in text else 17
+
+
+def _tolerance(actual, expected) -> float:
+    """A value the brew rounds (scores to 6 places, confidence to 4) may land
+    one unit either side of a rounding boundary; unrounded floats get the
+    FLOAT_TOLERANCE floor."""
+    unit = 10.0 ** -max(_decimals(actual), _decimals(expected))
+    return max(1.5 * unit, FLOAT_TOLERANCE)
 
 
 def _is_number(value):
