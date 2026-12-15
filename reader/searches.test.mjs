@@ -1,0 +1,166 @@
+// The reader's own searches equal the brew's: the same requests and waits,
+// the same feed-shaped records joined to the shared feed, and the same digest.
+// Golden: tests/test_reader_searches.py (DAILYDIGEST_UPDATE_GOLDEN=1).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  runPersonalSearches, personalRecords, mergePersonal, personalCoverageError, profileSearchTermGroups,
+  canonicalizeUrl, normalizedUrl, articleDoi, parseXml, identityKeys,
+} from "./searches.mjs";
+import { brewDigest, catchUpWindow, localDate, poolDays } from "./digest.mjs";
+
+const golden = JSON.parse(readFileSync(new URL("./fixtures/searches-golden.json", import.meta.url)));
+const now = Date.parse(golden.now);
+const specs = golden.feed.source_specs;
+
+function f16(bits) {
+  const s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 0x1f, m = bits & 0x3ff;
+  return e === 0 ? s * m * 2 ** -24 : s * (1 + m / 1024) * 2 ** (e - 15);
+}
+const decode = (raw) => {
+  const bytes = Buffer.from(raw, "base64");
+  return Float32Array.from(new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2), f16);
+};
+
+// The recorded answers, keyed as the Python test keys them.
+function requestKey(url) {
+  const u = new URL(url);
+  const params = [...u.searchParams].filter(([k]) => !["reldate", "retmax", "per-page"].includes(k))
+    .map(([k, v]) => `${k}=${k === "filter" ? v.replace(/\d{4}-\d{2}-\d{2}/g, "D") : v}`);
+  return `${u.origin}${u.pathname}|${params.join("&")}`;
+}
+
+function recorded(table = golden.http) {
+  const events = [], calls = new Map();
+  const fetch = async (url, init) => {
+    const u = new URL(url);
+    events.push({ get: `${u.origin}${u.pathname}`, params: [...u.searchParams], ua: init.headers["User-Agent"] });
+    const key = requestKey(url);
+    const answers = table[key];
+    if (!answers) return { status: 404, text: async () => "not recorded" };
+    const n = calls.get(key) || 0;
+    calls.set(key, n + 1);
+    const answer = answers[Math.min(n, answers.length - 1)];
+    if ("status" in answer) return { status: answer.status, text: async () => answer.body };
+    return { status: 200, text: async () => ("text" in answer ? answer.text : JSON.stringify(answer)) };
+  };
+  const sleep = async (ms) => { events.push({ sleep: ms / 1000 }); };
+  return { fetch, sleep, events };
+}
+
+const embedPassages = async (texts) => texts.map((text) => {
+  const raw = golden.text_vectors[text];
+  if (!raw) throw new Error(`no vector for ${text}`);
+  return decode(raw);
+});
+
+async function searchAndMerge() {
+  const http = recorded();
+  const { items, stats } = await runPersonalSearches({ profile: golden.profile, specs, days: golden.days, now,
+    fetch: http.fetch, sleep: http.sleep });
+  const records = await personalRecords(items, { now, specs, embedPassages });
+  return { http, stats, records, merged: mergePersonal(golden.feed, records) };
+}
+
+// tests/test_reader_searches.comparable_feed
+function comparable(feed) {
+  const bySeq = new Map(feed.items.map((it) => [it.seq, it.key]));
+  return feed.items.map((item) => {
+    const { vector, seq, group, external_id: _, ...rest } = item;
+    const record = structuredClone(rest);
+    for (const link of record.metadata.publication_versions || []) {
+      link.item_id = bySeq.get(link.item_id) ?? null;
+      const evidence = link.evidence;
+      if ("between_item_ids" in evidence) evidence.between_item_ids = evidence.between_item_ids.map((i) => bySeq.get(i)).sort();
+      if ("declared_by_item_id" in evidence) evidence.declared_by_item_id = bySeq.get(evidence.declared_by_item_id) ?? null;
+    }
+    if (group) record.group = feed.groups[group];
+    return record;
+  });
+}
+
+test("the same requests, User-Agents and waits as the brew's adapters", async () => {
+  const { http, stats } = await searchAndMerge();
+  assert.deepEqual(http.events, golden.expected.events);
+  assert.deepEqual(Object.fromEntries(stats.map((s) => [s.source, s.ok])), golden.expected.sources);
+  assert.equal(personalCoverageError(specs, stats), null);
+});
+
+test("joined to the shared feed, the records equal the feed built with every source", async () => {
+  const { merged } = await searchAndMerge();
+  const got = comparable(merged), want = golden.expected.items;
+  assert.deepEqual(got.map((it) => it.key), want.map((it) => it.key), "pool order");
+  const byKey = new Map(want.map((it) => [it.key, it]));
+  for (const record of got) assert.deepEqual(record, byKey.get(record.key), record.key);
+});
+
+test("the digest over the joined feed equals the brew's", async () => {
+  const { merged } = await searchAndMerge();
+  const r = golden.reader;
+  const reader = { profileMatrix: r.profile.slice(0, r.static_rows), staticRows: r.static_rows, facets: r.facets,
+    negAxes: r.neg_axes, negWeights: r.neg_weights, downweight: r.downweight, authors: r.authors };
+  const cache = new Map();
+  const vectorOf = (key, record) => {
+    if (!cache.has(key)) cache.set(key, golden.vectors[key] ? decode(golden.vectors[key]) : record?.vector ?? null);
+    return cache.get(key);
+  };
+  const windowDays = catchUpWindow({ lastDigestAt: null, now });
+  assert.equal(poolDays(windowDays), golden.days);
+  const out = brewDigest(merged, reader, {}, { now, digestId: localDate(now), windowDays, vectorOf });
+  assert.deepEqual([...out.candidates].sort(), golden.expected.pool);
+  assert.deepEqual(out.picks.map((p) => p.id), golden.expected.picks);
+  assert.equal(out.scored.length, Object.keys(golden.expected.scores).length);
+  for (const s of out.scored) {
+    const want = golden.expected.scores[s.key];
+    [s.score, s.topic, s.negative, s.confidence].forEach((got, i) =>
+      assert.ok(Math.abs(got - want[i]) < 1e-5, `${s.key} field ${i}: ${got} vs ${want[i]}`));
+  }
+});
+
+test("every personal search failing stops the brew; the authors search alone does not count", async () => {
+  const down = recorded({});
+  const { stats } = await runPersonalSearches({ profile: golden.profile, specs, days: 4, now, fetch: down.fetch,
+    sleep: down.sleep });
+  assert.ok(stats.every((s) => !s.ok || s.source === "OpenAlex (your authors)"));
+  assert.match(personalCoverageError(specs, stats), /Personalized research source coverage is degraded/);
+});
+
+test("a reader without searches leaves the feed as it is", async () => {
+  assert.equal(mergePersonal(golden.feed, []), golden.feed);
+  const http = recorded();
+  const { items } = await runPersonalSearches({ profile: { keywords: [], authors_of_interest: [] },
+    specs: specs.filter((s) => s.kind === "openalex_authors"), days: 4, now, fetch: http.fetch, sleep: http.sleep });
+  assert.deepEqual(items, []);
+  assert.deepEqual(http.events, []);
+});
+
+test("search terms: every core interest, canonical names, context capped", () => {
+  const [core, context] = profileSearchTermGroups({ keywords: ["b", "A"], context_keywords: ["z", "y", "a"],
+    canonical_facets: { C: { aliases: ["c1", "c2", "c3", "c4"] } } }, 4, { canonicalOrder: true, includeAliases: false });
+  assert.deepEqual(core, ["A", "b", "C"]);
+  assert.deepEqual(context, ["y"]);
+  const [withAliases] = profileSearchTermGroups({ keywords: ["b"], canonical_facets: { C: { aliases: ["c1", "c2", "c3", "c4"] } } });
+  assert.deepEqual(withAliases, ["b", "C", "c1", "c2", "c3"]);
+});
+
+test("addresses and identifiers read as dedupe.py reads them", () => {
+  assert.equal(canonicalizeUrl("HTTPS://Example.ORG/a/b/?utm_source=x&id=2#frag"), "https://example.org/a/b/?id=2");
+  assert.equal(normalizedUrl("https://www.example.org/a%20b/?b=2&a=1&utm_x=3&fbclid=9"), "https://example.org/a%20b?a=1&b=2");
+  assert.equal(articleDoi("https://doi.org/10.1000/ABC(1)).") , "10.1000/abc(1)");
+  assert.equal(articleDoi("https://www.nature.com/articles/s41586-026-01234-5"), "10.1038/s41586-026-01234-5");
+  assert.equal(articleDoi("https://pubs.acs.org/doi/full/10.1021/acsnano.6c01234"), "10.1021/acsnano.6c01234");
+  const row = { source: "PubMed (your topics)", section: "research", external_id: "123", title: "A title long enough here",
+    url: "https://pubmed.ncbi.nlm.nih.gov/123/", metadata: { doi: "10.1000/x" }, published_at: Date.parse("2026-12-08T12:00:00Z") };
+  // The same keys as candidate_identity_keys gives for this row.
+  assert.deepEqual(identityKeys(row), ["doi:10.1000/x", "pmid:123", "url:https://pubmed.ncbi.nlm.nih.gov/123",
+    "title_day:t12h:41591:a title long enough here", "title_day:t12h:41590:a title long enough here"]);
+});
+
+test("the XML reader keeps inline markup text and rejects what expat rejects", () => {
+  const root = parseXml('<?xml version="1.0"?>\n<!DOCTYPE A PUBLIC "x" "y">\n<A><B k="v">x <i>y</i> z&amp;&#946;</B><C/></A>');
+  assert.equal(root.tag, "A");
+  assert.deepEqual(root.content.map((c) => c.tag), ["B", "C"]);
+  assert.throws(() => parseXml("<A><B></A>"));
+  assert.throws(() => parseXml("<A>&nbsp;</A>"));
+});
