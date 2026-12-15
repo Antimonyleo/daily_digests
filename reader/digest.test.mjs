@@ -6,8 +6,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   brewDigest, catchUpWindow, localDate, fetchedItems, arxivResults, collapseCopies, hideWithCopies,
-  hidePreviouslyShown, isSemanticVote, gradeWeight, authorMatch, learnedProfileRow,
+  hidePreviouslyShown, isSemanticVote, gradeWeight, authorMatch, learnedProfileRow, coverageError,
+  versionLinkView, openCopyLink, voteExemplars,
 } from "./digest.mjs";
+import { SELECT_DEFAULTS } from "./select.mjs";
+import {
+  abstractMissing, abstractSource, contentTypeLabel, displayPublicationLabel, publicationLabel, safeUrl,
+  selectionNote, stripFeedMetadata,
+} from "./text.mjs";
 
 const golden = JSON.parse(readFileSync(new URL("./fixtures/digest-golden.json", import.meta.url)));
 const now = Date.parse(golden.now);
@@ -45,12 +51,40 @@ function historyOf(h) {
   };
 }
 
+// web._load_today's card fields for one pick, from the pick and its feed record.
+function card(pick) {
+  const record = pick.item, metadata = record.metadata || {};
+  return {
+    type_label: contentTypeLabel(record.facts.ctype),
+    publication_label: displayPublicationLabel(publicationLabel(record)),
+    abstract_source: abstractSource(metadata),
+    abstract_missing: stripFeedMetadata(record.abstract || "") ? "" : abstractMissing(metadata),
+    figure: record.figure ?? null,
+    open_copy: pick.openCopy,
+    selection_note: selectionNote(pick.selectionReason),
+    version_links: pick.versionLinks.map(versionLinkView),
+    related_commentaries: (record.companions || []).map((c) => ({ ...c, url: safeUrl(c.url) })),
+    versions: [],
+  };
+}
+
+const near = (got, want, label) => assert.ok(Math.abs(got - want) <= 1.5e-4, `${label}: ${got} vs ${want}`);
+function sameAudit(got, want, numeric) {
+  assert.deepEqual(got.map((e) => e.key), want.map((e) => e.key));
+  got.forEach((entry, i) => {
+    const expected = want[i];
+    for (const field of numeric) near(entry[field], expected[field], `${entry.key} ${field}`);
+    const strip = (e) => Object.fromEntries(Object.entries(e).filter(([k]) => !numeric.includes(k)));
+    assert.deepEqual(strip(entry), strip(expected), entry.key);
+  });
+}
+
 for (const scenario of golden.scenarios) {
   test(`same digest as the brew: ${scenario.name}`, () => {
     const h = scenario.history;
     const windowDays = catchUpWindow({ lastDigestAt: h ? Date.parse(h.last) : null, now });
     const out = brewDigest(golden.feed, readerOf(scenario.reader), historyOf(h),
-      { now, digestId: localDate(now), windowDays, vectorOf });
+      { now, digestId: localDate(now), windowDays, vectorOf, mode: scenario.mode });
     assert.deepEqual([...out.candidates].sort(), scenario.expected.pool);
     assert.deepEqual(out.picks.map((p) => p.id), scenario.expected.picks);
     // Score, topic, negative-interest penalty and gate confidence before the gates.
@@ -61,8 +95,65 @@ for (const scenario of golden.scenarios) {
         assert.ok(Math.abs(got - want[i]) < 1e-5, `${s.key} field ${i}: ${got} vs ${want[i]}`));
     }
     if (h) assert.deepEqual(out.consumedPins, h.pinned);
+    // What the reading mode left out, the strong-journal papers not shown, and the cards.
+    sameAudit(out.overflow, scenario.expected.overflow, ["score", "topic_score"]);
+    sameAudit(out.notShown, scenario.expected.not_shown, ["score", "topic_score"]);
+    assert.equal(out.coverage, null);
+    assert.deepEqual(Object.fromEntries(out.picks.map((p) => [p.id, card(p)])), scenario.expected.cards);
   });
 }
+
+for (const c of golden.coverage.cases) {
+  test(`the brew's coverage decision: ${c.name}`, () => {
+    const settings = { top: { ...SELECT_DEFAULTS.top, research: c.top_research },
+      enabled: { ...SELECT_DEFAULTS.enabled, industry: c.news } };
+    const got = coverageError(golden.coverage.feed, c.personal_stats, { days: c.days, settings, personal: c.personal });
+    assert.equal(got?.message ?? null, c.expected);
+  });
+}
+
+test("searches not run: the shared feed is judged alone; run and all failed: the brew stops", () => {
+  const feed = golden.coverage.feed;
+  assert.equal(coverageError(feed, null, { days: 14 }), null);
+  const failed = feed.source_specs.filter((s) => s.seq_after !== undefined)
+    .map((s) => ({ source: s.name, ok: false, items: 0 }));
+  assert.equal(coverageError(feed, failed, { days: 14 }).gate, "personalized");
+  // A short window alone leaves too few research papers in this feed.
+  assert.equal(coverageError(feed, null, { days: 4 }).gate, "research_supply");
+});
+
+test("the golden reaches every card field and every coverage gate", () => {
+  const cards = golden.scenarios.flatMap((s) => Object.values(s.expected.cards));
+  for (const field of ["figure", "open_copy", "abstract_source", "abstract_missing", "version_links",
+    "related_commentaries", "type_label", "publication_label", "selection_note"]) {
+    assert.ok(cards.some((c) => c[field] && (!Array.isArray(c[field]) || c[field].length)), field);
+  }
+  assert.ok(golden.scenarios.filter((s) => s.expected.overflow.length).length >= 2);
+  assert.ok(golden.scenarios.every((s) => s.expected.not_shown.length));
+  const gates = golden.coverage.cases.map((c) => c.expected?.split(":")[0] ?? null);
+  assert.deepEqual(new Set(gates), new Set([null, "Personalized research source coverage is degraded",
+    "Research source coverage is degraded", "Research source coverage is degraded after deduplication"]));
+});
+
+test("an open copy the card already links to is not offered again", () => {
+  const record = { url: "https://journal.example/a/1", metadata: { best_oa_location: { is_oa: true,
+    version: "submittedVersion", landing_page_url: "https://arxiv.org/abs/2612.00001v2" } } };
+  assert.deepEqual(openCopyLink(record), { url: "https://arxiv.org/abs/2612.00001v2", label: "Read preprint on arXiv" });
+  assert.equal(openCopyLink(record, [{ doi: "10.48550/arXiv.2612.00001" }]), null);
+  assert.equal(openCopyLink({ ...record, url: "https://arxiv.org/abs/2612.00001" }), null);
+  assert.equal(openCopyLink({ url: "x", metadata: { best_oa_location: { is_oa: false } } }), null);
+  assert.deepEqual(versionLinkView({ venue: "", source: "", doi: "10.1/x", is_preprint: false }).lead, "Also published");
+});
+
+test("rated papers teach liked before disliked, each in storage order (votes._load_vote_exemplars)", () => {
+  const vec = new Float32Array([1, 0]);
+  const vote = (key, value, seq, grade) => [key, { key, value, grade, reasons: [], at: seq, seq }];
+  const latest = new Map([vote("n1", -1, 1, 10), vote("p2", 1, 2, 70), vote("n3", -1, 3, 40), vote("p0", 1, 0, 100)]);
+  // A "Hmmm" (40, value 0) teaches no topic; value -1 at 40 would.
+  latest.set("h", { key: "h", value: 0, grade: 40, reasons: [], at: 9, seq: 9 });
+  assert.deepEqual(voteExemplars(latest, () => vec).map((e) => [e.key, Math.round(e.gw * 100) / 100]),
+    [["p0", 1], ["p2", 0.4], ["n1", -0.8], ["n3", -0.2]]);
+});
 
 test("the learned profile row must be present for a returning reader", () => {
   const scenario = golden.scenarios.find((s) => s.history);

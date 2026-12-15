@@ -840,7 +840,7 @@ function extractPmid(url, externalId, source) {
   return source.includes("pubmed") && /^\p{Nd}+$/u.test(externalId) ? externalId : null;
 }
 
-function extractArxivId(url, externalId, source) {
+export function extractArxivId(url, externalId, source) {
   const values = [];
   const parsed = urlparse(unquote(url || ""));
   const host = hostname(parsed.netloc) || "";
@@ -1380,6 +1380,10 @@ function components(rows, keys) {
   return [...groups.values()];
 }
 
+const LINK_FIELDS = ["source", "venue", "doi", "url", "is_preprint", "publication_label", "retraction", "relation"];
+const readerLink = (link, keyById) => ({ key: keyById.get(link.item_id) ?? null,
+  ...Object.fromEntries(LINK_FIELDS.map((field) => [field, link[field] ?? null])) });
+
 // The reader's search results joined to the shared feed as one brew pool: the
 // copies dedupe joins (shared DOI/PMID/arXiv ID/address or a same-day title,
 // and preprint/journal versions), which copy each window keeps, the address
@@ -1416,6 +1420,7 @@ export function mergePersonal(feed, personal, { specs = feed.source_specs || [] 
   const keys = rows.map((row) => identityKeys(row));
 
   const groups = { ...(feed.groups || {}) };
+  const keyById = new Map(rows.map((row) => [row.id, row.key]));
   let next = 0;
   const groupName = () => { while (`p${next}` in groups) next += 1; return `p${next}`; };
   const records = rows.map((row) => (row.personal ? null : { ...row.record }));
@@ -1452,7 +1457,18 @@ export function mergePersonal(feed, personal, { specs = feed.source_specs || [] 
       for (const i of members) records[i].group = name;
       groups[name] = {
         members: members.map((i) => [records[i].key, records[i].window_date]),
-        survivors: survivors.map(([threshold, kept]) => [pyIso(threshold), kept.map(([i]) => records[i].key)]),
+        survivors: survivors.map(([threshold, kept]) => {
+          const entry = [pyIso(threshold), kept.map(([i]) => records[i].key)];
+          // reader_feed._reader_links: each kept copy's version links in this window.
+          const links = {};
+          for (const [i, copy] of kept) {
+            const found = Array.isArray(copy.metadata?.publication_versions)
+              ? copy.metadata.publication_versions.filter(isDict) : [];
+            if (found.length) links[records[i].key] = found.map((link) => readerLink(link, keyById));
+          }
+          if (Object.keys(links).length) entry.push(links);
+          return entry;
+        }),
       };
     }
   }

@@ -261,6 +261,102 @@ def _peers(rows, keys):
     return title, version
 
 
+# A recorded version link as the reader needs it: the linked paper by its feed
+# key, not by this build's row number (dedupe.version_link).
+LINK_FIELDS = ("source", "venue", "doi", "url", "is_preprint", "publication_label", "retraction", "relation")
+
+
+def _reader_links(links, keys):
+    return [{"key": keys.get(link.get("item_id")), **{field: link.get(field) for field in LINK_FIELDS}}
+            for link in links]
+
+
+def _companions(rows, keys):
+    """Linked commentaries per paper, as web._load_today lists them."""
+    from dailydigest.publications import companion_entries
+    from dailydigest.store import _publication_companion_rows, session_scope
+
+    with session_scope() as session:
+        candidates = _publication_companion_rows(session)
+        for row in candidates:
+            session.expunge(row)
+    found = companion_entries(rows, candidates)
+    return {parent: [{"title": entry["title"], "url": entry["url"], "publication_label": entry["publication_label"],
+                      "key": keys.get(entry["item_id"])} for entry in entries]
+            for parent, entries in found.items()}
+
+
+def _companion_keys():
+    """Durable keys of linked commentaries (store.exclude_publication_companions)."""
+    from dailydigest.dedupe import candidate_identity_keys
+    from dailydigest.publications import is_companion
+    from dailydigest.store import _publication_companion_rows, session_scope
+
+    keys = set()
+    with session_scope() as session:
+        for row in _publication_companion_rows(session):
+            if is_companion(row):
+                try:
+                    keys.update(key for key in candidate_identity_keys(row)
+                                if key.startswith(("doi:", "pmid:", "arxiv:", "url:")))
+                except ValueError:
+                    pass
+    return sorted(keys)
+
+
+def _supply_by_days(specs, settings):
+    """What each source returns for every reader window, for the brew's coverage gates.
+
+    pipeline.ingest_all stops a brew whose research supply is short or comes
+    from too few provider families, before and after duplicate addresses and
+    non-English papers are dropped. The supply depends on the window (arXiv's
+    result count, bioRxiv's and journal listings' dates), so each source is
+    replayed for every window a reader can ask for: index ``days - 1``.
+    """
+    from dailydigest import pipeline
+    from dailydigest.dedupe import _language_sample, dedupe_by_url, filter_english, withdrawal_keys
+    from dailydigest.store import observed_withdrawal_keys
+
+    english = {}
+
+    def is_english(item):
+        sample = _language_sample(item)
+        if sample not in english:
+            english[sample] = bool(filter_english([item]))
+        return english[sample]
+
+    supply = {spec.name: {"ok": [], "items": [], "research": [], "english": []} for spec in specs}
+    distinct = []
+    for days in range(1, MAX_DAYS + 1):
+        fetched, notices = [], []
+        for spec in specs:
+            source = None
+            try:
+                source = pipeline.dispatch_source(spec)
+                items, ok = source.fetch(spec, days=days), True
+            except Exception:  # noqa: BLE001 - a failed source is a real state
+                items, ok = [], False
+            notices.extend(deepcopy(getattr(source, "last_fetch_withdrawals", []) or []))
+            fetched.append((spec, items, ok))
+        # This window's own withdrawal notices; a reader's older ones are unknown here.
+        withdrawn = observed_withdrawal_keys(notices)
+        everything = []
+        for spec, items, ok in fetched:
+            if withdrawn:
+                items = [item for item in items
+                         if item.section != "research" or withdrawn.isdisjoint(withdrawal_keys(item))]
+            items = pipeline._route_calls(spec, items, settings)
+            everything.extend(items)
+            entry = supply[spec.name]
+            entry["ok"].append(ok)
+            entry["items"].append(len(items))
+            entry["research"].append(sum((item.section or "research") == "research" for item in items))
+            entry["english"].append(sum(is_english(item) for item in items))
+        kept = [item for item in dedupe_by_url(everything) if is_english(item)]
+        distinct.append(sum((item.section or "research") == "research" for item in kept))
+    return supply, distinct
+
+
 def _vector_index(manifests):
     """Text hash -> [manifest number, row]: where the shared vector lives."""
     where = {}
@@ -270,7 +366,8 @@ def _vector_index(manifests):
     return where
 
 
-def _record(row, deduped, *, first_seen, when, vectors):
+def _record(row, deduped, *, first_seen, when, vectors, companions=()):
+    from dailydigest.article_figure import display_figure
     from dailydigest.dedupe import _candidate_representative_score, candidate_identity_keys
     from dailydigest.pipeline import _quality_gate
     from dailydigest.rank.embedding_cache import _text_hash, item_text
@@ -279,7 +376,7 @@ def _record(row, deduped, *, first_seen, when, vectors):
     from dailydigest.store import item_metadata
 
     published = _utc(row.published_at)
-    return {
+    record = {
         "key": item_key(row),
         # The app and the DOI lookups recognise a paper by its source's own id.
         "external_id": row.external_id or "",
@@ -304,6 +401,12 @@ def _record(row, deduped, *, first_seen, when, vectors):
         "rep_score": round(float(_candidate_representative_score(deduped)), 6),
         "vector": vectors.get(_text_hash(item_text(row))),
     }
+    # Card extras the app shows from the paper's own stored record (web._load_today).
+    if figure := display_figure(item_metadata(row)):
+        record["figure"] = figure
+    if companions:
+        record["companions"] = list(companions)
+    return record
 
 
 SPEC_FIELDS = ("name", "kind", "section", "category", "quality_tier", "prestige_score", "impact_floor",
@@ -350,6 +453,16 @@ def _source_specs(configured, stored, snapshot, catchup):
     return out
 
 
+def _source_supply(name, configured, supply):
+    from dailydigest.pipeline import _research_source_family
+
+    spec = next((spec for spec in configured if spec.name == name), None)
+    if spec is None or name not in supply:
+        return {}
+    return {"section": getattr(spec, "section", None) or "research", "family": _research_source_family(spec),
+            "by_days": supply[name]}
+
+
 def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=(), previous=()):
     """The reader feed for ``now``; raises if the brew's own coverage gates fail.
 
@@ -392,6 +505,7 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                 pipeline.dedupe_by_url = _keep_address_copies
                 with _snapshot_only_adapters(snapshot, catchup, now, listing_order):
                     pipeline.ingest_all(days=MAX_DAYS, section_settings=settings, stats_out=stats)
+                    supply, distinct = _supply_by_days(snapshot_sources(settings), settings)
             finally:
                 pipeline._fetched_sources, pipeline.ThreadPoolExecutor = fetched, executor
                 pipeline.dedupe_by_url = by_url
@@ -416,9 +530,11 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
             when = {row.id: window for window, row in dated}
             dates = [when[row.id] for row in rows]
 
-            from dailydigest.dedupe import candidate_identity_keys
+            from dailydigest.dedupe import candidate_identity_keys, publication_version_links
 
             title_peers, version_peers = _peers(rows, [candidate_identity_keys(row) for row in rows])
+            keys = {row.id: item_key(row) for row in stored}
+            companions = _companions(rows, keys)
             records, groups = [None] * len(rows), {}
             for members in _components(rows):
                 survivors = _survivors(rows, members, dates)
@@ -429,15 +545,25 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                     # reader with the longest window ranks it.
                     deduped = full.get(index, kept_rows.get(index, rows[index]))
                     records[index] = _record(rows[index], deduped, first_seen=first_seen[rows[index].id],
-                                             when=dates[index], vectors=vectors)
+                                             when=dates[index], vectors=vectors,
+                                             companions=companions.get(rows[index].id, ()))
                 if len(members) > 1:
                     group = f"g{len(groups)}"
                     for index in members:
                         records[index]["group"] = group
+                    entries = []
+                    for threshold, kept in survivors:
+                        entry = [threshold.isoformat(), [records[index]["key"] for index, _ in kept]]
+                        # The other versions a kept copy links to in this window
+                        # ("Preprint version on …" / "Also published in …").
+                        links = {records[index]["key"]: _reader_links(found, keys) for index, copy in kept
+                                 if (found := publication_version_links(copy))}
+                        if links:
+                            entry.append(links)
+                        entries.append(entry)
                     groups[group] = {
                         "members": [[records[index]["key"], dates[index].isoformat()] for index in members],
-                        "survivors": [[threshold.isoformat(), [records[index]["key"] for index, _ in kept]]
-                                      for threshold, kept in survivors],
+                        "survivors": entries,
                     }
             addresses = [address_key(row) for row in rows]
             counts = {}
@@ -462,8 +588,12 @@ def build_feed(snapshot, catchup=None, *, now, sources_path, vector_manifests=()
                 # min(per_two_days * ceil(days / 2), max) papers (browser/network.py).
                 "arxiv_results": {"per_two_days": ArxivSource.MAX_RESULTS, "max": 400},
                 "vectors": vector_files,
-                "sources": {stat.source: {"ok": stat.ok, "items": stat.items, "error": stat.error}
+                "sources": {stat.source: {"ok": stat.ok, "items": stat.items, "error": stat.error,
+                                          **_source_supply(stat.source, configured, supply)}
                             for stat in stats},
+                # English research papers left after duplicate addresses, per window.
+                "distinct_research": distinct,
+                "companion_keys": _companion_keys(),
                 "items": records, "groups": groups,
             }
 

@@ -71,6 +71,8 @@ NEWS = [("industry", "Biz Wire", "https://biz.example/rss"), ("world", "World De
 TOPIC_WORDS = {topic: words for topic, words in TOPICS.items()}
 SHARED_TITLE = "Colloidal self-assembly of patchy particles into programmable soft crystals"
 VERSION_TITLE = "Designed protein binders that assemble lipid nanoparticle coronas in serum conditions"
+REVIEW_TITLE = "Protein binder design for enzyme cascades on lipid nanoparticle carriers: a review"
+PAIR_TITLE = "Lipid nanoparticle carriers that deliver mrna to programmable lipid targets"
 
 
 def _sources_yaml(path: Path) -> None:
@@ -82,8 +84,9 @@ def _sources_yaml(path: Path) -> None:
     path.write_text(yaml.safe_dump(config, sort_keys=False))
 
 
-def _item(source, section, n, title, abstract, when, *, authors="Ada Byron; Carl Gauss", doi=None, url=None):
-    metadata = {"doi": doi} if doi else {}
+def _item(source, section, n, title, abstract, when, *, authors="Ada Byron; Carl Gauss", doi=None, url=None,
+          metadata=None):
+    metadata = {**({"doi": doi} if doi else {}), **(metadata or {})}
     slug = "".join(ch for ch in source.lower() if ch.isalnum())
     return {"source": source, "section": section, "external_id": f"{slug}-{n}",
             "url": url or f"https://{source.split()[0].lower()}.example/a/{n}", "title": title,
@@ -151,6 +154,35 @@ def build_snapshot():
     gamma.append(_item("Gamma Letters", "research", 98, "Colloidal gels from soft particles under shear",
                        "Soft colloid networks under shear flow show self-assembly memory.", day,
                        authors="Grace Hopper; Ada Byron"))
+    # What a card shows beside the paper: a review with a graphical abstract, an
+    # abstract found through a publisher page, an open manuscript, and a linked
+    # News & Views (which is not a candidate of its own).
+    advmat.append(_item("Advanced Materials", "research", 80, REVIEW_TITLE,
+                        "We review lipid nanoparticle mrna delivery: lipid nanoparticle carriers, mrna lipid screens "
+                        "and protein binder design on lipid nanoparticle carriers.", day, doi="10.5555/1.80",
+                        authors="Lin Wei; Grace Hopper", metadata={
+                            "publication_types": ["Review"],
+                            "abstract_source": {"name": "publisher page", "host": "www.beta.example"},
+                            "article_figure": {"url": "https://beta.example/figures/80.png",
+                                               "kind": "graphical_abstract", "alt": "Binder corona schematic"},
+                            "best_oa_location": {"is_oa": True, "version": "acceptedVersion",
+                                                 "landing_page_url": "https://europepmc.example/articles/PMC80"}}))
+    nature.append(_item("Nature", "research", 81, "News & Views: binders that tame the protein corona",
+                        "Lipid nanoparticle carriers reach new targets, as a new journal paper shows.",
+                        day, doi="10.5555/0.81", metadata={"publication_types": ["News & Views"],
+                                                           "companion_of_doi": "10.5555/1.83"}))
+    # A strong journal's paper known only by its title.
+    nature.append(_item("Nature", "research", 82, "Lipid nanoparticle mrna delivery: lipid nanoparticle carriers for mrna",
+                        "", day, metadata={"abstract_missing": {"reason": "blocked", "host": "www.alpha.example"}}))
+    # A journal version (and its open copy, which is the preprint) of a preprint
+    # inside every reader's window: one card, "Preprint version on …".
+    advmat.append(_item("Advanced Materials", "research", 83, PAIR_TITLE,
+                        "Journal version: lipid nanoparticle mrna delivery with lipid nanoparticle carriers and mrna "
+                        "lipid screens.", day,
+                        doi="10.5555/1.83", authors="Ines Duarte; Ada Byron", metadata={
+                            "abstract_source": {"name": "OpenAlex"},
+                            "best_oa_location": {"is_oa": True, "version": "submittedVersion",
+                                                 "landing_page_url": "https://arxiv.org/abs/2612.83838"}}))
     # A paper eight days old, pinned "for tomorrow" by the returning reader.
     nature.append(_item("Nature", "research", 99, "Protein enzyme design for nanoparticle coatings",
                         "Designed enzyme coatings stabilise lipid nanoparticle surfaces.", NOW - timedelta(days=8)))
@@ -176,6 +208,10 @@ def build_snapshot():
                      "Designed protein binder layers control the lipid nanoparticle corona in serum.",
                      NOW - timedelta(days=5), authors="Lin Wei; Ada Byron", url="https://arxiv.org/abs/2612.78787")
     sources["arXiv q-bio.BM"]["items"].insert(5, preprint)
+    sources["arXiv q-bio.BM"]["items"].insert(1, _item(
+        "arXiv q-bio.BM", "research", 83, PAIR_TITLE,
+        "Preprint: lipid nanoparticle mrna delivery with lipid nanoparticle carriers and mrna lipid screens.", NOW - timedelta(days=3),
+        authors="Ines Duarte; Ada Byron", url="https://arxiv.org/abs/2612.83838"))
 
     for section, name, url in NEWS:
         items = []
@@ -253,7 +289,10 @@ def _seed_history(store, rows, cold_picks, gap):
                  ("Nature", "nature-92"), ("Gamma Letters", "gammaletters-98"),
                  ("arXiv cs.LG", "arxivcslg-77"), ("arXiv q-bio.BM", "arxivqbiobm-77"),
                  # shown below in their own right
-                 ("Nature", "nature-93"), ("Nature", "nature-3"), ("arXiv q-bio.BM", "arxivqbiobm-78")}
+                 ("Nature", "nature-93"), ("Nature", "nature-3"), ("arXiv q-bio.BM", "arxivqbiobm-78"),
+                 # what the cards show beside a paper
+                 ("Advanced Materials", "advancedmaterials-80"), ("Nature", "nature-81"), ("Nature", "nature-82"),
+                 ("Advanced Materials", "advancedmaterials-83"), ("arXiv q-bio.BM", "arxivqbiobm-83")}
     recent = sorted((row for row in rows.values() if row.section == "research" and row.published_at is not None
                      and NOW - row.published_at.replace(tzinfo=timezone.utc) < timedelta(days=3)),
                     key=lambda row: row.id)
@@ -304,9 +343,39 @@ def _seed_history(store, rows, cold_picks, gap):
                 "pinned": [(r.source, r.external_id) for r in pinned]}
 
 
-def brew(monkeypatch, tmp_path, snapshot, sources_path, *, gap=None, cold_picks=None):
+CARD_FIELDS = ("type_label", "publication_label", "abstract_source", "abstract_missing", "figure",
+               "open_copy", "selection_note")
+
+
+def _cards(digest_id, keys):
+    """The digest page's cards for the brewed digest (web._load_today), by feed key."""
+    from dailydigest import web
+
+    sections, _ = web._load_today(digest_id, include_disabled_sections=True)
+    cards = {}
+    for section in sections:
+        for entry in section["entries"]:
+            card = {field: entry.get(field) for field in CARD_FIELDS}
+            card["version_links"] = [{**{k: v for k, v in link.items() if k != "item_id"},
+                                      "key": keys.get(link["item_id"])} for link in entry["version_links"]]
+            card["related_commentaries"] = [{**{k: v for k, v in child.items() if k != "item_id"},
+                                             "key": keys.get(child.get("item_id"))}
+                                            for child in entry["related_commentaries"]]
+            card["versions"] = [keys[item_id] for item_id in entry.get("version_item_ids", [])]
+            cards[keys[int(entry["id"])]] = card
+    return cards
+
+
+def _audit(digest_id, name, keys):
+    from dailydigest.store import load_digest_audit
+
+    return [{**{k: v for k, v in entry.items() if k != "item_id"}, "key": keys.get(entry["item_id"])}
+            for entry in load_digest_audit(digest_id, name)]
+
+
+def brew(monkeypatch, tmp_path, snapshot, sources_path, *, gap=None, cold_picks=None, mode="full"):
     collect_sources = reader_feed._load_collect_sources()
-    scratch = tmp_path / f"brew-{gap}"
+    scratch = tmp_path / f"brew-{gap}-{mode}"
     scratch.mkdir()
     profile_path = scratch / "profile.yaml"
     profile_path.write_text(yaml.safe_dump(PROFILE))
@@ -371,7 +440,13 @@ def brew(monkeypatch, tmp_path, snapshot, sources_path, *, gap=None, cold_picks=
                     session.expunge(row)
             history = _seed_history(store, rows, cold_picks, gap)
         with reader_feed._snapshot_only_adapters(snapshot, None, NOW):
-            pipeline.run_all(reading_mode="full")
+            pipeline.run_all(reading_mode=mode)
+        with store.session_scope() as session:
+            keys = {row.id: reader_feed.item_key(row) for row in session.query(store.ItemRow)}
+        today = NOW.date().isoformat()
+        out["overflow"] = _audit(today, "reading_mode_overflow", keys)
+        out["not_shown"] = _audit(today, "missed_top_journals", keys)
+        out["cards"] = _cards(today, keys)
         out["pool"] = captured["pool"]
         out["picks"] = captured["picks"]
         out["scores"] = captured["scores"]
@@ -410,6 +485,122 @@ def brew(monkeypatch, tmp_path, snapshot, sources_path, *, gap=None, cold_picks=
     return out
 
 
+# ---- Coverage: when the brew stops instead of publishing a partial digest ----
+
+COVERAGE_PERSONAL = [{"name": "PubMed (your topics)", "kind": "pubmed", "profile_driven": True},
+                     {"name": "OpenAlex (your topics)", "kind": "openalex", "profile_driven": True},
+                     {"name": "OpenAlex (your authors)", "kind": "openalex_authors"}]
+COVERAGE_CASES = [
+    # (name, days, top_research, news on, {search: number of results, or None if it fails})
+    ("every source answers", 14, 12, True, {"PubMed (your topics)": 2, "OpenAlex (your topics)": 2,
+                                            "OpenAlex (your authors)": 0}),
+    ("every personal search failed", 4, 12, True, {"PubMed (your topics)": None, "OpenAlex (your topics)": None,
+                                                   "OpenAlex (your authors)": 0}),
+    ("a short window and empty searches", 4, 12, True, {"PubMed (your topics)": 0, "OpenAlex (your topics)": None,
+                                                        "OpenAlex (your authors)": 0}),
+    ("duplicate addresses leave too few", 4, 12, True, {"PubMed (your topics)": 3, "OpenAlex (your topics)": 2,
+                                                        "OpenAlex (your authors)": 0}),
+    ("a larger research section asks for more", 6, 15, True, {"PubMed (your topics)": 2,
+                                                               "OpenAlex (your topics)": 0,
+                                                               "OpenAlex (your authors)": None}),
+    ("news switched off", 4, 12, False, {"PubMed (your topics)": 3, "OpenAlex (your topics)": 3,
+                                         "OpenAlex (your authors)": 1}),
+]
+
+
+def _coverage_sources(path):
+    config = {"research": [{"name": "Gamma Letters", "kind": "rss", "url": "https://gamma.example/rss"},
+                           {"name": "arXiv cs.LG", "kind": "arxiv", "category": "cs.LG"}, *COVERAGE_PERSONAL],
+              "industry": [{"name": "Biz Wire", "kind": "rss", "url": "https://biz.example/rss"}]}
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+
+
+def _coverage_snapshot():
+    fetched = (NOW - timedelta(hours=2)).isoformat()
+    day = NOW - timedelta(days=1)
+    gamma = [_item("Gamma Letters", "research", n, f"Gamma study {n} of lipid nanoparticle delivery in mice",
+                   "Lipid nanoparticle results.", day) for n in range(4)]
+    # A journal listing the same address as the newest arXiv paper.
+    gamma[3]["url"] = "https://arxiv.org/abs/2612.00000"
+    arxiv = [_item("arXiv cs.LG", "research", n, f"Preprint {n} on protein binder design models",
+                   "Protein binder models.", NOW - timedelta(days=n // 3, hours=1),
+                   url=f"https://arxiv.org/abs/2612.{n:05d}") for n in range(30)]
+    biz = [_item("Biz Wire", "industry", n, f"Biz Wire report {n} on company funding", "Company funding.",
+                 NOW - timedelta(hours=5), authors="") for n in range(3)]
+    entry = {"days": 21, "fetched_at": fetched, "status": "ok"}
+    return {"version": 1, "generated_at": fetched, "days": 21, "public_only": True, "sources": {
+        "Gamma Letters": {**entry, "kind": "rss", "section": "research", "url": "https://gamma.example/rss",
+                          "category": None, "items": gamma},
+        "arXiv cs.LG": {**entry, "kind": "arxiv", "section": "research", "url": None, "category": "cs.LG",
+                        "items": arxiv},
+        "Biz Wire": {**entry, "kind": "rss", "section": "industry", "url": "https://biz.example/rss",
+                     "category": None, "items": biz}}}
+
+
+def _search_results(name, count):
+    slug = "".join(ch for ch in name.lower() if ch.isalnum())
+    results = [_item(name, "research", n, f"{name} result {n} on protein binder design", "Binder design.",
+                     NOW - timedelta(days=1), url=f"https://{slug}.example/w/{n}") for n in range(count)]
+    if name.startswith("OpenAlex (your topics)") and results:
+        results[0]["url"] = "https://gamma.example/a/1"  # the journal's own paper
+    return results
+
+
+def coverage_cases(monkeypatch, tmp_path):
+    """The brew's coverage decision for a reader's window and searches (pipeline.ingest_all)."""
+    from dailydigest import pipeline
+    from dailydigest.ingest.arxiv import ArxivSource
+    from dailydigest.ingest.openalex import OpenAlexAuthorsSource, OpenAlexSource
+    from dailydigest.ingest.pubmed import PubMedSource
+    from dailydigest.models import Item
+
+    snapshot = _coverage_snapshot()
+    sources_path = tmp_path / "coverage-sources.yaml"
+    _coverage_sources(sources_path)
+    monkeypatch.setattr(ArxivSource, "MAX_RESULTS", 2)
+    feed = reader_feed.build_feed(snapshot, None, now=NOW, sources_path=sources_path)
+    for item in feed["items"]:
+        item["vector"] = None
+    collect_sources = reader_feed._load_collect_sources()
+    cases = []
+    for number, (name, days, top_research, news, outcomes) in enumerate(COVERAGE_CASES):
+        found = {source: _search_results(source, count) if count is not None else None
+                 for source, count in outcomes.items()}
+
+        def search(self, spec, days=2, *_args, found=found, **_kwargs):
+            if found[spec.name] is None:
+                raise RuntimeError(f"{spec.name} is unreachable")
+            return [Item.model_validate(result) for result in found[spec.name]]
+
+        for cls in (PubMedSource, OpenAlexSource, OpenAlexAuthorsSource):
+            monkeypatch.setattr(cls, "fetch", search)
+        scratch = tmp_path / f"coverage-{number}"
+        scratch.mkdir()
+        message = None
+        with collect_sources.isolated_settings(scratch) as settings, reader_feed._scratch_store(settings):
+            settings.sources_path = str(sources_path)
+            settings.include_opportunities = settings.include_events = False
+            settings.publication_enrichment = False
+            settings.top_research = top_research
+            settings.include_industry = news
+            monkeypatch.setattr(pipeline, "ThreadPoolExecutor", reader_feed._SerialExecutor)
+            from dailydigest import store
+
+            store.init_db()
+            try:
+                with reader_feed._snapshot_only_adapters(snapshot, None, NOW):
+                    pipeline.ingest_all(days=days, section_settings=settings)
+            except RuntimeError as exc:
+                message = str(exc)
+        stats = [{"source": source, "ok": results is not None, "items": len(results or [])}
+                 for source, results in found.items()]
+        personal = [{"url": result["url"], "section": result["section"]}
+                    for results in found.values() for result in results or []]
+        cases.append({"name": name, "days": days, "top_research": top_research, "news": news,
+                      "personal_stats": stats, "personal": personal, "expected": message})
+    return {"feed": feed, "cases": cases}
+
+
 def _f16(vec):
     return base64.b64encode(np.asarray(vec, dtype="<f2").tobytes()).decode()
 
@@ -423,22 +614,25 @@ def generate(monkeypatch, tmp_path):
     for item in feed["items"]:
         item["vector"] = None  # the test supplies vectors by key
     cold = brew(monkeypatch, tmp_path, snapshot, sources_path)
-    readers = [("first visit", None, cold)]
-    for gap in (1, 6):
-        readers.append((f"back after {gap} day(s)", gap,
-                        brew(monkeypatch, tmp_path, snapshot, sources_path, gap=gap, cold_picks=cold["picks"])))
+    readers = [("first visit", None, "full", cold)]
+    # Returning readers; two read less, and what the reading mode leaves out is listed.
+    for gap, mode in ((1, "full"), (1, "minimal"), (6, "usual")):
+        name = f"back after {gap} day(s)" + ("" if mode == "full" else f", {mode} reading")
+        readers.append((name, gap, mode,
+                        brew(monkeypatch, tmp_path, snapshot, sources_path, gap=gap, cold_picks=cold["picks"],
+                             mode=mode)))
     vectors = {item["key"]: _f16(fake_embed(
         f"{item['title'].strip()}. {item['abstract'].strip()}" if item["abstract"].strip() else item["title"].strip()))
         for item in feed["items"]}
     scenarios = []
-    for name, gap, result in readers:
+    for name, gap, mode, result in readers:
         history = result["history"]
         if history:
             for vote in history["votes"]:
                 vectors.setdefault(vote["key"], _f16(fake_embed(vote.pop("text"))))
         facets = result["facets"]
         scenarios.append({
-            "name": name, "gap": gap, "history": history,
+            "name": name, "gap": gap, "mode": mode, "history": history,
             "reader": {"profile": np.asarray(result["profile"], dtype=np.float64).tolist(),
                        "static_rows": result["static_rows"],
                        "facets": {"matrix": np.asarray(facets.matrix, dtype=np.float64).tolist(),
@@ -446,9 +640,12 @@ def generate(monkeypatch, tmp_path):
                        "neg_axes": result["neg_axes"].astype(np.float64).tolist(), "neg_weights": result["neg_weights"],
                        "downweight": PROFILE["downweight"], "authors": PROFILE["authors_of_interest"]},
             "expected": {"pool": result["pool"], "scores": result["scores"],
-                         "picks": [reader_feed.item_key(SimpleNamespace(**p)) for p in result["picks"]]},
+                         "picks": [reader_feed.item_key(SimpleNamespace(**p)) for p in result["picks"]],
+                         "overflow": result["overflow"], "not_shown": result["not_shown"],
+                         "cards": result["cards"]},
         })
-    return {"now": NOW.isoformat(), "feed": feed, "vectors": vectors, "scenarios": scenarios}
+    return {"now": NOW.isoformat(), "feed": feed, "vectors": vectors, "scenarios": scenarios,
+            "coverage": coverage_cases(monkeypatch, tmp_path)}
 
 
 def _comparable(golden):
@@ -497,7 +694,7 @@ def test_golden_covers_the_hard_cases():
     assert 0.93 <= float(a @ b) < 0.99, "near-duplicate texts must be near, not identical"
     assert any(scenario["expected"]["scores"] and any(v[2] > 0 for v in scenario["expected"]["scores"].values())
                for scenario in golden["scenarios"]), "negative interests must bite"
-    first, back, week = (scenario["expected"] for scenario in golden["scenarios"])
+    first, back, _, week = (scenario["expected"] for scenario in golden["scenarios"])
     assert first["picks"] and back["picks"] and week["picks"]
     assert set(first["picks"]) != set(back["picks"]), "history must change the digest"
     assert len(week["pool"]) > len(back["pool"]), "a longer gap widens the pool"

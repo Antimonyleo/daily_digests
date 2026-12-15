@@ -21,6 +21,14 @@ export function unit(v) {
   return Array.from(v, (x) => x / n);
 }
 
+// The kNN's unit vectors as numpy makes them from float32 rows:
+// v / (np.linalg.norm(v) + 1e-9), every step in float32.
+export function unitF32(v) {
+  const squares = Array.from(v, (x) => f32(x * x));
+  const n = f32(f32(Math.sqrt(sumF32(squares, squares.length))) + f32(1e-9));
+  return Array.from(v, (x) => f32(x / n));
+}
+
 // Each interest row becomes a unit vector plus its weight clamped to [0, 1]:
 // a low-weight context interest cannot win a paper on its own.
 export function prepareProfile(matrix) {
@@ -119,6 +127,7 @@ export function knnScores(candidates, exemplars, k = 8) {
   const kk = Math.min(k, n);
   const vec = new Float64Array(d), sims = new Float64Array(n);
   const topSim = new Float64Array(kk), topIdx = new Int32Array(kk);
+  const weights = new Float64Array(kk), products = new Float64Array(kk);
   return candidates.map(({ id, key, u }) => {
     vec.set(u);
     let i = 0;
@@ -158,14 +167,34 @@ export function knnScores(candidates, exemplars, k = 8) {
         topSim[p] = sim; topIdx[p] = i;
       }
     }
-    let num = 0, den = 0;
+    // In float32 as numpy does: squared similarities, their products with the
+    // grade weights, both summed in numpy's order, and a float32 quotient.
     for (let t = 0; t < kk; t++) {
-      const w = Math.max(topSim[t], 0) ** 2;
-      num += w * exemplars[topIdx[t]].gw;
-      den += w;
+      weights[t] = f32(Math.max(topSim[t], 0) ** 2);
+      products[t] = f32(weights[t] * exemplars[topIdx[t]].gw);
     }
-    return den > 0 ? f32(num / den) : 0;
+    const den = sumF32(weights, kk);
+    return den > 0 ? f32(sumF32(products, kk) / den) : 0;
   });
+}
+
+// numpy's float32 pairwise sum (pairwise_sum in loops_utils.h).
+function sumF32(values, n, start = 0) {
+  if (n < 8) {
+    let res = 0;
+    for (let i = 0; i < n; i++) res = f32(res + values[start + i]);
+    return res;
+  }
+  if (n > 128) {
+    const half = Math.floor(n / 2) - (Math.floor(n / 2) % 8);
+    return f32(sumF32(values, half, start) + sumF32(values, n - half, start + half));
+  }
+  const r = Array.from({ length: 8 }, (_, j) => values[start + j]);
+  let i = 8;
+  for (; i < n - (n % 8); i += 8) for (let j = 0; j < 8; j++) r[j] = f32(r[j] + values[start + i + j]);
+  let res = f32(f32(f32(r[0] + r[1]) + f32(r[2] + r[3])) + f32(f32(r[4] + r[5]) + f32(r[6] + r[7])));
+  for (; i < n; i++) res = f32(res + values[start + i]);
+  return res;
 }
 
 function rankDesc(values) {
@@ -218,11 +247,15 @@ export function scorePool(items, { profile, exemplars = [], signedVotes = 0, neg
     // Same order of operations as the brew: reason, freshness, then terms.
     return clip(qualityAdjusted(it.facts, topic[i], c.Q) - (it.reasonPenalty || 0) - freshness(it.facts, now) - dw);
   });
-  const ex = exemplars.map((e) => ({ id: e.id, key: e.key, u: unit(e.vec), gw: e.gw }));
   const useKnn = signedVotes >= c.MIN_VOTES;
-  const knn = useKnn && ex.length ? knnScores(pool, ex, c.K) : pool.map(() => 0);
+  // votes.knn_preference_scores normalises both sides in float32.
+  const ex = useKnn ? exemplars.map((e) => ({ id: e.id, key: e.key, u: unitF32(e.vec), gw: e.gw })) : [];
+  const knn = ex.length ? knnScores(pool.map((it) => ({ id: it.id, key: it.key, u: unitF32(it.vec) })), ex, c.K)
+    : pool.map(() => 0);
   const fused = useKnn ? fuse(conf, knn, c.PREFERENCE_WEIGHT, c.RRF_K) : conf.map(f32);
   const axes = negAxes.map(unit);
+  // Ranked by score; the brew sorts by fused score and row id first, and its
+  // negative-interest re-sort keeps that order among equal scores.
   return pool.map((it, i) => {
     const penalty = c.NEG_W * negativePenalty(it.u, topic[i], axes, negWeights, c.NEG_MARGIN);
     return {
@@ -233,7 +266,8 @@ export function scorePool(items, { profile, exemplars = [], signedVotes = 0, neg
       negative: axes.length ? round4(penalty) : 0,
       gateConfidence: axes.length ? round4(Math.max(0, conf[i] - penalty)) : conf[i],
     };
-  }).sort((a, b) => b.score - a.score || a.id - b.id);
+  }).map((r, i) => [r, fused[i]]).sort(([a, x], [b, y]) => b.score - a.score || y - x || a.id - b.id)
+    .map(([r]) => r);
 }
 
 const round4 = (x) => Math.round(x * 1e4) / 1e4;

@@ -5,7 +5,13 @@
 // (browser/reader_feed.py); this module only applies the reader's own state.
 import { scorePool, unit } from "./rank.mjs";
 import { attributeItems, topicSelectionOrder, fold } from "./profile.mjs";
-import { selectDigest, SELECT_DEFAULTS, DEADLINE_SECTIONS } from "./select.mjs";
+import {
+  SELECT_DEFAULTS, DEADLINE_SECTIONS, filterOffTopic, dynamicSectionCaps, researchCeiling, pickTopPerSection,
+  restoreResearchOrder, applyReadingMode,
+} from "./select.mjs";
+// Only called at run time: searches.mjs imports FEED_MAX_DAYS from here.
+import { articleDoi, canonicalizeUrl, extractArxivId, hostname, openAccessLocation, urlsplit } from "./searches.mjs";
+import { displaySourceName, safeUrl } from "./text.mjs";
 
 const DAY = 86400000;
 // The feed reaches back this far (its preprint and journal-listing catch-up).
@@ -221,14 +227,21 @@ export function collapseCopies(items, groups) {
     }
     const keptSet = new Set(kept);
     const slots = indexes.filter((i) => keptSet.has(items[i].key));
+    // The other versions a kept copy links to in this window, among the
+    // copies still present (the brew dedupes only what it was given).
+    const links = (entry && entry[2]) || {};
+    const withLinks = (i) => {
+      const own = (links[items[i].key] || []).filter((link) => link.key == null || keys.has(link.key));
+      return own.length ? { ...items[i], version_links: own } : items[i];
+    };
     // Each kept copy takes the place of the group's first remaining copy.
     const first = indexes[0];
     const ordered = [...slots];
     indexes.forEach((i) => skip.add(i));
-    emit.set(first, ordered.map((i) => items[i]));
+    emit.set(first, ordered.map(withLinks));
     if (ordered.length > 1) {
-      emit.set(first, [items[ordered[0]]]);
-      for (const i of ordered.slice(1)) emit.set(i, [items[i]]);
+      emit.set(first, [withLinks(ordered[0])]);
+      for (const i of ordered.slice(1)) emit.set(i, [withLinks(i)]);
     }
   }
   const out = [];
@@ -307,15 +320,185 @@ export function authorMatch(authors, watchlist) {
   return 0;
 }
 
+// ---- Coverage gates (pipeline.ingest_all) --------------------------------------
+
+const NO_ITEMS = "No items were retrieved from any configured source; brew stopped to avoid stale "
+  + "recommendations. Check network/source health and retry.";
+const PERSONALIZED = "Personalized research source coverage is degraded: every configured profile-driven "
+  + "research provider failed. Brew stopped so generic feeds do not replace the current personalized digest. "
+  + "Check source health and retry.";
+const ALL_REMOVED = "All retrieved items were removed during deduplication/language filtering; brew stopped "
+  + "to avoid stale recommendations.";
+
+// pipeline._research_source_family for the reader's own searches.
+const searchFamily = (kind) => (String(kind || "").trim().toLowerCase().startsWith("openalex") ? "OpenAlex"
+  : String(kind || "").trim().toLowerCase() === "pubmed" ? "PubMed" : null);
+const isSearch = (spec) => !spec.local_only && (spec.kind === "openalex_authors"
+  || (spec.profile_driven && ["pubmed", "openalex"].includes(spec.kind)));
+
+// The brew's own decision to stop rather than replace the current digest with
+// a partial one, for a reader fetching `days` days with `settings`. The feed
+// lists what each shared source returns for every window (`by_days`) and how
+// many distinct English research papers they leave (`distinct_research`);
+// `personalStats` and `personal` are runPersonalSearches' stats and items
+// (null stats: the searches were not run, so the shared feed is judged alone).
+// Returns null, or {gate, message} with the brew's message.
+export function coverageError(feed, personalStats = null, { days, settings = {}, personal = [] } = {}) {
+  const s = { ...SELECT_DEFAULTS, ...settings };
+  const enabled = new Set(Object.entries(s.enabled).filter(([, on]) => on).map(([name]) => name));
+  enabled.add("research");
+  const maxDays = feed.max_days ?? FEED_MAX_DAYS;
+  const index = Math.max(1, Math.min(Math.round(days ?? maxDays), maxDays)) - 1;
+  let total = 0, research = 0, english = 0;
+  const configured = new Set(), responded = new Set();
+  for (const source of Object.values(feed.sources || {})) {
+    const section = source.section || "research";
+    if (!enabled.has(section)) continue;
+    const by = source.by_days;
+    const ok = by ? by.ok[index] : source.ok;
+    const items = by ? by.items[index] : source.items;
+    const found = by ? by.research[index] : (section === "research" ? source.items : 0);
+    total += items;
+    research += found;
+    english += by ? by.english[index] : items;
+    if (section === "research" && source.family) configured.add(source.family);
+    if (ok && source.family && found) responded.add(source.family);
+  }
+  const stats = new Map((personalStats || []).map((stat) => [stat.source, stat]));
+  const personalized = [];
+  let personalResearch = 0;
+  for (const spec of personalStats ? feed.source_specs || [] : []) {
+    if (!isSearch(spec) || !enabled.has(spec.section || "research")) continue;
+    const stat = stats.get(spec.name) || { ok: false, items: 0 };
+    const family = searchFamily(spec.kind);
+    if ((spec.section || "research") === "research") {
+      if (family) configured.add(family);
+      if (spec.profile_driven) personalized.push(stat);
+    }
+    total += stat.items || 0;
+    if (stat.ok && family && stat.items) responded.add(family);
+  }
+  // Every search result is a research paper (the language filter is not run here).
+  for (const item of personal) if ((item.section || "research") === "research") personalResearch += 1;
+  research += personalResearch;
+  english += personal.length;
+  if (!total) return { gate: "no_items", message: NO_ITEMS };
+  if (personalized.length && !personalized.some((stat) => stat.ok)) {
+    return { gate: "personalized", message: PERSONALIZED };
+  }
+  let minimum = 0;
+  if (configured.size) {
+    const required = Math.min(2, configured.size);
+    minimum = required === 2 ? Math.max(10, Math.min(s.top.research, 15)) : 1;
+    if (research < minimum || responded.size < required) {
+      const families = [...responded].sort(compareCodePoints).join(", ") || "none";
+      return { gate: "research_supply", message: "Research source coverage is degraded: "
+        + `received ${research} research items from ${families}. Brew stopped so a partial slate does not `
+        + "replace the current digest. Check source health and retry." };
+    }
+  }
+  if (!english) return { gate: "all_removed", message: ALL_REMOVED };
+  if (configured.size) {
+    // dedupe_by_url keeps one copy of an address: a search result the feed
+    // (or an earlier result) already holds adds nothing.
+    const sections = new Set(["research"]);
+    const seen = new Set(fetchedItems(feed.items || [], { days: index + 1, sections, arxiv: feed.arxiv_results })
+      .map((it) => canonicalizeUrl(it.url || "")).filter(Boolean));
+    let distinct = feed.distinct_research ? feed.distinct_research[index] : research - personalResearch;
+    for (const item of personal) {
+      if ((item.section || "research") !== "research") continue;
+      const address = canonicalizeUrl(item.url || "");
+      if (address && seen.has(address)) continue;
+      if (address) seen.add(address);
+      distinct += 1;
+    }
+    if (distinct < minimum) {
+      return { gate: "after_dedupe", message: "Research source coverage is degraded after deduplication: "
+        + `only ${distinct} distinct English research items remain. `
+        + "Brew stopped so a partial slate does not replace the current digest." };
+    }
+  }
+  return null;
+}
+
+const compareCodePoints = (a, b) => {
+  const x = Array.from(a, (c) => c.codePointAt(0)), y = Array.from(b, (c) => c.codePointAt(0));
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+};
+
+// ---- What the pages show beside each pick (web._load_today) -------------------
+
+// pipeline._selection_reason: the slot a research pick filled.
+export function selectionReason(record) {
+  if (record.section === "research") {
+    const reason = {
+      published_journal: "protected published-journal slot", published_database: "published-paper database slot",
+      arxiv_cs: "capped arXiv CS slot", arxiv_other: "capped preprint slot", bio_med_preprint: "capped preprint slot",
+      preprint_other: "capped preprint slot", aggregator: "capped aggregator slot",
+    }[record.bucket];
+    if (reason) return reason;
+  }
+  return "score-ranked slot";
+}
+
+// publications._copy_destination: one address for a DOI, an arXiv paper or a page.
+function copyDestination(value) {
+  const doi = articleDoi(value);
+  if (doi) {
+    if (doi.startsWith("10.48550/arxiv.")) {
+      const arxiv = extractArxivId("", doi.slice("10.48550/arxiv.".length), "arxiv");
+      if (arxiv) return `arxiv:${arxiv}`;
+    }
+    return `doi:${doi}`;
+  }
+  try {
+    const arxiv = extractArxivId(value, "", "");
+    return arxiv ? `arxiv:${arxiv}` : canonicalizeUrl(value);
+  } catch {
+    return "";
+  }
+}
+
+// publications.open_copy_link: an indexed open copy, unless the card's own
+// link or one of its version links already leads there.
+export function openCopyLink(record, versionLinks = []) {
+  const location = openAccessLocation((record.metadata || {}).best_oa_location);
+  if (!location) return null;
+  const url = location.landing_page_url;
+  const destination = copyDestination(url);
+  const shown = [record.url, ...versionLinks.map((link) => link.doi || link.url)];
+  if (shown.some((value) => typeof value === "string" && copyDestination(value) === destination)) return null;
+  let label = { submittedVersion: "Read preprint", acceptedVersion: "Read accepted manuscript",
+    publishedVersion: "Read open publication" }[location.version] || "Read open copy";
+  if (["arxiv.org", "www.arxiv.org"].includes(hostname(urlsplit(url).netloc))) label += " on arXiv";
+  return { url, label };
+}
+
+// web._version_link_view: "Preprint version on …" / "Also published in …".
+export function versionLinkView(link) {
+  const venue = displaySourceName(String(link.venue || link.source || "").trim());
+  const doi = String(link.doi || "").trim();
+  const href = safeUrl(doi ? `https://doi.org/${doi}` : String(link.url || ""));
+  const lead = link.is_preprint ? (venue ? "Preprint version on" : "Preprint version")
+    : (venue ? "Also published in" : "Also published");
+  return { lead, venue, href: href === "#" ? "" : href, link_text: doi ? `DOI ${doi}` : "Open this version", doi,
+    status: String(link.retraction || ""), key: link.key ?? null, in_digest: Boolean(link.in_digest) };
+}
+
+const round4 = (x) => Number(Number(x).toFixed(4));
+
 // ---- The digest ----------------------------------------------------------------
 
 const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract.trim()}` : it.title.trim());
 
 // feed: {items, groups}; reader: {profileMatrix, staticRows, facets, negAxes,
 // negWeights, downweight, authors, settings}; history: {votes, known, shown,
-// carryover, facetHistory}; vectorOf(key, record) -> Float32Array | null.
+// carryover, facetHistory}; vectorOf(key, record) -> Float32Array | null;
+// personalStats / personalItems: runPersonalSearches' stats and items (null
+// stats when the searches were not run).
 export function brewDigest(feed, reader, history, { now, digestId, windowDays, mode = "full",
-  timeZone = "UTC", backfillDays, vectorOf }) {
+  timeZone = "UTC", backfillDays, vectorOf, personalStats = null, personalItems = [] }) {
   const settings = { ...SELECT_DEFAULTS, ...(reader.settings || {}) };
   const sections = new Set(Object.entries(settings.enabled).filter(([, on]) => on).map(([s]) => s));
   sections.add("research");
@@ -370,8 +553,32 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   }));
   const ordered = topicSelectionOrder(candidates, { history: history.facetHistory || new Map(), now,
     minTopicRelevance: settings.minTopicRelevance });
-  const picks = selectDigest(ordered, { windowDays, mode, asOf: localDate(now, timeZone), settings });
-  return { picks, funnel, consumedPins: [...evaluated], candidates: items.map((it) => it.key),
+  // select.selectDigest, keeping the picks before the reading mode trims them.
+  const pickable = filterOffTopic(ordered, settings);
+  const caps = dynamicSectionCaps(pickable, researchCeiling(windowDays, settings), settings);
+  const qualified = restoreResearchOrder(pickTopPerSection(pickable, caps, windowDays > 2, settings), pickable);
+  const picks = applyReadingMode(qualified, mode, localDate(now, timeZone), true).map((pick) => {
+    const versionLinks = pick.item.version_links || [];
+    return { ...pick, versionLinks, openCopy: openCopyLink(pick.item, versionLinks),
+      selectionReason: selectionReason(pick.item) };
+  });
+  const shown = new Set(picks.map((p) => p.id));
+  // pipeline._build_reading_mode_overflow_audit: qualified picks only the
+  // reading mode left out, best first.
+  const overflow = [...qualified].sort((a, b) => b.score - a.score).filter((c) => !shown.has(c.id))
+    .map((c) => ({ key: c.id, section: c.section || "", source: c.source || "", title: c.item.title || "",
+      url: c.item.url || "", score: round4(c.score), topic_score: round4(c.feature.topic ?? c.score) }));
+  // pipeline._build_top_journal_audit ("Not shown today"): strong-journal
+  // papers scored but not shown, in score order, at most 20.
+  const notShown = ranked.filter((r) => r.item.section === "research" && r.item.facts?.high_quality
+    && !shown.has(r.item.key)).slice(0, 20).map((r) => ({
+    key: r.item.key, title: r.item.title || "", source: r.item.source || "", url: r.item.url || "",
+    score: round4(r.score), topic_score: round4(r.topic ?? r.score), source_bucket: r.item.bucket,
+    reason: "below the final cutoff after topic fit, diversity caps, and feedback penalties",
+  }));
+  const coverage = coverageError(feed, personalStats, { days, settings, personal: personalItems });
+  return { picks, overflow, notShown, coverage, funnel, consumedPins: [...evaluated],
+    candidates: items.map((it) => it.key),
     scored: ranked.map((r) => ({ key: r.item.key, score: r.score, topic: r.topic, negative: r.negative,
       confidence: r.gateConfidence })) };
 }
