@@ -3,7 +3,7 @@ name: DailyDigest browser Pages
 on:
   push:
     branches: [main]
-    paths: [browser/**, src/**, templates/**, tests/**, pyproject.toml, .github/workflows/ci.yml, config/sources.yaml, prototypes/browser-compute/**, .github/workflows/browser-pages.yml, uv.lock]
+    paths: [browser/**, reader/**, src/**, templates/**, tests/**, pyproject.toml, .github/workflows/ci.yml, config/sources.yaml, prototypes/browser-compute/**, .github/workflows/browser-pages.yml, uv.lock]
   workflow_dispatch:
   schedule:
     # Every 8 hours, as GitHub allows; it delays and sometimes skips these.
@@ -116,6 +116,11 @@ jobs:
             --previous browser/.build-cache/previous-reader-feed.json --previous browser/.build-cache/previous-reader-feed-catchup.json \
             --output browser/dist/assets/reader-feed.json --catchup-output browser/dist/assets/reader-feed-catchup.json \
             || { echo "::warning::Reader feed not built; the current site is unaffected."; rm -f browser/dist/assets/reader-feed*.json*; exit 1; }
+      # The plain-JS reader is published at reader/ beside the old site (browser/build.py).
+      # Not linked for readers yet, so a gap warns instead of blocking the current site.
+      - name: Check the published reader
+        continue-on-error: true
+        run: uv run python reader/build.py --check browser/dist --require-feed
       # Always runs: the full browser acceptance below reads these fixtures.
       - name: Prepare isolated browser acceptance fixtures
         run: uv run python browser/make_test_fixture.py --output .full-review/browser-launch-2026-10-13

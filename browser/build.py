@@ -394,6 +394,24 @@ def publish_shared_reading_assets(output: Path) -> None:
     (output / "pip.html").write_text(markup)
 
 
+def publish_reader(output: Path, model_path: str, runtime_path: str, version: str, releases: list[dict]) -> dict:
+    """The plain-JS reader at reader/, sharing this build's model and runtime folders.
+
+    Not linked for readers yet: a failure is reported and leaves no reader/
+    folder, and the current site is still published.
+    """
+    try:
+        spec = importlib.util.spec_from_file_location("reader_build", ROOT / "reader/build.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.build_reader(output, model_path=model_path, runtime_path=runtime_path,
+                                   version=version, release_notes=releases)
+    except Exception as exc:  # noqa: BLE001 - the current site must still publish
+        shutil.rmtree(output / "reader", ignore_errors=True)
+        print(f"::warning::Reader not published: {exc}", file=sys.stderr)
+        return {"error": str(exc)}
+
+
 def build(output: Path) -> dict:
     if output.exists() and any(output.iterdir()):
         raise ValueError("Output must be a new or empty directory; choose --output")
@@ -481,6 +499,7 @@ def build(output: Path) -> dict:
     app_release = hashlib.sha256(json.dumps(app_inputs, sort_keys=True).encode()).hexdigest()[:16]
     releases = load_release_notes()
     stamp_release(output, build_id, app_release, releases[0]["version"])
+    reader = publish_reader(output, model_path, runtime_path, releases[0]["version"], releases)
     total = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
     report = {"schema_version": 1, "build_id": build_id, "app_release": app_release,
               "version": releases[0]["version"], "release_notes": releases[:5],
@@ -491,7 +510,7 @@ def build(output: Path) -> dict:
               "public_sources": public_source_summary(snapshot or {}),
               "public_catchup": catchup and {"sources": len(catchup["sources"]), "items": sum(
                   len(tail["items"]) for tail in catchup["sources"].values())},
-              "private_data_included": False,
+              "private_data_included": False, "reader": reader,
               "source_hashes": manifest, "pyodide": "0.28.3", "bytes": total,
               "gpu_model": {"publisher": "Xenova/bge-small-en-v1.5", "revision": GPU_MODEL_REVISION,
                             "sha256": GPU_MODEL_SHA256, "dtype": "fp32", "graph_optimization": "disabled"},

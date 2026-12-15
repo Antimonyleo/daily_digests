@@ -121,6 +121,10 @@ def _compute(monkeypatch):
     monkeypatch.setattr(profile_mod, "pin_cached_embedding_backend", lambda: None)
     monkeypatch.setattr("dailydigest.store._archived_paper_titles",
                         lambda dois: {doi: TITLES[doi] for doi in dois if doi in TITLES})
+    # Settings also read the process environment; another test's leftovers must not leak in.
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+        monkeypatch.delenv(name, raising=False)
     cases = []
     for raw in PROFILES:
         profile = Profile(**raw)
@@ -150,7 +154,10 @@ def test_python_reader_inputs_match_the_reader_golden_file(monkeypatch):
     if os.environ.get("DAILYDIGEST_UPDATE_GOLDEN") == "1":
         GOLDEN.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
     golden = json.loads(GOLDEN.read_text())
-    assert golden["settings"] == data["settings"]
+    for want, got in zip(golden["settings"], data["settings"], strict=True):
+        assert want["raw"] == got["raw"]
+        for key in want["js"].keys() | got["js"].keys():
+            assert want["js"].get(key) == got["js"].get(key), (want["raw"], key)
     assert golden["titles"] == data["titles"]
     assert golden["vectors"].keys() == data["vectors"].keys()
     for want, got in zip(golden["cases"], data["cases"], strict=True):
