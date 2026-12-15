@@ -5,21 +5,31 @@
 // keys stay out unless the reader ticks "include credentials", as the old
 // site's export did (runtime.export_portable_snapshot). Restoring checks size,
 // format and every record before it replaces anything, keeps the reader's own
-// keys when the backup omitted them, and keeps the replaced data as "recovery".
+// keys when the backup omitted them, and keeps the replaced data as a recovery
+// copy (store.recoveryCopies; up to three, never inside a backup).
 // A backup the old site exported ("dailydigest-browser-v1") restores through
 // the old-site import.
 //
 // "Bring over to the app" builds what the desktop app accepts from the website
 // (desktop_link.stage_import via PUT /link/state): a "dailydigest-browser-v1"
 // snapshot whose data/digest.db is a SQLite database in the app's own schema.
-import { STORES, STORE_SCHEMA_VERSION } from "./store.mjs";
+//
+// API for the page (app.mjs); file results are {text | bytes, type, filename}:
+//   exportBackup(store, {includeCredentials, compress})   "Download backup"
+//   restoreBackup(store, fileOrText)                      "Restore backup" (confirm first; pause folder copies)
+//   rawRecoveryExport(store)                              "Download original data" (dailydigest-raw-recovery.json,
+//                                                         keys included: show RECOVERY_DOWNLOADED_MESSAGE)
+//   recoveryCopyExport(store, {name})                     "Download previous recovery copy" (null when none;
+//                                                         store.recoveryCopies() lists them)
+//   store.reset()                                         "Start a fresh reading desk" (store.mjs)
+//   exportForApp(store) + appStateRequestBody(snapshot)   "Bring this reading desk to the app"
+import { STORES, STORE_SCHEMA_VERSION, isRecoveryName } from "./store.mjs";
 import { importOldSnapshot, loadSqlJs, parseSimpleYaml, OLD_SNAPSHOT_FORMAT, MAX_IMPORT_CHARACTERS } from "./import-old.mjs";
 
 export const BACKUP_FORMAT = "dailydigest-reader-v1";
 export const MAX_BACKUP_BYTES = MAX_IMPORT_CHARACTERS;
 const MAX_RECORDS = 2_000_000;
 const DIMENSION = 384;
-const LOCAL_ONLY_KV = new Set(["recovery"]);
 
 // ---- Encoding helpers -------------------------------------------------------------
 
@@ -69,25 +79,70 @@ async function gzip(text) {
 
 // ---- Backup ------------------------------------------------------------------------
 
-export async function exportBackup(store, { includeCredentials = false, now = Date.now(), compress = false } = {}) {
-  const dump = await store.dump();
+function backupBody(dump, { includeCredentials, now }) {
   const stores = {};
   for (const name of Object.keys(STORES)) {
     let rows = dump[name] || [];
-    if (name === "kv") rows = rows.filter((r) => !LOCAL_ONLY_KV.has(r.name));
+    if (name === "kv") rows = rows.filter((r) => !isRecoveryName(r.name));
     if (name === "secrets" && !includeCredentials) rows = [];
     if (name === "vectors") rows = rows.map((r) => ({ key: r.key, vec: encodeVector(r.vec) }));
     stores[name] = rows;
   }
-  const body = { format: BACKUP_FORMAT, schemaVersion: STORE_SCHEMA_VERSION, createdAt: new Date(now).toISOString(),
+  return { format: BACKUP_FORMAT, schemaVersion: STORE_SCHEMA_VERSION, createdAt: new Date(now).toISOString(),
     credentialsIncluded: Boolean(includeCredentials),
     omittedCredentialKeys: includeCredentials ? [] : (dump.secrets || []).map((s) => s.name), stores };
-  const text = JSON.stringify(body);
+}
+
+export async function exportBackup(store, { includeCredentials = false, now = Date.now(), compress = false } = {}) {
+  const text = JSON.stringify(backupBody(await store.dump(), { includeCredentials, now }));
   const stamp = new Date(now).toISOString().slice(0, 10);
   if (compress && typeof CompressionStream === "function") {
     return { bytes: await gzip(text), type: "application/gzip", filename: `dailydigest-reader-backup-${stamp}.json.gz` };
   }
   return { text, type: "application/json", filename: `dailydigest-reader-backup-${stamp}.json` };
+}
+
+// ---- Recovery tools ----------------------------------------------------------------
+
+export const RAW_RECOVERY_FILENAME = "dailydigest-raw-recovery.json";
+export const RECOVERY_COPY_FILENAME = "dailydigest-original-recovery.json";
+export const RECOVERY_DOWNLOADED_MESSAGE = "Original browser data downloaded. Recovery files can contain credentials; keep this file private.";
+
+// "Download original data": everything this browser holds, as stored, API
+// keys and recovery copies included, without checking it first, so it still
+// works when the desk itself will not open. Its `stores` restore as a backup;
+// `recoveryCopies` keep the retained copies (each restorable on its own once
+// cut out). A vector that cannot be encoded stays as stored.
+export async function rawRecoveryExport(store, { now = Date.now() } = {}) {
+  const dump = await store.dump({ withRecovery: true });
+  const tolerant = (rows) => rows.map((r) => {
+    try { return { key: r.key, vec: encodeVector(r.vec) }; } catch { return r; }
+  });
+  const encode = (stores) => {
+    const out = {};
+    for (const [name, rows] of Object.entries(stores || {})) {
+      out[name] = !Array.isArray(rows) ? rows : name === "vectors" ? tolerant(rows)
+        : name === "kv" ? rows.filter((r) => !isRecoveryName(r?.name)) : rows;
+    }
+    return out;
+  };
+  const copies = (dump.kv || []).filter((e) => isRecoveryName(e?.name)).map((e) => ({ name: e.name, at: e.value?.at ?? null,
+    reason: e.value?.reason ?? null, stores: encode(e.value?.stores) }));
+  const body = { format: BACKUP_FORMAT, schemaVersion: STORE_SCHEMA_VERSION, createdAt: new Date(now).toISOString(),
+    credentialsIncluded: true, omittedCredentialKeys: [], raw: true, stores: encode(dump), recoveryCopies: copies };
+  return { text: JSON.stringify(body), type: "application/json", filename: RAW_RECOVERY_FILENAME };
+}
+
+// "Download previous recovery copy": one retained copy (default: the newest)
+// as an ordinary backup, API keys included since they were the reader's own.
+// Returns null when no copy is kept.
+export async function recoveryCopyExport(store, { name = null, now = Date.now() } = {}) {
+  const chosen = name ?? (await store.recoveryCopies())[0]?.name;
+  if (!chosen) return null;
+  const stores = await store.recoveryCopy(chosen);
+  if (!stores) return null;
+  const text = JSON.stringify(backupBody(stores, { includeCredentials: true, now }));
+  return { text, type: "application/json", filename: RECOVERY_COPY_FILENAME };
 }
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -126,7 +181,7 @@ export function validateBackup(body) {
       if (name === "shown" && (typeof row.key !== "string" || typeof row.digestId !== "string" || !finiteOrNull(row.at ?? null))) bad("shown");
       if (name === "carryover" && !Number.isFinite(row.order)) bad("pin order");
       if (name === "secrets" && typeof row.value !== "string") bad("value");
-      if (name === "kv" && LOCAL_ONLY_KV.has(row.name)) bad("local-only entry");
+      if (name === "kv" && isRecoveryName(row.name)) bad("local-only entry");
       if (name === "vectors") return { key, vec: decodeVector(row.vec) };
       return row;
     });
@@ -166,10 +221,7 @@ export async function restoreBackup(store, input, { now = Date.now(), openDataba
     const present = new Set(stores.secrets.map((s) => s.name));
     for (const secret of previous.secrets || []) if (!present.has(secret.name)) stores.secrets.push(secret);
   }
-  previous.kv = (previous.kv || []).filter((e) => e.name !== "recovery");
-  const hadData = (previous.votes || []).length + (previous.digests || []).length + (previous.items || []).length > 0;
-  if (hadData) stores.kv.push({ name: "recovery", value: { at: now, reason: "restore", stores: previous } });
-  await store.replaceAll(stores);
+  await store.replaceAll(stores, { recovery: { reason: "restore", at: now } });
   return { kind: "backup", counts: Object.fromEntries(Object.entries(stores).map(([n, rows]) => [n, rows.length])),
     credentialsIncluded: Boolean(body.credentialsIncluded) };
 }

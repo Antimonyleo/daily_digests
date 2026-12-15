@@ -7,6 +7,24 @@
 // (reader/digest.mjs) exactly the history it reads, and `recordDigest()` saves
 // a brew the way pipeline.run_all + store.publish_digest do: the digest, what
 // it showed, and the "save for tomorrow" pins it used up, in one transaction.
+//
+// API for the page (app.mjs), all async:
+//   const store = await openBrowserStore();            // or openStore(memoryAdapter()) in tests
+//   Ratings:   vote(item, {value, grade, at, vec}), clearVote(key), addReason(key, r), removeReason(key, r)
+//   Marks:     setKnown / setSaved / setInterested(item | key, on, {at, vec}), pin(item, {digestId, vec}), unpin(key)
+//   Values:    getProfile/setProfile, getSettings/setSettings, getUiPrefs/setUiPrefs, getSecrets/setSecret(name, value)
+//   Brewing:   history({now, digestId, minTopicRelevance}) -> brewDigest's history;
+//              recordDigest({digestId, now, result, mode, windowDays, vectorOf}); markViewed(digestId, keys?)
+//   Vectors:   personalVectors() -> [[key, Float32Array]] for feed.setPersonal; missingVectors({now}) -> [{key, text}]
+//              to embed once; putVectors(entries); refreshRecords(feed.items) on every feed load
+//   Reading:   getItem(key), digest(id), digests(), counts()
+//   Settings:  resolvePaperExamples(entries, {feedItems}) -> {resolved, missing}: seed works by DOI; when
+//              `missing` is non-empty show SEED_WORKS_MESSAGE + missing.join(", ")
+//   Upkeep:    prune({now, retentionDays}) after each brew (prune.py's retention rules)
+//   Safety:    recoveryCopies() -> [{name, at, reason, counts}] (newest first, at most three),
+//              recoveryCopy(name) -> stores; reset({now}) for "Start a fresh reading desk";
+//              replaceAll(stores, {recovery: {reason, at}}) keeps the replaced desk as a recovery copy.
+//   Backups, the old-site import and the app hand-over live in backup.mjs and import-old.mjs.
 import { SHOWN_LOOKBACK_DAYS, REASON_PENALTIES } from "./digest.mjs";
 import { fold } from "./profile.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
@@ -23,6 +41,14 @@ export const SHOWN_VECTOR_DAYS = 16;
 export const SECTION_LABEL_PREFIX = Object.freeze({ research: "R", industry: "I", ai: "A", regulatory: "G",
   world: "W", opportunities: "F", events: "E" });
 export const ALLOWED_REASONS = Object.freeze(Object.keys(REASON_PENALTIES));
+// Settings.retention_days: digests and papers nothing else holds last this long.
+export const RETENTION_DAYS = 30;
+// "Up to three copies are retained." (the restore dialog)
+export const MAX_RECOVERY_COPIES = 3;
+export const SEED_WORKS_MESSAGE = "Replace each unmatched DOI with its paper title or a short description. ";
+// Recovery copies live in kv under "recovery:<time>:<n>"; they never enter a
+// backup, a dump or the counts.
+export const isRecoveryName = (name) => typeof name === "string" && (name === "recovery" || name.startsWith("recovery:"));
 
 // Object stores and the field each is keyed by.
 export const STORES = Object.freeze({
@@ -185,11 +211,12 @@ export function openStore(adapter) {
   }
 
   // Keep the paper itself, so Saved and past digests render without the feed.
-  async function keepItem(t, item, vec) {
+  async function keepItem(t, item, vec, at = Date.now()) {
     if (!item?.key) throw new Error("A paper needs its key");
     const existing = await t.get("items", item.key);
     const seq = existing?.seq ?? await nextCounter(t, "itemSeq");
-    await t.put("items", { key: item.key, seq, record: storedRecord(item) });
+    // storedAt plays fetched_at in retention: when this device first kept the paper.
+    await t.put("items", { key: item.key, seq, storedAt: existing?.storedAt ?? at, record: storedRecord(item) });
     const vector = toVector(vec);
     if (vector) await t.put("vectors", { key: item.key, vec: vector });
     return seq;
@@ -206,7 +233,7 @@ export function openStore(adapter) {
     async vote(item, { value, grade = null, at = Date.now(), vec = null }) {
       if (![-1, 0, 1].includes(value)) throw new Error("A rating is -1, 0 or 1");
       return tx(["items", "votes", "voteLog", "reasons", "kv", "vectors"], "readwrite", async (t) => {
-        await keepItem(t, item, vec);
+        await keepItem(t, item, vec, at);
         const logId = await nextCounter(t, "voteLog");
         await t.put("voteLog", { id: logId, key: item.key, value, grade, at });
         await t.put("votes", { key: item.key, value, grade, at, logId });
@@ -261,7 +288,7 @@ export function openStore(adapter) {
           if (typeof item === "string") {
             if (!await t.get("items", key)) throw new Error("Mark a paper with its record");
           } else {
-            await keepItem(t, item, vec);
+            await keepItem(t, item, vec, at);
           }
           await t.put(mark, { key, at });
         } else {
@@ -278,7 +305,7 @@ export function openStore(adapter) {
     async pin(item, { digestId = null, at = Date.now(), vec = null } = {}) {
       return tx(["items", "carryover", "kv", "vectors"], "readwrite", async (t) => {
         if (await t.get("carryover", item.key)) return false; // on_conflict_do_nothing
-        await keepItem(t, item, vec);
+        await keepItem(t, item, vec, at);
         const order = await nextCounter(t, "pinOrder");
         await t.put("carryover", { key: item.key, pinnedDigestId: digestId, at, order });
         return true;
@@ -298,7 +325,7 @@ export function openStore(adapter) {
       return entry ? entry.value : fallback;
     },
     async setValue(name, value) {
-      if (name === "meta") throw new Error("meta is managed by the store");
+      if (name === "meta" || isRecoveryName(name)) throw new Error(`${name} is managed by the store`);
       return tx(["kv"], "readwrite", (t) => t.put("kv", { name, value }));
     },
     getProfile() { return store.getValue("profile"); },
@@ -365,7 +392,7 @@ export function openStore(adapter) {
           if (!fresh || !(row.partial || row.record.approximate)) continue;
           const record = storedRecord(fresh);
           for (const field of ["summary", "external_id"]) if (row.record[field] && !record[field]) record[field] = row.record[field];
-          await t.put("items", { key: row.key, seq: row.seq, record });
+          await t.put("items", { key: row.key, seq: row.seq, ...(row.storedAt != null ? { storedAt: row.storedAt } : {}), record });
           refreshed += 1;
         }
         return refreshed;
@@ -413,7 +440,7 @@ export function openStore(adapter) {
         for (const [i, pick] of picks.entries()) {
           const item = pick.item || pick;
           const vec = item.vec ?? (vectorOf ? vectorOf(pick.key, item) : null);
-          await keepItem(t, { ...item, key: pick.key }, vec);
+          await keepItem(t, { ...item, key: pick.key }, vec, now);
           await t.put("shown", { id: `digest\n${digestId}\n${pick.key}`, key: pick.key, digestId, at: createdAt,
             section: pick.section || item.section || "", kind: "digest" });
           const a = pick.attribution || {};
@@ -478,20 +505,144 @@ export function openStore(adapter) {
     },
 
     async counts() {
-      const s = await readAll(STORE_NAMES);
+      const s = await store.dump();
       return Object.fromEntries(STORE_NAMES.map((n) => [n, s[n].length]));
     },
 
     // ---- Whole-store copies (backup.mjs) ----
-    async dump() { return readAll(STORE_NAMES); },
-    // Replace everything in one transaction. Callers validate first.
-    async replaceAll(stores) {
+    // Every store, without recovery copies (withRecovery: true includes them).
+    async dump({ withRecovery = false } = {}) {
+      const s = await readAll(STORE_NAMES);
+      if (!withRecovery) s.kv = s.kv.filter((e) => !isRecoveryName(e.name));
+      return s;
+    },
+
+    // Replace everything in one transaction. Callers validate first. With
+    // `recovery`, a desk that held anything is kept as a recovery copy, and
+    // only the newest MAX_RECOVERY_COPIES copies stay.
+    async replaceAll(stores, { recovery = null } = {}) {
       return tx(STORE_NAMES, "readwrite", async (t) => {
+        const current = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await t.scan(n)])));
+        let copies = current.kv.filter((e) => isRecoveryName(e.name));
+        current.kv = current.kv.filter((e) => !isRecoveryName(e.name));
+        if (recovery && STORE_NAMES.some((n) => current[n].length)) {
+          const at = recovery.at ?? Date.now();
+          const taken = new Set(copies.map((c) => c.name));
+          let n = 0;
+          while (taken.has(`recovery:${at}:${n}`)) n += 1;
+          copies.push({ name: `recovery:${at}:${n}`, value: { at, reason: recovery.reason || "replace", stores: current } });
+        }
+        copies = copies.sort((a, b) => (a.value?.at ?? 0) - (b.value?.at ?? 0) || (a.name < b.name ? -1 : 1))
+          .slice(-MAX_RECOVERY_COPIES);
         for (const name of STORE_NAMES) {
           await t.clear(name);
-          for (const value of stores[name] || []) await t.put(name, value);
+          for (const value of stores[name] || []) {
+            if (name === "kv" && isRecoveryName(value.name)) continue;
+            await t.put(name, value);
+          }
         }
+        for (const copy of copies) await t.put("kv", copy);
       });
+    },
+
+    // The retained copies, newest first, for "Download previous recovery copy".
+    async recoveryCopies() {
+      const rows = await tx(["kv"], "readonly", (t) => t.scan("kv"));
+      return rows.filter((e) => isRecoveryName(e.name)).sort((a, b) => (b.value?.at ?? 0) - (a.value?.at ?? 0))
+        .map((e) => ({ name: e.name, at: e.value?.at ?? null, reason: e.value?.reason ?? null,
+          counts: Object.fromEntries(Object.entries(e.value?.stores || {}).map(([n, rows2]) => [n, rows2.length])) }));
+    },
+    async recoveryCopy(name) {
+      if (!isRecoveryName(name)) throw new Error("Invalid recovery copy.");
+      const entry = await tx(["kv"], "readonly", (t) => t.get("kv", name));
+      return entry?.value?.stores ?? null;
+    },
+
+    // "Start a fresh reading desk": everything goes, kept as a recovery copy.
+    async reset({ now = Date.now() } = {}) {
+      return store.replaceAll({}, { recovery: { reason: "reset", at: now } });
+    },
+
+    // Retention (prune.run_maintenance with Settings.retention_days): digests
+    // older than the window go with what they showed; then papers first kept
+    // before the window go unless rated (now or ever), saved, known, tracked,
+    // pinned, or still part of a kept digest or shown list. Reasons and
+    // vectors of removed papers go with them.
+    async prune({ now = Date.now(), retentionDays = RETENTION_DAYS } = {}) {
+      const cutoff = now - retentionDays * DAY;
+      return tx(["items", "digests", "shown", "votes", "voteLog", "reasons", "saved", "known", "interested", "carryover",
+        "vectors"], "readwrite", async (t) => {
+        const removed = { digests: 0, shown: 0, items: 0, reasons: 0, vectors: 0 };
+        const gone = new Set();
+        for (const d of await t.scan("digests")) {
+          if (d.createdAt != null && d.createdAt < cutoff) { await t.delete("digests", d.id); gone.add(d.id); removed.digests += 1; }
+        }
+        const keep = new Set();
+        for (const s of await t.scan("shown")) {
+          if (gone.has(s.digestId)) { await t.delete("shown", s.id); removed.shown += 1; } else keep.add(s.key);
+        }
+        for (const d of await t.scan("digests")) for (const p of d.picks || []) keep.add(p.key);
+        for (const name of ["votes", "voteLog", "saved", "known", "interested", "carryover"]) {
+          for (const row of await t.scan(name)) keep.add(row.key);
+        }
+        const items = await t.scan("items");
+        const kept = new Set();
+        for (const it of items) {
+          const since = it.storedAt ?? (it.record?.first_seen ? Date.parse(it.record.first_seen) : null);
+          if (keep.has(it.key) || since == null || !(since < cutoff)) { kept.add(it.key); continue; }
+          await t.delete("items", it.key);
+          removed.items += 1;
+        }
+        for (const r of await t.scan("reasons")) if (!kept.has(r.key)) { await t.delete("reasons", r.key); removed.reasons += 1; }
+        for (const v of await t.scan("vectors")) if (!kept.has(v.key)) { await t.delete("vectors", v.key); removed.vectors += 1; }
+        return removed;
+      });
+    },
+
+    // Seed works (store.resolve_paper_examples): each DOI (in external_id, url
+    // or metadata.doi) becomes the title of a research paper this device keeps
+    // or today's feed lists, else of a paper whose recorded other edition
+    // carries it; descriptions stay as written, repeated titles once.
+    async resolvePaperExamples(entries, { feedItems = [] } = {}) {
+      const { articleDoi, normalizeDoi } = await import("./import-old.mjs"); // import-old.mjs imports this module
+      const identified = new Map(entries.map((e) => [e, normalizeDoi(e)]).filter(([, doi]) => doi));
+      if (!identified.size) return { resolved: [...entries], missing: [] };
+      const wanted = new Set(identified.values());
+      const s = await readAll(["items", "digests"]);
+      const titles = new Map();
+      const clean = (title) => String(title || "").split(/\s+/).filter(Boolean).join(" ");
+      const papers = [...s.items.sort((a, b) => a.seq - b.seq).map((it) => it.record), ...feedItems];
+      for (const r of papers) {
+        if (r.section !== "research" || !clean(r.title)) continue;
+        for (const value of [r.external_id, r.url, r.metadata?.doi]) {
+          const doi = articleDoi(value);
+          if (doi && wanted.has(doi) && !titles.has(doi)) titles.set(doi, clean(r.title));
+        }
+      }
+      // Then a paper whose recorded other edition (metadata.publication_versions)
+      // carries the DOI: the latest digests' picks first, as the app reads its
+      // archived features, then every other paper.
+      const records = new Map(s.items.map((it) => [it.key, it.record]));
+      const picked = [...s.digests].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .flatMap((d) => d.picks.map((p) => records.get(p.key)).filter(Boolean));
+      for (const r of [...picked, ...papers]) {
+        if (titles.size === wanted.size) break;
+        const links = r.metadata?.publication_versions;
+        if (r.section !== "research" || !clean(r.title) || !Array.isArray(links)) continue;
+        for (const link of links) {
+          if (!link || typeof link !== "object") continue;
+          for (const doi of [articleDoi(link.doi), articleDoi(link.url)]) {
+            if (doi && wanted.has(doi) && !titles.has(doi)) titles.set(doi, clean(r.title));
+          }
+        }
+      }
+      const resolved = [], missing = [];
+      for (const entry of entries) {
+        const title = identified.has(entry) ? titles.get(identified.get(entry)) : entry;
+        if (title == null) missing.push(entry);
+        else if (!resolved.includes(title)) resolved.push(title);
+      }
+      return { resolved, missing };
     },
   };
   return store;

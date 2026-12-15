@@ -5,10 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { openStore, memoryAdapter, facetHistory } from "./store.mjs";
+import { openStore, memoryAdapter, facetHistory, MAX_RECOVERY_COPIES, SEED_WORKS_MESSAGE } from "./store.mjs";
 import { importOldSnapshot, rowsDatabase, identityKeys, parseSimpleYaml, parseEnv, decodeOldSnapshot, OLD_SNAPSHOT_FORMAT,
   oldVectorModel, readOldTables } from "./import-old.mjs";
-import { exportBackup, restoreBackup, exportForApp, appDatabaseStatements, APP_SCHEMA, sqlDateTime } from "./backup.mjs";
+import { exportBackup, restoreBackup, exportForApp, appDatabaseStatements, APP_SCHEMA, sqlDateTime, rawRecoveryExport,
+  recoveryCopyExport, RAW_RECOVERY_FILENAME } from "./backup.mjs";
 import { brewDigest, catchUpWindow, localDate } from "./digest.mjs";
 import { DEADLINE_SECTIONS } from "./select.mjs";
 
@@ -193,8 +194,9 @@ test("the old snapshot is checked, and refused into a reader that has its own da
   await store.vote({ key: "new", source: "S", section: "research", identity: [] }, { value: 1, grade: 70, at: now });
   const report = await importOldSnapshot(store, oldSnapshot(), { ...options, replace: true });
   assert.equal(report.replaced, true);
-  const recovery = await store.getValue("recovery");
-  assert.equal(recovery.stores.votes.length, before.votes + 1);
+  const [copy] = await store.recoveryCopies();
+  assert.equal(copy.reason, "import");
+  assert.equal((await store.recoveryCopy(copy.name)).votes.length, before.votes + 1);
   assert.equal((await store.counts()).votes, before.votes);
 });
 
@@ -381,4 +383,138 @@ test("readOldTables asks only for the tables an old database has", () => {
   const tables = readOldTables(rowsDatabase({ items: [], votes: [] }));
   assert.deepEqual(tables.items, []);
   assert.deepEqual(tables.impressions, []);
+});
+
+// ---- Recovery copies, a fresh desk, original data ----------------------------------------
+
+const paper = (key, extra = {}) => ({ key, source: "Fictional Journal", section: "research", title: `Paper ${key}`,
+  identity: [`url:https://example.org/${key}`], ...extra });
+
+test("replacing the desk keeps up to three recovery copies, outside backups and counts", async () => {
+  const store = openStore(memoryAdapter());
+  for (let i = 1; i <= 4; i += 1) {
+    await store.vote(paper(`own${i}`), { value: 1, grade: 70, at: i });
+    const { text } = await exportBackup(openStore(memoryAdapter()), { now: i });
+    await restoreBackup(store, text, { now: 1000 * i });
+  }
+  const copies = await store.recoveryCopies();
+  assert.equal(copies.length, MAX_RECOVERY_COPIES);
+  assert.deepEqual(copies.map((c) => [c.at, c.reason, c.counts.votes]), [[4000, "restore", 1], [3000, "restore", 1], [2000, "restore", 1]]);
+  assert.deepEqual((await store.recoveryCopy(copies[0].name)).votes.map((v) => v.key), ["own4"]);
+  assert.equal((await store.counts()).kv, (await store.dump()).kv.length);
+  assert.ok((await store.dump()).kv.every((e) => !e.name.startsWith("recovery")));
+  assert.ok(!(await exportBackup(store)).text.includes("recovery:"));
+  await assert.rejects(store.setValue(copies[0].name, {}), /managed by the store/);
+  // A copy nested inside a copy never accumulates.
+  assert.ok((await store.recoveryCopy(copies[0].name)).kv.every((e) => !e.name.startsWith("recovery")));
+});
+
+test("'Download previous recovery copy' gives a backup that restores the earlier desk", async () => {
+  const store = openStore(memoryAdapter());
+  assert.equal(await recoveryCopyExport(store), null);
+  await store.vote(paper("mine"), { value: -1, grade: 10, at: 5 });
+  await store.addReason("mine", "off_topic");
+  await store.setSecret("LLM_API_KEY", "sk-fictional");
+  await restoreBackup(store, (await exportBackup(openStore(memoryAdapter()))).text, { now: 10 });
+  assert.equal((await store.counts()).votes, 0);
+  assert.deepEqual(await store.getSecrets(), { LLM_API_KEY: "sk-fictional" }, "keys the backup omitted stay");
+  const copy = await recoveryCopyExport(store, { now: 20 });
+  assert.equal(copy.filename, "dailydigest-original-recovery.json");
+  const back = openStore(memoryAdapter());
+  await restoreBackup(back, copy.text, { now: 30 });
+  assert.deepEqual((await back.history({ now: 40 })).votes.map((v) => [v.key, v.reasons]), [["mine", ["off_topic"]]]);
+  assert.deepEqual(await back.getSecrets(), { LLM_API_KEY: "sk-fictional" });
+});
+
+test("'Start a fresh reading desk' empties everything and keeps it as a recovery copy", async () => {
+  const store = openStore(memoryAdapter());
+  await store.reset({ now: 1 });
+  assert.deepEqual(await store.recoveryCopies(), [], "an empty desk leaves no copy");
+  await store.vote(paper("a"), { value: 1, grade: 90, at: 1, vec: new Float32Array(384).fill(0.5) });
+  await store.setProfile({ interests: ["Fictional topic"] });
+  await store.setSecret("LLM_API_KEY", "sk-fictional");
+  await store.reset({ now: 100 });
+  assert.ok(Object.values(await store.counts()).every((n) => n === 0));
+  assert.equal(await store.getProfile(), null);
+  const [copy] = await store.recoveryCopies();
+  assert.deepEqual([copy.at, copy.reason, copy.counts.votes, copy.counts.vectors, copy.counts.secrets], [100, "reset", 1, 1, 1]);
+});
+
+test("'Download original data' holds everything as stored and restores as a backup", async () => {
+  const store = openStore(memoryAdapter());
+  await store.vote(paper("a"), { value: 1, grade: 90, at: 1, vec: new Float32Array(384).fill(0.25) });
+  await store.setSecret("LLM_API_KEY", "sk-fictional");
+  await store.reset({ now: 50 });
+  await store.vote(paper("b"), { value: 0, grade: 40, at: 60 });
+  const raw = await rawRecoveryExport(store, { now: 70 });
+  assert.equal(raw.filename, RAW_RECOVERY_FILENAME);
+  const body = JSON.parse(raw.text);
+  assert.equal(body.credentialsIncluded, true);
+  assert.deepEqual(body.recoveryCopies.map((c) => [c.reason, c.stores.votes.map((v) => v.key)]), [["reset", ["a"]]]);
+  assert.ok(body.recoveryCopies[0].stores.vectors[0].vec.$f32);
+  assert.ok(raw.text.includes("sk-fictional"));
+  const back = openStore(memoryAdapter());
+  await restoreBackup(back, raw.text, { now: 80 });
+  assert.deepEqual((await back.dump()).votes.map((v) => v.key), ["b"]);
+});
+
+// ---- Retention (prune.run_maintenance) ---------------------------------------------------
+
+test("cleanup drops old digests and unheld papers, never rated, saved, known, tracked or pinned ones", async () => {
+  const store = openStore(memoryAdapter());
+  const old = Date.parse("2026-10-01T08:00:00Z"), today = Date.parse("2026-12-14T08:00:00Z");
+  const vec = new Float32Array(384).fill(0.1);
+  const pick = (key) => ({ id: key, section: "research", item: paper(key), score: 0.7, feature: { topic: 0.7 } });
+  // An old digest showed six papers; later each but one gained a reason to stay.
+  await store.recordDigest({ digestId: "2026-10-01", now: old, vectorOf: () => vec,
+    result: { picks: ["voted", "cleared", "saved", "known", "tracked", "pinned", "gone"].map(pick), consumedPins: [] } });
+  await store.vote(paper("voted"), { value: -1, grade: 20, at: old });
+  await store.addReason("voted", "off_topic");
+  await store.vote(paper("cleared"), { value: 1, grade: 80, at: old });
+  await store.clearVote("cleared", { at: old + 1 });
+  await store.setSaved(paper("saved"), true, { at: old });
+  await store.setKnown(paper("known"), true, { at: old });
+  await store.setInterested(paper("tracked"), true, { at: old });
+  await store.pin(paper("pinned"), { digestId: "2026-10-01", at: old });
+  // A recent digest holds what it showed, even a paper first kept long ago.
+  await store.vote(paper("again"), { value: 0, grade: 50, at: old });
+  await store.clearVote("again", { at: old + 1 });
+  await store.recordDigest({ digestId: "2026-12-13", now: today - DAY, vectorOf: () => vec,
+    result: { picks: [pick("fresh"), pick("again")], consumedPins: [] } });
+  const removed = await store.prune({ now: today });
+  assert.deepEqual(removed, { digests: 1, shown: 7, items: 1, reasons: 0, vectors: 1 });
+  const left = (await store.dump()).items.map((i) => i.key).sort();
+  assert.deepEqual(left, ["again", "cleared", "fresh", "known", "pinned", "saved", "tracked", "voted"]);
+  assert.deepEqual((await store.digests()).map((d) => d.id), ["2026-12-13"]);
+  assert.deepEqual((await store.history({ now: today })).votes.map((v) => [v.key, v.reasons]), [["voted", ["off_topic"]]]);
+  assert.deepEqual(await store.prune({ now: today }), { digests: 0, shown: 0, items: 0, reasons: 0, vectors: 0 });
+  // Imported papers count from when the old site fetched them; unknown dates stay.
+  const s2 = openStore(memoryAdapter({ items: [
+    { key: "imp-old", seq: 1, record: { section: "research", first_seen: "2026-09-01T00:00:00Z" } },
+    { key: "imp-new", seq: 2, record: { section: "research", first_seen: "2026-12-10T00:00:00Z" } },
+    { key: "undated", seq: 3, record: { section: "research" } }] }));
+  assert.equal((await s2.prune({ now: today })).items, 1);
+  assert.deepEqual((await s2.dump()).items.map((i) => i.key), ["imp-new", "undated"]);
+});
+
+// ---- Seed works (store.resolve_paper_examples) ---------------------------------------------
+
+test("seed-work DOIs become the titles of papers this device knows; unmatched DOIs are named", async () => {
+  const store = openStore(memoryAdapter());
+  await store.vote(paper("x", { title: "  Fictional   ribozyme study ", external_id: "10.5555/FICT.1" }), { value: 1, grade: 90, at: 1 });
+  await store.setSaved(paper("y", { title: "Fictional lattice paper", url: "https://doi.org/10.5555/fict.2" }), true, { at: 1 });
+  await store.setKnown(paper("n", { section: "industry", title: "Fictional news", external_id: "10.5555/fict.9" }), true, { at: 1 });
+  await store.recordDigest({ digestId: "d1", now: 5, result: { consumedPins: [], picks: [{ id: "pp", section: "research",
+    item: paper("pp", { title: "Fictional published edition", metadata: { publication_versions: [
+      { url: "https://doi.org/10.5555/preprint.3", is_preprint: true }] } }), score: 0.7, feature: { topic: 0.7 } }] } });
+  const feedItems = [paper("f", { title: "Fictional feed paper", metadata: { doi: "10.5555/fict.4" } })];
+  const entries = ["https://doi.org/10.5555/fict.1", "doi:10.5555/FICT.2", "10.5555/fict.4", "A description I wrote",
+    "10.5555/fict.9", "10.5555/unknown.7", "Fictional ribozyme study", "10.5555/preprint.3"];
+  const { resolved, missing } = await store.resolvePaperExamples(entries, { feedItems });
+  assert.deepEqual(resolved, ["Fictional ribozyme study", "Fictional lattice paper", "Fictional feed paper", "A description I wrote",
+    "Fictional published edition"]);
+  assert.deepEqual(missing, ["10.5555/fict.9", "10.5555/unknown.7"]);
+  assert.equal(`${SEED_WORKS_MESSAGE}${missing.join(", ")}`,
+    "Replace each unmatched DOI with its paper title or a short description. 10.5555/fict.9, 10.5555/unknown.7");
+  assert.deepEqual(await store.resolvePaperExamples(["Just words"]), { resolved: ["Just words"], missing: [] });
 });

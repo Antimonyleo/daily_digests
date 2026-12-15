@@ -776,7 +776,8 @@ export async function convertOldDesk(tables, files, { feedItems = [], vectorMode
     record.external_id = row.external_id;
     if (row.summary) record.summary = row.summary;
     itemsById.set(id, { key, row, record });
-    out.items.push({ key, seq: id, record, ...(partial ? { partial: true } : {}) });
+    // When the old site fetched it: retention counts from there (store.prune).
+    out.items.push({ key, seq: id, ...(fetched != null ? { storedAt: fetched } : {}), record, ...(partial ? { partial: true } : {}) });
   }
   const keyOf = (id) => itemsById.get(Number(id))?.key;
 
@@ -932,8 +933,8 @@ async function hasOwnData(store) {
 
 // Import the old site's desk (a snapshot payload, from readOldSnapshot or a
 // backup file) into `store`. An empty reader takes it directly; a reader with
-// its own ratings needs replace: true, and keeps its previous contents as the
-// "recovery" entry. Secrets the snapshot omitted stay as they were.
+// its own ratings needs replace: true; whatever it held is kept as a recovery
+// copy (store.recoveryCopies). Secrets the snapshot omitted stay as they were.
 export async function importOldSnapshot(store, payload, { openDatabase = sqlJsOpenDatabase, feedItems = [], replace = false,
   fromBackupFile = false, now = Date.now(), vectorModels = null } = {}) {
   const decoded = decodeOldSnapshot(payload, { enforceLimits: fromBackupFile });
@@ -952,11 +953,6 @@ export async function importOldSnapshot(store, payload, { openDatabase = sqlJsOp
     const present = new Set(stores.secrets.map((s) => s.name));
     for (const [name, value] of Object.entries(kept)) if (!present.has(name)) stores.secrets.push({ name, value });
   }
-  if (hasData) {
-    const previous = await store.dump();
-    previous.kv = previous.kv.filter((entry) => entry.name !== "recovery");
-    stores.kv.push({ name: "recovery", value: { at: now, reason: "import", stores: previous } });
-  }
-  await store.replaceAll(stores);
+  await store.replaceAll(stores, { recovery: { reason: "import", at: now } });
   return { ...report, replaced: hasData, credentialsIncluded: decoded.credentialsIncluded };
 }
