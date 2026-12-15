@@ -526,3 +526,11 @@ test("backup files are named by the reader's own day, not UTC's", async () => {
   assert.equal(localDay(lateEvening, "UTC"), "2026-12-15");
   assert.equal(localDay(lateEvening, "Asia/Shanghai"), "2026-12-15");
 });
+
+test("backups leave out the personal searches' vector cache", async () => {
+  const { store } = await imported();
+  await store.setValue("searchVectors", { tag: "t", entries: { abc: { vec: new Float32Array([0.6, 0.8]), at: now } } });
+  const backup = await exportBackup(store, { now });
+  const kv = JSON.parse(backup.text).stores.kv.map((r) => r.name);
+  assert.ok(kv.includes("profile") && !kv.includes("searchVectors"), kv.join());
+});

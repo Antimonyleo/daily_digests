@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { openStore, memoryAdapter } from "./store.mjs";
-import { loadDemoFeed, runReaderBrew, searchFetch, summarizerLine } from "./worker.mjs";
+import { keptPassageVectors, loadDemoFeed, runReaderBrew, SEARCH_VECTOR_DAYS, searchFetch, summarizerLine } from "./worker.mjs";
 import { createRealServices, toUiProfile, toStoredProfile, toStoredSettings, settingsFields, asPercentages,
   suggestTopicSpelling, checkApiConnection, parseConnectLink, API_KEY_SECRET } from "./real-services.mjs";
 import { checkServices, defaultProfile, DIGEST_EXTRAS } from "./services.mjs";
@@ -297,4 +297,28 @@ test("cards carry the brew's why-this-pick reasons and topic-term evidence", asy
   // Digests recorded before these extras existed keep the fallback.
   const old = toDigestItem(text, record, { key: "k1" });
   assert.deepEqual([old.whyShown, old.topicSupport, old.reasonLine], [[], null, ""]);
+});
+
+test("the personal searches' vectors are kept between brews, per vector space, for a while", async () => {
+  const store = openStore(memoryAdapter());
+  const day = 86400000;
+  let embedded = [];
+  const embed = async (texts) => { embedded.push(...texts); return texts.map((t) => Float32Array.from([t.length, 1])); };
+  const run = (texts, { now = NOW, tag = "m1" } = {}) => keptPassageVectors(texts, { store, tag, now, embed });
+  const first = await run(["alpha", "beta", "alpha"]);
+  assert.deepEqual(embedded, ["alpha", "beta"]);
+  assert.equal(first.vectors.length, 3);
+  assert.deepEqual(Array.from(first.vectors[2]), [5, 1]);
+  embedded = [];
+  const again = await run(["beta", "alpha", "gamma"], { now: NOW + day });
+  assert.deepEqual(embedded, ["gamma"]);
+  assert.deepEqual(again.vectors.map((v) => v[0]), [4, 5, 5]);
+  embedded = [];
+  await run(["alpha"], { tag: "m2", now: NOW + day });
+  assert.deepEqual(embedded, ["alpha"], "another model bundle embeds again");
+  embedded = [];
+  await run(["alpha", "beta"], { tag: "m2", now: NOW + (1 + SEARCH_VECTOR_DAYS + 1) * day });
+  assert.deepEqual(embedded, ["alpha", "beta"], "unused past SEARCH_VECTOR_DAYS");
+  const saved = await store.getValue("searchVectors");
+  assert.deepEqual(Object.keys(saved.entries).length, 2, "stale entries are dropped");
 });

@@ -23,7 +23,7 @@
 //                                                         store.recoveryCopies() lists them)
 //   store.reset()                                         "Start a fresh reading desk" (store.mjs)
 //   exportForApp(store) + appStateRequestBody(snapshot)   "Bring this reading desk to the app"
-import { STORES, STORE_SCHEMA_VERSION, isRecoveryName } from "./store.mjs";
+import { STORES, STORE_SCHEMA_VERSION, isLocalCacheName, isRecoveryName } from "./store.mjs";
 import { importOldSnapshot, loadSqlJs, parseSimpleYaml, OLD_SNAPSHOT_FORMAT, MAX_IMPORT_CHARACTERS } from "./import-old.mjs";
 
 export const BACKUP_FORMAT = "dailydigest-reader-v1";
@@ -83,7 +83,7 @@ function backupBody(dump, { includeCredentials, now }) {
   const stores = {};
   for (const name of Object.keys(STORES)) {
     let rows = dump[name] || [];
-    if (name === "kv") rows = rows.filter((r) => !isRecoveryName(r.name));
+    if (name === "kv") rows = rows.filter((r) => !isRecoveryName(r.name) && !isLocalCacheName(r.name));
     if (name === "secrets" && !includeCredentials) rows = [];
     if (name === "vectors") rows = rows.map((r) => ({ key: r.key, vec: encodeVector(r.vec) }));
     stores[name] = rows;
@@ -129,7 +129,7 @@ export async function rawRecoveryExport(store, { now = Date.now() } = {}) {
     const out = {};
     for (const [name, rows] of Object.entries(stores || {})) {
       out[name] = !Array.isArray(rows) ? rows : name === "vectors" ? tolerant(rows)
-        : name === "kv" ? rows.filter((r) => !isRecoveryName(r?.name)) : rows;
+        : name === "kv" ? rows.filter((r) => !isRecoveryName(r?.name) && !isLocalCacheName(r?.name)) : rows;
     }
     return out;
   };

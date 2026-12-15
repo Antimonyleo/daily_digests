@@ -123,6 +123,44 @@ const brewError = (kind, message, extra = {}) => Object.assign(new Error(message
 export const READER_SIGNATURE = JSON.stringify(["BAAI/bge-small-en-v1.5", "Represent this sentence for searching relevant passages: ", "", "browser-onnx"]);
 export const READER_CACHE = "readerCache"; // kv: {key, reader}
 
+// The personal searches' passage vectors, kept between brews: the searches
+// return mostly the same papers for days, and each costs this device about a
+// second to embed. Keyed by a hash of the exact passage text, tied to the
+// vector space (READER_SIGNATURE plus the model bundle), forgotten after
+// SEARCH_VECTOR_DAYS without use and capped at SEARCH_VECTOR_MAX entries.
+export const SEARCH_VECTORS = "searchVectors"; // kv: {tag, entries: {hash: {vec, at}}}
+export const SEARCH_VECTOR_DAYS = 15;
+export const SEARCH_VECTOR_MAX = 4000;
+
+async function textHash(text) {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// embedPassages through the kept vectors: only texts never embedded (or not
+// used for SEARCH_VECTOR_DAYS) reach embed(), which loads the model on demand.
+export async function keptPassageVectors(texts, { store, tag, now, embed }) {
+  const saved = await store.getValue(SEARCH_VECTORS, null);
+  const entries = saved?.tag === tag ? { ...saved.entries } : {};
+  const cutoff = now - SEARCH_VECTOR_DAYS * 86400000;
+  const hashes = await Promise.all(texts.map(textHash));
+  const missing = new Map();
+  const usable = (e) => e?.at >= cutoff && e.vec instanceof Float32Array && e.vec.length > 0;
+  hashes.forEach((h, i) => { if (!usable(entries[h]) && !missing.has(h)) missing.set(h, texts[i]); });
+  if (missing.size) {
+    const fresh = await embed([...missing.values()]);
+    [...missing.keys()].forEach((h, i) => { entries[h] = { vec: Float32Array.from(fresh[i]), at: now }; });
+  }
+  for (const h of hashes) entries[h].at = now;
+  const kept = Object.entries(entries).filter(([, e]) => usable(e))
+    .sort((a, b) => b[1].at - a[1].at).slice(0, SEARCH_VECTOR_MAX);
+  const vectors = hashes.map((h) => entries[h].vec);
+  try {
+    await store.setValue(SEARCH_VECTORS, { tag, entries: Object.fromEntries(kept) });
+  } catch { /* a full store only costs the next brew the embedding again */ }
+  return { vectors, embedded: missing.size };
+}
+
 // The searches' requests, minus what a page may not set: browsers refuse a
 // User-Agent header (and a CORS preflight would fail on it).
 export function searchFetch(fetchImpl) {
@@ -240,7 +278,10 @@ export async function runReaderBrew(input, progress, deps) {
     if (found.items.length) {
       progress("ingest", `Comparing ${found.items.length} papers from your own searches…`, 0.45);
       deps.onEmbedding?.("papers");
-      const records = await searches.personalRecords(found.items, { now, specs, embedPassages: (await model()).embedPassages });
+      const embedPassages = async (texts) => (await keptPassageVectors(texts, { store, now,
+        tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
+        embed: async (missing) => (await model()).embedPassages(missing) })).vectors;
+      const records = await searches.personalRecords(found.items, { now, specs, embedPassages });
       loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
       brewFeed = searches.mergePersonal(feed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
     }
@@ -327,7 +368,7 @@ if (inWorker) {
         const controller = new AbortController();
         let embedding = "papers";
         result = await runReaderBrew(input, progress, {
-          store, searches, text, feedBase: info.feed, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
+          store, searches, text, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
           cancelled: () => { if (cancelled.has(id)) controller.abort(); return cancelled.has(id); },
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
