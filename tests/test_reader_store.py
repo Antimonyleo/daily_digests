@@ -531,3 +531,71 @@ def test_real_sqljs_reads_the_old_desk_and_writes_the_apps(monkeypatch, tmp_path
     connection = sqlite3.connect(created)
     assert connection.execute("SELECT v, s FROM t").fetchall() == [(bytes([1, 2, 255]), "ü")]
     connection.close()
+
+
+WAL_SQLJS = REAL_SQLJS.split("const db = await sqlJsOpenDatabase")[0].replace(
+    "import { sqlJsOpenDatabase, readOldTables, SQLJS } from './reader/import-old.mjs';",
+    "import { sqlJsOpenDatabase, readOldTables, SQLJS, applyWal } from './reader/import-old.mjs';") + """
+const out = {};
+for (const name of process.env.PAIRS.split(',')) {
+  const db = await sqlJsOpenDatabase(applyWal(readFileSync(name + '/digest.db'), readFileSync(name + '/digest.db-wal')), options);
+  out[name] = JSON.parse(JSON.stringify(readOldTables(db),
+    (k, v) => v instanceof Uint8Array ? { $base64: Buffer.from(v).toString('base64') } : v));
+  db.close();
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _recovered(pair: Path) -> dict:
+    """What SQLite itself reads from a database and its WAL (on a copy)."""
+    copy = pair.parent / (pair.name + "-sqlite")
+    shutil.copytree(pair, copy)
+    return dump_tables(copy / "digest.db")
+
+
+def test_old_desk_changes_still_in_the_wal_come_over(monkeypatch, tmp_path):
+    """The old site's snapshot carries digest.db-wal; its newest commits live only there."""
+    generate(monkeypatch, tmp_path)
+    source = Path(os.environ["DB_PATH"])
+    live = tmp_path / "live"
+    live.mkdir()
+    shutil.copy(source, live / "digest.db")
+    connection = sqlite3.connect(live / "digest.db", isolation_level=None)
+    assert connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    connection.execute("PRAGMA wal_autocheckpoint=0")
+    first = connection.execute("SELECT min(id) FROM items").fetchone()[0]
+    connection.execute("UPDATE items SET title = title || ' (changed in the WAL)'")
+    connection.execute("DELETE FROM bookmarks")
+    # Grow the file past its old size: pages that exist only in the WAL.
+    connection.execute("UPDATE items SET abstract = abstract || ? WHERE id = ?", ("x" * 50_000, first))
+    connection.execute("DELETE FROM known_items")
+    pairs = {}
+    for name, cut in (("whole", 0), ("torn", 100)):
+        pair = tmp_path / name
+        pair.mkdir()
+        shutil.copy(live / "digest.db", pair / "digest.db")
+        wal = (live / "digest.db-wal").read_bytes()
+        (pair / "digest.db-wal").write_bytes(wal[:len(wal) - cut] if cut else wal)
+        pairs[name] = pair
+    connection.close()
+    # The database file alone (on its own copy: opening a pair checkpoints it).
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(pairs["whole"] / "digest.db", alone / "digest.db")
+    plain = dump_tables(alone / "digest.db")
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "--input-type=module", "-e", WAL_SQLJS], cwd=ROOT, capture_output=True, text=True,
+                            timeout=120, check=False,
+                            env={**os.environ, "PAIRS": ",".join(str(p) for p in pairs.values())})
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    whole, torn = (_recovered(pairs[name]) for name in ("whole", "torn"))
+    assert out[str(pairs["whole"])] == whole
+    assert whole != plain and not whole["bookmarks"] and plain["bookmarks"]
+    assert all(row["title"].endswith("(changed in the WAL)") for row in whole["items"])
+    # A torn last frame loses only the transaction it belonged to, as in SQLite.
+    assert out[str(pairs["torn"])] == torn
+    assert torn["bookmarks"] == [] and torn["known_items"], "the last commit (known_items) is the torn one"

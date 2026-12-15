@@ -147,6 +147,54 @@ export function loadSqlJs({ base = globalThis.location?.href, document = globalT
   return sqlJsPromise;
 }
 
+// ---- The old desk's write-ahead log ------------------------------------------
+// The old site keeps digest.db in WAL mode, and its snapshot carries
+// data/digest.db-wal beside it: the newest brew, ratings and saves live only in
+// the WAL until a checkpoint. sql.js cannot read a WAL, so fold every committed
+// frame into the database image first, as SQLite's own recovery would, and mark
+// the image rollback-mode. Frames count only while their salts match the WAL
+// header and the running checksum holds; anything after the last valid commit
+// frame (a torn write) is ignored.
+export function applyWal(dbBytes, walBytes) {
+  if (!walBytes || walBytes.length < 32) return dbBytes;
+  const wal = new DataView(walBytes.buffer, walBytes.byteOffset, walBytes.byteLength);
+  const magic = wal.getUint32(0);
+  if (magic !== 0x377f0682 && magic !== 0x377f0683) return dbBytes;
+  const bigEndian = magic === 0x377f0683;
+  const pageSize = wal.getUint32(8) === 1 ? 65536 : wal.getUint32(8);
+  if (pageSize < 512 || pageSize > 65536 || (pageSize & (pageSize - 1))) return dbBytes;
+  const salt1 = wal.getUint32(16), salt2 = wal.getUint32(20);
+  let s0 = 0, s1 = 0;
+  const sum = (offset, length) => {
+    for (let i = offset; i < offset + length; i += 8) {
+      s0 = (s0 + wal.getUint32(i, !bigEndian) + s1) >>> 0;
+      s1 = (s1 + wal.getUint32(i + 4, !bigEndian) + s0) >>> 0;
+    }
+  };
+  sum(0, 24);
+  if (s0 !== wal.getUint32(24) || s1 !== wal.getUint32(28)) return dbBytes;
+  const frameSize = 24 + pageSize;
+  const pending = new Map();
+  let committed = null, dbPages = 0;
+  for (let at = 32; at + frameSize <= walBytes.length; at += frameSize) {
+    if (wal.getUint32(at + 8) !== salt1 || wal.getUint32(at + 12) !== salt2) break;
+    sum(at, 8);
+    sum(at + 24, pageSize);
+    if (s0 !== wal.getUint32(at + 16) || s1 !== wal.getUint32(at + 20)) break;
+    pending.set(wal.getUint32(at), at + 24);
+    const commitSize = wal.getUint32(at + 4);
+    if (commitSize) { committed = new Map(pending); dbPages = commitSize; }
+  }
+  if (!committed) return dbBytes;
+  const out = new Uint8Array(dbPages * pageSize);
+  out.set(dbBytes.subarray(0, Math.min(dbBytes.length, out.length)));
+  for (const [page, offset] of committed) {
+    if (page >= 1 && page <= dbPages) out.set(walBytes.subarray(offset, offset + pageSize), (page - 1) * pageSize);
+  }
+  out[18] = 1; out[19] = 1; // rollback journal: no WAL is expected beside this image
+  return out;
+}
+
 // The real openDatabase: rows as plain objects, BLOBs as Uint8Array.
 export async function sqlJsOpenDatabase(bytes, options) {
   const SQL = await loadSqlJs(options);
@@ -902,7 +950,7 @@ export async function convertOldDesk(tables, files, { feedItems = [], vectorMode
   const carried = {};
   for (const name of ["data/opportunities.yaml", "data/sources.local.yaml"]) if (text(name) != null) carried[name] = text(name);
   if (Object.keys(carried).length) out.kv.push({ name: "carriedFiles", value: carried });
-  const otherFiles = [...files.keys()].filter((n) => !["data/digest.db", "data/profile.yaml", "data/ui_prefs.json", ".env",
+  const otherFiles = [...files.keys()].filter((n) => !["data/digest.db", "data/digest.db-wal", "data/digest.db-shm", "data/profile.yaml", "data/ui_prefs.json", ".env",
     "data/vote_reasons.json", ...Object.keys(carried)].includes(n));
   if (otherFiles.length) report.keptBehind = otherFiles;
 
@@ -944,7 +992,7 @@ export async function importOldSnapshot(store, payload, { openDatabase = sqlJsOp
     error.code = "reader-not-empty";
     throw error;
   }
-  const db = await openDatabase(decoded.files.get("data/digest.db"));
+  const db = await openDatabase(applyWal(decoded.files.get("data/digest.db"), decoded.files.get("data/digest.db-wal")));
   let tables;
   try { tables = readOldTables(db); } finally { db.close?.(); }
   const { stores, report } = await convertOldDesk(tables, decoded.files, { feedItems, vectorModels, now });
