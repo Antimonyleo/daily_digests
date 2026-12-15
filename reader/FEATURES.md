@@ -228,5 +228,5 @@ Tests that pin the old wording and must change when the reader replaces `browser
 
 - [x] A reader page served cross-origin isolated by the previous website's service worker (its scope covers reader/) reloads once under the reader's own worker; otherwise the first brew failed with `The brewing worker stopped: unknown error` (worker script `ERR_BLOCKED_BY_RESPONSE`).
 - [x] As the old site: status `Saved in this profile`; `N of M` filter count; no empty tab strip, so the date picker sits left; `edition-previous` link; `save-state saved` on rated cards; no first-visit Guide cue once a desk exists.
-- [ ] `Why this pick?` signals (`Strong topic match; Reliable source; Fresh development`) and the signal line `Topic terms found in the supplied text.`. Not done: the reader's brew does not produce `why_shown` or `topic_support` (digest.mjs), so the page shows the old fallback sentence.
+- [x] `Why this pick?` signals (`Strong topic match; Reliable source; Fresh development`) and the signal line `Topic terms found in the supplied text.`: digest.mjs returns the brew's `why_shown` and `topic_support`. Not ported: the `_reason_tags` fallback for a card with no interest match and no reasons, where the reader shows no signal line.
 
