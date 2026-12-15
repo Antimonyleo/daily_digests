@@ -482,3 +482,52 @@ def test_bring_over_reads_back_as_the_same_desk(monkeypatch, tmp_path):
         assert set(v["reasons"]) <= set(seen["votes"][k]["reasons"])
     # Papers nobody rated, saved or saw stay behind.
     assert "gl-14" not in ids
+
+
+REAL_SQLJS = """
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { sqlJsOpenDatabase, readOldTables, SQLJS } from './reader/import-old.mjs';
+import { sqlJsCreateDatabase } from './reader/backup.mjs';
+// The page adds a <script> tag; here the same file runs as a classic script
+// (in node, sql.js reaches for require and __dirname; a browser never does).
+globalThis.require = createRequire(import.meta.url);
+globalThis.__dirname = process.cwd();
+const document = { createElement: () => ({}), head: { append(script) {
+  const path = new URL(script.src).pathname;
+  if (script.integrity !== SQLJS.scriptIntegrity) throw new Error('script loaded without its pin');
+  vm.runInThisContext(readFileSync(path, 'utf8'), { filename: path });
+  script.onload();
+} } };
+const fetcher = async (url) => { const b = readFileSync(new URL(url).pathname);
+  return { ok: true, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; };
+const options = { base: new URL('file://' + process.cwd() + '/reader/').href, document, fetcher, crypto: webcrypto };
+const db = await sqlJsOpenDatabase(readFileSync(process.env.OLD_DB), options);
+const tables = readOldTables(db);
+db.close();
+const bytes = await sqlJsCreateDatabase([['CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB, s TEXT)', []],
+  ['INSERT INTO t (v, s) VALUES (?, ?)', [new Uint8Array([1, 2, 255]), 'ü']]], options);
+const out = JSON.stringify(tables, (k, v) => v instanceof Uint8Array ? { $base64: Buffer.from(v).toString('base64') } : v);
+console.log(JSON.stringify({ tables: JSON.parse(out), created: Buffer.from(bytes).toString('base64') }));
+"""
+
+
+def test_real_sqljs_reads_the_old_desk_and_writes_the_apps(monkeypatch, tmp_path):
+    """The vendored, pinned sql.js reads every table as sqlite3 does."""
+    generate(monkeypatch, tmp_path)
+    expected = dump_tables(os.environ["DB_PATH"])
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "--input-type=module", "-e", REAL_SQLJS], cwd=ROOT, capture_output=True,
+                            text=True, timeout=120, check=False, env={**os.environ, "OLD_DB": os.environ["DB_PATH"]})
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["tables"] == expected
+    created = tmp_path / "created.db"
+    created.write_bytes(base64.b64decode(out["created"]))
+    connection = sqlite3.connect(created)
+    assert connection.execute("SELECT v, s FROM t").fetchall() == [(bytes([1, 2, 255]), "ü")]
+    connection.close()

@@ -112,11 +112,12 @@ export function decodeOldSnapshot(payload, { enforceLimits = true } = {}) {
 // must copy both files beside the reader and fill in the hashes below; until
 // then the importer refuses to load anything.
 export const SQLJS = Object.freeze({
-  version: "1.13.0",
+  // npm sql.js 1.17.0 (MIT), tarball sha512-HNdo5+2eSTEm7iLcfXUd2mjZX3Oe+5mJ0uDgIpirS7gSLHhZIw9kWDWxNcDVeFGEIBxJlkgo525g0CZJoH8GgA==
+  version: "1.17.0",
   script: "vendor/sql.js/sql-wasm.js",
   wasm: "vendor/sql.js/sql-wasm.wasm",
-  scriptIntegrity: null, // "sha384-..." of sql-wasm.js, enforced by the browser (SRI)
-  wasmSha256: null, // hex SHA-256 of sql-wasm.wasm, checked before compiling
+  scriptIntegrity: "sha384-o9sSRwR4Uvda2Zu4YdRBgsSybZmTPOsq8vagmU5DPs+UOjuqhOnaUwUfH0sTimHM", // enforced by the browser (SRI)
+  wasmSha256: "6918fd54c1192011b85af0365a819411285bb5579b9ae6a7308778a1750a2765", // checked before compiling
 });
 
 let sqlJsPromise = null;
