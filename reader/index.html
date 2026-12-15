@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-page="startup">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#256f52">
+  <title>DailyDigest</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="icon" href="../browser/app-icon.svg" type="image/svg+xml">
+  <script>
+    // Theme before first paint (same keys as the old site).
+    (() => {
+      const pick = (k) => { try { return localStorage.getItem(`dailydigest-${k}`) || ""; } catch (_) { return ""; } };
+      const theme = pick("theme");
+      document.documentElement.dataset.theme = theme === "dark" || theme === "light" ? theme
+        : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.display = pick("display") === "compact" ? "compact" : "comfortable";
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#page-content">Skip to content</a>
+  <header class="browser-bar shell">
+    <p class="browser-status"><span id="status">Opening your reading desk…</span></p>
+    <span id="announcements" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
+    <button id="app-connected" class="app-connected" type="button" hidden>App connected</button>
+    <button id="open-guide" type="button" disabled>Guide</button>
+    <div class="more-menu">
+      <button id="open-more" type="button" aria-expanded="false" aria-controls="more-menu" disabled>More<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      <div id="more-menu" class="more-menu-panel" hidden>
+        <p class="more-menu-note">Saved in this browser profile. Other browsers and devices keep separate copies.</p>
+        <button id="open-backup" type="button" disabled>Backup &amp; transfer</button>
+        <button id="open-restore" type="button" disabled>Restore backup</button>
+        <button id="open-desktop-app" type="button">Desktop app</button>
+      </div>
+    </div>
+    <span id="storage-warning" class="storage-warning" role="alert" hidden></span>
+  </header>
+  <aside id="release-notice" class="release-notice shell" role="status" hidden><span id="release-message">A new version of DailyDigest is ready.</span> <button id="release-reload" type="button">Update now</button><button id="release-dismiss" type="button">Later</button><div id="release-notes" class="release-notes" hidden></div></aside>
+  <aside id="backup-reminder" class="backup-reminder shell" role="status" hidden><span id="backup-reminder-text"></span> <button id="backup-reminder-open" type="button">Backup &amp; transfer</button><button id="backup-reminder-dismiss" type="button">Later</button></aside>
+
+  <main id="startup" class="shell" aria-labelledby="startup-title">
+    <p class="eyebrow">DailyDigest in your browser</p>
+    <div id="tab-wait-actions" hidden>
+      <p id="tab-wait-text"></p>
+      <button id="use-this-tab" type="button">Use this tab instead</button>
+    </div>
+    <div class="tea-cup" aria-hidden="true"><span class="steam s1"></span><span class="steam s2"></span><span class="steam s3"></span><span class="cup-bowl"></span><span class="cup-handle"></span></div>
+    <h1 id="startup-title">Putting the kettle on…</h1>
+    <p>Find relevant new papers, save what matters, and shape your next digest with ratings. <a id="open-example" href="../browser/example.html">See an example digest</a>.</p>
+    <p>This browser stores your profile, ratings and saved papers. Setup can send an edited topic to PubMed for spelling. Brewing searches sources including PubMed and OpenAlex with your topics.</p>
+    <form id="startup-topics-form" hidden>
+      <label for="startup-topics">What would you like to read about?</label>
+      <textarea id="startup-topics" rows="3" maxlength="1800" placeholder="Induced proximity&#10;Asymmetric catalysis&#10;RNA delivery" aria-describedby="startup-topics-hint"></textarea>
+      <p id="startup-topics-hint">Start with two or three topics, one per line (up to ten). This draft stays in this tab. You can adjust priorities in Setup.</p>
+      <button type="submit" id="startup-topics-continue">Continue with these topics</button>
+      <p id="startup-topics-message" role="status"></p>
+      <p class="startup-restore">Used DailyDigest in another browser or at another address? That data stays there until you bring a backup over. <button type="button" id="startup-restore">Restore a backup instead</button></p>
+    </form>
+    <ol id="startup-stages" aria-label="Opening steps"><li data-startup-stage="data">Opening your saved reading</li><li data-startup-stage="ready">Ready to read</li></ol>
+    <div class="desk-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+    <p id="startup-status">Warming up your reading desk. A fresh cup is on its way.</p>
+    <button id="retry" hidden type="button">Retry startup</button>
+  </main>
+
+  <div id="desk" hidden></div>
+
+  <aside id="app-error" class="app-error shell" role="alert" hidden>
+    <p id="app-error-message"></p>
+    <button id="reload-app" type="button">Reload app</button>
+    <button id="dismiss-error" type="button">Dismiss</button>
+  </aside>
+  <aside id="transfer-notice" class="app-error shell" role="status" hidden>
+    <p id="transfer-message"></p>
+    <button id="dismiss-transfer" type="button">Dismiss</button>
+  </aside>
+  <p id="restore-progress" class="storage-consent shell" role="status" hidden></p>
+
+  <details class="app-utilities" id="display-menu">
+    <summary class="app-utility" aria-label="Display" id="display-menu-toggle" aria-controls="display-options">Display</summary>
+    <div class="app-display-options" id="display-options" role="group" aria-label="Display preferences">
+      <button class="app-utility" id="theme-toggle" type="button" aria-label="Night theme" aria-pressed="false">Night theme</button>
+      <button class="app-utility" id="display-toggle" type="button" aria-label="Compact view" aria-pressed="false" title="Fit more recommendations on screen" hidden>Compact view</button>
+    </div>
+  </details>
+  <button class="app-utility back-to-top" id="back-to-top" type="button" aria-label="Back to top" hidden>↑ Top</button>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="example-dialog" class="shell" aria-label="Example digest">
+    <form method="dialog"><button type="submit" autofocus>Back to my topics</button></form>
+  </dialog>
+
+  <dialog id="quick-guide" class="shell" aria-labelledby="quick-guide-title">
+    <button id="close-guide" type="button">Back to reading</button>
+    <p id="guide-position" class="eyebrow"></p>
+    <section data-guide-step>
+      <h1 id="quick-guide-title" tabindex="-1">Start with your interests</h1>
+      <p>Add a few research topics, or load an example and edit it. Under Other names, add abbreviations and synonyms. Priorities are optional; if you set them, they add up to 100%.</p>
+      <p>Then brew. Brewing runs on this device, so keep the tab open until it finishes. Choose a size first: Standard shows up to 15 picks, Short about five, Full every qualified pick.</p>
+    </section>
+    <section data-guide-step hidden>
+      <h1 tabindex="-1">Make the digest yours</h1>
+      <p>Rate papers so DailyDigest learns what helps you, and save the ones you want to come back to. Each pick shows which of your topics it matched. For a paper you already know, choose Hmmm, then Not new to me.</p>
+      <p>Earlier digests stay available from the date picker. The source check at the end of each digest shows which sources answered and how fresh their data is.</p>
+    </section>
+    <section data-guide-step hidden>
+      <h1 tabindex="-1">Keep a copy you can restore</h1>
+      <p>Your data saves automatically, but only in this browser profile. There is no account, and nothing syncs between browsers or devices.</p>
+      <p>To move, download a backup here and restore it in the other browser. Restoring replaces what is there; it does not merge. Backups leave out API keys and passwords unless you include them.</p>
+      <button type="button" data-guide-action="backup">Backup &amp; transfer</button>
+    </section>
+    <section data-guide-step hidden>
+      <h1 tabindex="-1">Optional tools</h1>
+      <p><strong>Desktop app.</strong> A web page can’t run programs on your computer or brew after you close it. The free desktop app can, and this page can use it for summaries once connected. You don’t need it to read here.</p>
+      <button type="button" data-guide-action="companion">Desktop app</button>
+    </section>
+    <nav class="guide-navigation" aria-label="Quick guide"><button id="guide-previous" type="button">Previous</button><button id="guide-next" type="button">Next</button><button id="guide-finish" type="button" hidden>Done</button></nav>
+  </dialog>
+
+  <dialog id="data-settings" class="shell" aria-labelledby="data-settings-title">
+    <button id="close-data-settings" type="button">Back to reading</button>
+    <h1 id="data-settings-title">Backup &amp; transfer</h1>
+    <p class="storage-location">Saved in this browser profile. Other profiles and browsers have separate data. DailyDigest has no account sync.</p>
+    <div class="device-sections">
+      <details id="browser-data-menu" open>
+        <summary>Backup &amp; transfer</summary>
+        <div class="data-tools">
+          <p>This browser profile saves your interests, ratings, saved papers and reading history. Download a backup before changing browsers, profiles or devices, or clearing browser data.</p>
+          <button id="export" type="button">Download backup</button>
+          <label class="file-button">Restore backup<input id="import" type="file" accept="application/json,.json"></label>
+          <p id="backup-status">No backup export recorded on this device.</p>
+          <p>To move devices: download here, open DailyDigest there, then restore that file. Download a backup of the destination first if it has anything you want to keep. Restoring replaces this reading desk; it does not merge changes. Keep the file private.</p>
+          <details><summary>More about storage</summary><p>Other sites under this github.io address share this browser’s storage. Give each person their own browser profile.</p>
+            <p id="storage-status" role="status">Checking storage protection…</p>
+            <p>Your browser decides where this data lives and may clear it when disk space runs low. Protecting storage makes that less likely; a downloaded backup is the only copy you fully control.</p>
+            <p id="storage-usage"></p>
+            <button id="protect-storage" type="button">Protect browser storage</button>
+            <label><input id="include-credentials" type="checkbox"> Include saved API keys and credentials in backup</label>
+            <p>Without this, you set up any summary provider again after restoring on another device.</p>
+          </details>
+        </div>
+      </details>
+      <details id="companion-menu">
+        <summary>Desktop app</summary>
+        <div class="data-tools">
+          <p id="companion-status" role="status">Not connected.</p>
+          <p id="companion-get"><a href="../browser/desktop-app.html" target="_blank" rel="noopener">What it adds, and how to install it</a></p>
+          <div id="companion-connected" class="companion-actions" hidden>
+            <button id="companion-push" type="button">Bring this reading desk to the app</button>
+            <button id="companion-disconnect" type="button">Disconnect</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </dialog>
+
+  <dialog id="restore-confirmation" class="shell" aria-labelledby="restore-title" aria-describedby="restore-description">
+    <h2 id="restore-title">Restore saved data?</h2>
+    <p id="restore-description"></p>
+    <p>Your current data will be kept as a recovery copy in this browser. Up to three copies are retained. Raw recovery downloads may contain credentials.</p>
+    <button id="restore-cancel" type="button" autofocus>Cancel</button>
+    <button id="restore-proceed" type="button">Restore</button>
+  </dialog>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

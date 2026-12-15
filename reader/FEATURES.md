@@ -1,0 +1,218 @@
+# Reader phase-1 acceptance checklist
+
+This checklist covers the plain-JS website reader (`reader/index.html` + `app.mjs`). It replaces the
+Pyodide shell (`browser/`) and the server-rendered pages (`templates/`). Every entry names
+where the feature lives in the old code and the wording that tests pin, and carries one of
+these marks:
+
+- `[x]` covered. It works in the demo (`index.html?demo`) and is checked by
+  `reader/app.test.mjs` or the browser drive.
+- `[~]` partly covered. The note says what is missing.
+- `[ ]` not yet. The data or module it needs is missing; the note says which.
+
+Old-code keys:
+- `D` = templates/digest_web.html.j2
+- `F` = _feedback_controls.html.j2
+- `S` = saved.html.j2
+- `R` = run.html.j2
+- `T` = setup.html.j2
+- `B` = _base.html.j2
+- `RS` = reading_study.html.j2
+- `W` = src/dailydigest/web.py
+- `idx` / `app` = browser/index.html / browser/app.mjs
+
+Wording is kept verbatim unless it appears under "Deliberate wording changes".
+
+## Shell (browser/index.html, browser/app.mjs)
+
+- [x] Single bar with a status line (`Opening your reading desk…`, then `Saved in this browser profile`). Live region `#announcements`. (idx:15-32)
+- [x] `Guide` button with the first-run accent until the guide has been closed once. (guide.mjs:18-34)
+- [x] `More` menu, with the note `Saved in this browser profile. Other browsers and devices keep separate copies.` Items: `Backup & transfer`, `Restore backup`, `Desktop app`. Arrow keys, Escape and outside click work; focus returns to More. (idx:21-30, app:597-622)
+- [x] Skip link `Skip to content`, plus `Skip to recommendations` on the digest. (B:169, D:504)
+- [x] Display menu with `Night theme` and `Compact view`. Compact view appears only on the digest. On/Off badges; localStorage keys `dailydigest-theme` and `dailydigest-display`; `prefers-color-scheme` fallback; Escape and outside click close it. (B:178-222)
+- [x] `↑ Top` button, aria-label `Back to top`, shown after one screen of scrolling. (B:188)
+- [x] Toast `#toast` (role=status), 2.2 s. (D:960)
+- [x] Error panel `#app-error` with `Reload app` and `Dismiss`. The status shows `Action needs attention`. (idx:73-77)
+- [x] Document titles follow the page, e.g. `Set up DailyDigest · DailyDigest`. (app:969)
+- [ ] `Install` button and PWA manifest/service worker. Needs a reader manifest and service worker. (idx:18, sw.js)
+- [x] `App connected` state is folded into More → Desktop app status (`Not connected.` / connected text).
+- [ ] Print stylesheet (hides controls, expands `<details>`). The old rules are in style.css but have not been checked in print preview.
+
+### Startup and first visit
+- [x] Eyebrow `DailyDigest in your browser`, heading `Putting the kettle on…`, intro with the `See an example digest` link, and the privacy line. (idx:34-42)
+- [x] Topic draft labelled `What would you like to read about?`. Placeholder `Induced proximity / Asymmetric catalysis / RNA delivery`; hint `Start with two or three topics, one per line (up to ten). …`; button `Continue with these topics`. (idx:43-50)
+- [x] Draft validation: `Use up to ten topics, each at most 160 characters. Adjust percentages on the next page.` (app:675-677; `parseTopicDraft` test)
+- [x] The draft persists in sessionStorage and reaches Setup as topic rows. (app:661-671, 975-989; browser drive)
+- [x] `Ready. Continue to review your topics before saving.` (app:1404)
+- [x] `Restore a backup instead`. (idx:49)
+- [x] Example dialog `Example digest` with `Back to my topics`; focus returns to the draft. (idx:63-66)
+- [x] Startup status `Warming up your reading desk. A fresh cup is on its way.` (idx:54)
+- [~] Startup stages list. `Loading the app` is dropped (no app download); `Opening your saved reading` / `Setting up your reading` and `Ready to read` remain. Pinned by shell-bar.test.mjs:28, which must be updated.
+- [ ] `Keeping these topics while the reading desk opens…`. Not needed: the desk opens instantly.
+
+### Startup errors and recovery
+- [x] `Couldn't open your reading desk` with `Retry startup`. (app:1024-1032)
+- [ ] Recovery tools: `Download original data` (dailydigest-raw-recovery.json) and `Start a fresh reading desk`. The confirmation dialog `Restore saved data?` / `Start fresh?` exists, but these two actions need store.mjs raw export and reset. (idx:56-61)
+- [~] Restore confirmation `Your current data will be kept as a recovery copy in this browser. Up to three copies are retained.` The text is present; the real store must keep those copies.
+- [x] Honest error when the page is opened without services: kind `unavailable` (`connectServices` test).
+
+### Multi-tab handoff (app:1047-1730, tab-handoff.mjs)
+- [x] Second tab shows `DailyDigest is open in another tab` with `Use this tab instead`; Web Locks `dailydigest-reader-desk` plus BroadcastChannel.
+- [x] Owner refuses with `Save the unsaved settings in the other tab before switching, or leave its Settings page.` / `Finish or stop the brew in the other tab, then try switching again.`
+- [x] Moved: `Reading desk moved to another tab`.
+- [~] `Saving changes before switching tabs…`. The reader saves on every action, so this status is never shown.
+- [ ] Two real tabs not yet driven in a browser.
+
+### Backup reminder, storage, restore
+- [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Text `Keep a copy of your reading desk before switching browsers or profiles. Download a backup or link a backup file.` plus `Backup & transfer` / `Later`. (`backupReminderDue` test; app:1598-1602)
+- [x] No reminder right after the first brew (first-open clock).
+- [x] Backup & transfer dialog: `Back to reading`, note `… DailyDigest has no account sync.`, `Download backup`, `Restore backup`, `No backup export recorded on this device.` / last-export line, `More about storage`, `Include saved API keys and credentials in backup`. (idx:115-180)
+- [x] Restore confirmation `Replace this browser's interests, ratings, saved papers and reading history with this backup? Changes from different browsers are not merged.`; progress `Checking and restoring your backup… Keep this tab open.`; failure `Backup import failed: …`; size limit `Backup exceeds the 128 MB restore limit.`
+- [x] Credentials notice after restore: `This portable backup excluded credentials. …`
+- [~] Wording for a newer-format or unsupported backup (`This backup comes from a newer version of DailyDigest. …` / `Unsupported DailyDigest backup format.`) belongs to backup.mjs `validateBackup`. The page shows whatever message the service throws.
+- [~] `Protect browser storage` button and results (`Persistent storage granted. …`). Wired to `services.protectStorage`. The demo returns "cannot request", and the automatic quiet `persist()` after the first brew is not yet done.
+- [x] Storage failure banner `#storage-warning` and status `Storage needs attention. Open More, then Backup & transfer to save your changes.` (kind `storage`)
+- [ ] Linked backup file ("A copy in your own folder"), with automatic copies. Needs the File System Access wiring from linked-backup.mjs. (idx:161-169)
+- [ ] `Download previous recovery copy`. Needs the store's recovery copies.
+
+### Release notice (app:838-919)
+- [x] After an update: `DailyDigest was updated. Here's what's new.`, notes, `Got it`; the first visit is silent. Try it with `index.html?demo&release`.
+- [ ] `A new version of DailyDigest is ready.` / `Update now` / `Later` polling of the build manifest. The markup exists; it needs a published reader manifest to poll.
+
+### Other notices
+- [ ] Source-freshness notice (`Some public sources were last collected N hours ago…`). Needs `feedGeneratedAt` from feed.mjs, which the worker already returns; only the page wiring is missing. (idx:82)
+- [ ] Interruption notice (`The previous brew was interrupted …`). Barely applies, since the brew now takes seconds and nothing is published until it ends. (idx:84)
+
+### Desktop app (idx:115-188, desktop-app.html)
+- [x] Section `Desktop app`, link `What it adds, and how to install it` to ../browser/desktop-app.html, status `Not connected.`
+- [~] Connected state with `Bring this reading desk to the app` / `Disconnect` and their confirm and status texts. The UI is wired to `companionConnect`, `companionPush` and `companionDisconnect`. The demo stubs report "not connected", and backup.mjs `exportForApp` is the real payload.
+- [ ] `#connect=` link parsing and key handling (app:97-107). Needs the companion services.
+
+## Digest page (D, W:2095-2277)
+
+- [x] Greeting `{phrase}[, Name]`: `You’re up early` / `Good morning` / `Good afternoon` / `Good evening`, then `Time for another cup`, `Enjoying the deep dive`, `Lovely to see you again`, `Back for another discovery` / `Good to see you again`. Visits are stored in `dailydigest-reading-visits` with a 30-minute gap. (G; `greetingPhrase` and `recordVisit` tests)
+- [x] Toolbar: size select `Choose digest size` with Full / Standard / Short and the hints `Every qualified pick` / `Up to 15 best picks` / `5 research picks + 1 from each other section`; `Brew`, at least 48 px tall; `Saved` left of `Settings`. (D:515-527; browser drive)
+- [x] Reading-progress bar `Digest reading progress`, `N% of digest read`. (D:505-508, 981-1013)
+- [x] Contents nav `In this digest`: section tabs `{Title} <span>{n}</span>` with aria-current; a tab opens and focuses its section. (D:539-552)
+- [x] Past digests: `Previous` (rel=prev, `Previous digest`) and select `Choose digest date` with `Mon D · Today` labels; a missing id shows `That digest is no longer saved. Showing today’s reading desk.` (D:544-548; browser drive)
+- [x] Search `Search this digest` (text plus every DOI form); chips `All` / `Top picks` / `Unrated`; `Filters` with `All topics` (`Topics not recorded` when empty), `Published journals` / `Preprints` / `AI / CS`; `{shown} of {total}`; URL state q/topic/source/status; `No items match this view.` (D:553-574; `itemMatches` and `doiFromQuery` tests)
+- [x] Unrated keeps a rated card until `Done rating`. (D:1405; browser drive)
+- [~] Top picks. `topPick` is about 30% of each section with a minimum of 1, computed in demo-services from pick order; the real services must set the same flag.
+- [x] Empty states: `No digest has been brewed today.` + `Use the brew button to fetch fresh sources and watch progress live.` + `Open latest saved digest · {date}`; `A digest was brewed for {today|id}, but no matching items were found.` + `Adjust section sizes or profile terms in Settings, then brew again.` (D:585-595)
+- [x] Sections as `<details class="section-block">`, first one open, with titles Research / Industry / AI Tools & Methods / Clinical & Regulatory / World. Sections switched off in Settings are hidden today but shown in archives. (display.py:67-86)
+- [x] `Copy section for AI` (visible items only). (D:603)
+- [~] Footer: `Your reading history and ratings are saved locally.` is shown. `{N} sources were unavailable in the latest check.` + `See source coverage` is shown when `sourceCheck` reports failures.
+- [x] Name prompt `First name`, `What should DailyDigest call you?`, `Save`. (D:823-832)
+- [x] Keyboard: j/k, 1–4, s, ignored in inputs and with modifier keys. (D:1300-1319)
+- [x] Done-rating pending set persists per digest in sessionStorage. (D:1076-1096)
+
+### About this digest (D:838-958)
+- [x] Summary `About this digest · {Extractive (local, no AI)|…} · personalization and diagnostics`.
+- [x] `Your feedback`: `Rate a paper to help shape future digests.` / learning message; `{u} useful of {r} rated picks in this digest · {n} unrated.`; link `Review useful research picks per digest`; `What the feedback means` with the keyboard and usefulness paragraphs. (`usefulnessLine` and `learningMessage` tests)
+- [~] `Your interests · N configured`, listing per-interest selected counts. Per-search status (`Searched: q`, provider notices, `Not selected: …`) needs searches.mjs results.
+- [~] `Latest source check`: `{a} of {b} sources responded · N unavailable`, `See source details`, footnote, and the empty state. Not yet: `Checked {time} · Oldest public feed update`, the 24-hour stale warning, and the researchers' identity checks.
+- [~] Personalization pills `Relevant` / `Not for me` / `Ratings toward preference ranking {n} of 30 needed` and `#ranking-message`. Not yet: `Check calibration` (needs a calibration port).
+- [x] `Today’s source mix`, top 6. (`sourceMix` test)
+- [ ] `Not shown today` (published-journal audit). Needs digest.mjs to return the near-miss list.
+- [x] `Brew diagnostics` funnel (recent → after dedupe …), from the worker's `funnel`.
+
+### Card anatomy (D:604-755, W:1063-1143)
+- [x] Attributes data-section / data-priority / data-top-pick / data-topic / data-source-bucket / data-current-grade / data-bookmarked; the priority stripe.
+- [x] Topic kicker `.match-topic strong`; ` · Title only; fit needs checking` when there is no abstract.
+- [ ] Type badge (Review/Method/Dataset/Clinical) and publication label (`Preprint`, `News & Views`, …). The feed has no content type yet; text.mjs `contentTypeLabel` and `publicationLabel` are ready.
+- [x] Title link (new tab, `safeUrl`), venue, and byline `authors | date`.
+- [ ] Version links (`Preprint version on …` / `Also published in …`) and open-copy links (`Read preprint` …). The feed has no version groups.
+- [x] Lead `Key finding` (`Scope` / `Purpose` labels via section) and `Why read` only when supplied.
+- [ ] Reader-term highlighting `<mark class="finding-term">`. Use text.mjs `highlightSegments`.
+- [ ] Related commentaries. Needs feed data.
+- [x] `Details` with `Copy for AI`, `Caveat`, `Authors`, `Abstract` and `Why this pick?` (`Best-matching interest: …`).
+- [ ] The no-abstract explanation `Not available: …`, `Abstract via {source}`, the signal line `Text contains “term”…` and selection notes (`One of today’s published-journal picks.`). text.mjs has `abstractMissing`, `abstractSource`, `evidenceView` and `selectionNote`; the feed needs the metadata.
+- [ ] Figure disclosure (`Graphical abstract` / `Article image`). The feed has no images.
+- [x] `.save-state` per-card status line.
+- [x] `More` menu (`More actions for {label}`), one open at a time, with `Copy summary` and `Download for Zotero` (research only).
+- [x] Compact view hides the reason line, the vote title and button labels. (TW:3010-3016 CSS kept)
+
+### Ratings (F, RQ)
+- [x] `Relevance to you`; `Must read` 100 / `Relevant` 70 / `Hmmm` 40 (title `Lower relevance; teaches a negative preference`) / `Not for me` 10; aria-pressed.
+- [x] Help text `Hmmm and Not for me lower future recommendations. Reasons help distinguish topic fit from difficulty or access.`
+- [x] `Why? (optional)`; `Off topic`, `Background only`, `Too technical`, `Not new to me` with their titles; `More reasons`: `Low quality`, `Low impact`, `Too promotional`, `Hard to access`, `Duplicate`, `Not urgent`. The disclosure auto-opens when one of its chips is active. (card test)
+- [x] Chip before a negative grade: status `Choose Hmmm or Not for me before adding a reason.` and toast `Choose a read response first`.
+- [x] Positive re-grade clears the reasons.
+- [x] `Clear rating` and `Done rating` (with its title).
+- [x] Rating queue: only the latest intent shows, and a failure reverts to the last confirmed grade. (`createRatingQueue` test)
+- [x] Statuses: `Recording response…`, `Rating recorded.`, toast `{Grade} response recorded`, `Rating cleared; saved reading is unchanged.`, `Response was not saved. …`, `Saving reason...` / `Removing reason...`, `Reason saved at HH:MM`, `Reason change was not saved. …`.
+- [x] Saved page statuses: `Rating saved. Reasons are optional.` and `Rating cleared; this item stays saved.`
+- [ ] Other-version note `You rated the <cite>venue</cite> version: …`. Needs version groups.
+- [x] A beforeunload warning while ratings are pending.
+
+### Save
+- [x] `☆ Save` / `★ Saved`, `Save for later` / `Remove from saved items`, `Saving…`; toasts `Saved for later` / `Removed from saved items`; failure `Saved-item change was not saved. Try again.` + `Saved-item change failed`.
+
+### Overflow shelf (D:777-815)
+- [ ] `{N} more qualified pick(s) didn’t fit today’s reading mode`, mini-ratings, `Save all for tomorrow` → `Saved for tomorrow ✓`. brewDigest returns only the picks; digest.mjs must also return the overflow list and accept pins (the worker already passes `consumedPins`).
+
+### Copy for AI, Copy summary, RIS (CA, CS, zotero.py)
+- [x] Item prompt (`Help me decide whether to read this paper in full. …`) and section prompt (`Below are the {N} papers in the {Section} section …`); `Copied` for 2.5 s; `Prompt copied; paste it into your AI assistant`; fallback textarea `Prompt to copy` / `Copy below`; `Nothing shown to copy`.
+- [~] The demo builds prompts itself. Real services should call text.mjs `itemPromptForAI` / `sectionPromptForAI`, which add ` Reply in {Language}.`.
+- [x] `Copy summary` → `Summary copied`; fallback `Summary to copy`. The text contains `Why read: …` (browser drive) and `Caveat: …` on the Saved page.
+- [x] `Download for Zotero` → `dailydigest-{id}.ris` and status `Zotero file downloaded. Open it to add the paper to Zotero.` The demo writes JOUR records; text.mjs `ris` adds UNPB for preprints.
+
+## Saved page (S, W:2288-2385)
+- [x] `Saved reading`, with header links `Today’s digest` and then `Settings`.
+- [x] Search `Search by title, author, DOI, source, or text` (aria `Search saved reading`) with a `Search` button.
+- [x] Count `{N} saved item(s)` plus ` matching “q”`; empty states `No saved items match “q”.` / `Nothing saved yet. Use Save on any digest item to keep it here.`
+- [x] Card meta `{Section} · {venue} · Published {date} · Saved {date}`, `Abstract and details`, feedback controls, `Copy summary`, Zotero, and `Remove` (`Remove {title} from saved reading`).
+- [x] Remove / Undo with `Removing…` / `Restoring…`, `Removed from saved reading.`, `Restored to saved reading`, `Could not remove this item. Try again.`, `Could not restore this item. Try again.`
+- [~] Pending-storage retries (`Retry removal` / `Retry restore`, `… still waiting for browser storage`). Not needed while each action commits before it returns; revisit if store.mjs batches writes.
+- [x] `About ratings` text.
+- [x] Pagination at 50: `Saved reading pages`, `Previous page`, `Page X of Y`, `Next page`.
+
+## Reading study (RS)
+- [x] `Back to reading`, `Useful research picks per digest`, the explainer, the caption `Up to 14 recent digests · current ratings`, columns Digest/Useful/Rated/Unrated, the empty state and the footnote.
+
+## Brew page (R, W:3521-3660)
+- [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the run-page wording (`5 research picks + 1 per other section`), and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
+- [x] The header Brew starts at once through the one-time token `dailydigest-brew-start`; reloading does not brew again.
+- [x] Progress: `Brewing your cup of research`, whisper per stage (`Gathering the tea leaves from your sources…` … `Your cup is ready. Enjoy your reading.`), the lede, the `Brewing progress` bar (forward only), `Starting the kettle...`, the detail lines and the stage list (`Fetching from sources…` → `Fetched N items from N sources.` …) with ✓ markers.
+- [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The whole brew takes 1–2 s, so the preview would only flash.
+- [x] Cancel: `Stop before publishing` → `Stop requested`; cancelled shows `Brew stopped before publication. Your saved digest is unchanged.`
+- [x] Errors: `This brew needs attention`, `Your latest saved digest is still available below.`, `Try again`.
+- [~] Degraded coverage keeps the previous digest. The demo applies its own rule (more than half the sources failed) and shows the services' message. The real rule and the wording (`Research source coverage is degraded: …`) belong in the services or digest.mjs (pipeline.py:529-610).
+- [ ] Done page `Your digest is ready` (shown only on warnings). There are no preview or delivery steps that could fail.
+- [x] Offline: brew refuses with kind `offline`, and the status reads `Offline · your saved reading is here`.
+
+## Settings (T, W:3071-3353)
+- [x] First use: H1 `Welcome to DailyDigest`, lede `Add a research topic and brew. Everything else is optional and can be changed later.`, no back link, a single `Brew` whose bottom is ≤ 740 px at 390 and 320 (measured 693 and 714 with three topics), then `Optional settings`. Every optional section is off. (verify-settings-priorities.mjs:121-137; test_reader_ux.py:11-16)
+- [x] Returning: `← Back to today’s digest`, `DailyDigest settings`, `Save changes`, `Reset changes` → `Form reset.`, `Unsaved changes.`
+- [x] Topic rows: `New topic`, the `Topic` input (`e.g. battery materials`, maxlength 160), `Priority percentage N`, `Edit research topic N` / `Remove research topic N`, `Other names (optional)` (`More about this topic` and `Saved focus` when a description exists), Enter commits, Escape cancels.
+- [x] `Topic removed. ` + `Undo`; `Add topic` (disabled at 10), `Distribute evenly`, `Normalize to 100%`, `Balance priorities` with its hint; single topic hides priorities; total text `Total: N% · X% left to assign` / `· X% over`.
+- [x] Priority maths: [90,10]+add → [89,10,1]; [50,50]+add → [34,33,33]; commit [50,25,25] → [53,20,27]; relative 3:1 → 75/25. (`commitPriority` / `weightsAfterAdd` tests)
+- [x] Invalid weight opens `Balance priorities` and focuses the field; `Settings need correction · changes have not been saved.`
+- [x] Spelling check with a 700 ms debounce, also on blur and Enter, skipped during IME composition: `PubMed suggests “x”.` + `Use suggestion` / `Keep wording`, `Couldn’t check spelling.` + `Retry`, `Another topic already uses that name.` Loaded topics are never auto-checked. The demo suggests nothing and makes no network call.
+- [x] Example picker `Use an example` → `Field` with the 5 fields and `Load example` (first use only); `Example loaded. Make it your own, then save when you’re ready.`
+- [x] `?` help (`Research topic help`) with both paragraphs, plus the storage note with `Backup & transfer` / `Quick guide`.
+- [x] `Digest sections`: live value (`Research only · add industry, AI and more`), Research `Always included`, 4 news switches with their aria-labels, descriptions and maximum counts (count disabled while off), the maximums hint, and `Verify article types online` with the browser hint.
+- [x] `Summaries`: `Method` select with the 5 options; ` (needs desktop app)` until the desktop app is connected; `What does an AI provider receive?`; Base URL, `Provider API key` (saved key shown as `***`), `Remove the saved API key`, model placeholders, provider hints, `Test API connection` with its note and `Testing this API connection…` / server message / `Connection test unavailable. …`; the browser API-key note.
+- [x] `Researchers to follow`, `Examples & background` (`Paper titles, descriptions, or DOIs`, `Background interests`, help) and `About you` (goal, `First name`, topics-to-see-less chips with `Remove <topic>`); every live value and tooltip.
+- [x] Server validation wording in the demo: `Add at least one research interest.`, `Add at most 10 research interests.`, `Use whole-number percentages totaling 100% for your research interests.`, `{X} items must be between 1 and 30.`, `API backend requires a base URL.` / `… an API key.` / `… a model name.`
+- [x] Time zone detected on first use and kept afterwards (`timeZone`, no visible control).
+- [x] Dirty guard `Discard unsaved settings changes?` (browser drive).
+- [ ] Seed-works DOI lookup (`Replace each unmatched DOI with its paper title or a short description.`). Needs the store's archive lookup.
+
+## Quick guide (idx:85-114, guide.mjs)
+- [x] `N of 4`, Previous / Next / Done, `Back to reading`, backdrop click closes, closing marks it seen.
+- [x] Steps `Start with your interests`, `Make the digest yours` (including `Hmmm, then Not new to me`), `Keep a copy you can restore` and `Optional tools` (desktop app and recovery).
+
+## Deliberate wording changes (not regressions)
+- `Data & compute` (menu item, dialog, Compute section, `Compute options`, the run-page compute notice) is dropped: the brew no longer runs a model.
+- The first-visit `About the first visit` (`up to about 160 MB`) and `Loading the app` stage are dropped, and the `20 minutes or more` brew notes are replaced by `Brewing runs in this browser. Keep this tab open until it finishes.`
+- `Companion` → `desktop app` in the API-key note.
+- `Research only · add funding, events and more` → `Research only · add industry, AI and more` (funding and events are phase 2).
+- The two-step `… · saving browser copy…` → `Saved in this browser` statuses become a single final status.
+- New: `Offline · your saved reading is here`, and the offline brew error.
+
+Tests that pin the old wording and must change when the reader replaces `browser/`: shell-bar.test.mjs:17-18 and :28, :31 and :36 (download-size stamp), verify-browser.mjs:652 (`heat, fan noise and battery use`), and frontend.test.mjs compute pins.
+
+## Phase 2 and app-only (excluded here)
+- Phase 2: Funding & Opportunities and Events & Calls sections, their empty notes and degraded wording; the opportunity profile; opportunity facts and countdowns; `Interested`, `Coming deadlines`, `Tracked deadlines`, `Stop tracking`; `Mark known`; `.ics` export; Pip / tea break and `Show Pip`; the guide paragraph on funding cards.
+- App only: morning digest, backups-to-folder row, `Website` row and `Bring it here`, local updater notice, one-click `Save to Zotero`, signed-in Claude Code / Codex running natively.
