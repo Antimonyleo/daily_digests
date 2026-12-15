@@ -35,9 +35,9 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Toast `#toast` (role=status), 2.2 s. (D:960)
 - [x] Error panel `#app-error` with `Reload app` and `Dismiss`. The status shows `Action needs attention`. (idx:73-77)
 - [x] Document titles follow the page, e.g. `Set up DailyDigest · DailyDigest`. (app:969)
-- [ ] `Install` button and PWA manifest/service worker. Needs a reader manifest and service worker. (idx:18, sw.js)
+- [x] `Install` button and PWA manifest/service worker: `<link rel="manifest">`, pwa.mjs `createInstallPrompt` behind the old `Install` button (hidden until the browser offers it), `registerReaderSW` (published builds only), and `guardReaderRelease` before storage opens. (idx:18, sw.js)
 - [x] `App connected` state is folded into More → Desktop app status (`Not connected.` / connected text).
-- [ ] Print stylesheet (hides controls, expands `<details>`). The old rules are in style.css but have not been checked in print preview.
+- [x] Print stylesheet (hides controls, expands `<details>`), the old rules: checked with print media on the published build (rating rows and the bar hidden, Details expanded, figures hidden).
 
 ### Startup and first visit
 - [x] Eyebrow `DailyDigest in your browser`, heading `Putting the kettle on…`, intro with the `See an example digest` link, and the privacy line. (idx:34-42)
@@ -62,7 +62,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Owner refuses with `Save the unsaved settings in the other tab before switching, or leave its Settings page.` / `Finish or stop the brew in the other tab, then try switching again.`
 - [x] Moved: `Reading desk moved to another tab`.
 - [~] `Saving changes before switching tabs…`. The reader saves on every action, so this status is never shown.
-- [ ] Two real tabs not yet driven in a browser.
+- [x] Two real tabs driven on the published build: the second tab shows `DailyDigest is open in another tab`, `Use this tab instead` moves the desk and the first tab shows `Reading desk moved to another tab`.
 
 ### Backup reminder, storage, restore
 - [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Text `Keep a copy of your reading desk before switching browsers or profiles. Download a backup or link a backup file.` plus `Backup & transfer` / `Later`. (`backupReminderDue` test; app:1598-1602)
@@ -78,11 +78,11 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 ### Release notice (app:838-919)
 - [x] After an update: `DailyDigest was updated. Here's what's new.`, notes, `Got it`; the first visit is silent. Try it with `index.html?demo&release`.
-- [ ] `A new version of DailyDigest is ready.` / `Update now` / `Later` polling of the build manifest. The markup exists; it needs a published reader manifest to poll.
+- [x] `A new version of DailyDigest is ready.` / `Update now` / `Later`: pwa.mjs `bindUpdateNotice` polls build.json and waits while a brew runs (`isBusy`); `beforeReload` refuses while Settings has unsaved changes. The `What's new` notes use the same box through a listener, so the two never overwrite each other's buttons.
 
 ### Other notices
 - [x] Source-freshness notice (`Some public sources were last collected N hours ago…` / `… have expired …`), from the feed's `generated_at`, shown after a brew. (idx:82)
-- [ ] Interruption notice (`The previous brew was interrupted …`). Barely applies, since the brew now takes seconds and nothing is published until it ends. (idx:84)
+- [ ] Interruption notice (`The previous brew was interrupted …`). Not done: the reader writes nothing until a brew completes, so a closed tab leaves the previous digest whole and there is no half-finished state to report. Needs a store flag (brew started / finished) if it is still wanted. (idx:84)
 
 ### Desktop app (idx:115-188, desktop-app.html)
 - [x] Section `Desktop app`, link `What it adds, and how to install it` to ../browser/desktop-app.html, status `Not connected.`
@@ -120,15 +120,15 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ### Card anatomy (D:604-755, W:1063-1143)
 - [x] Attributes data-section / data-priority / data-top-pick / data-topic / data-source-bucket / data-current-grade / data-bookmarked; the priority stripe.
 - [x] Topic kicker `.match-topic strong`; ` · Title only; fit needs checking` when there is no abstract.
-- [ ] Type badge (Review/Method/Dataset/Clinical) and publication label (`Preprint`, `News & Views`, …). The feed has no content type yet; text.mjs `contentTypeLabel` and `publicationLabel` are ready.
+- [x] Type badge (Review/Method/Dataset/Clinical) from the feed's `facts.ctype`, and publication label (`Preprint`, `News & Views`, …) in the kicker, as `digest_web.html.j2`.
 - [x] Title link (new tab, `safeUrl`), venue, and byline `authors | date`.
-- [ ] Version links (`Preprint version on …` / `Also published in …`) and open-copy links (`Read preprint` …). The feed has no version groups.
+- [x] Version links (`Preprint version on …` / `Also published in …`, digest.mjs `versionLinkView`) and open-copy links (`Read preprint` …, `openCopyLink`), kept per pick in the digest extras (`cards`). Every link goes through `safeUrl`. The current published feed has open copies but no version groups, so version links appear only when the feed carries `version_links`.
 - [x] Lead `Key finding` (`Scope` / `Purpose` labels via section) and `Why read` only when supplied.
-- [ ] Reader-term highlighting `<mark class="finding-term">`. Use text.mjs `highlightSegments`.
-- [ ] Related commentaries. Needs feed data.
+- [x] Reader-term highlighting: `<mark class="finding-term">` in the lead and `<mark class="match-term">` in the abstract, from cardText's segments.
+- [x] Related commentaries (`<ul class="related-commentaries">`) from the feed's `companions`, links through `safeUrl`. The current published feed has none, so the list is tested but not seen in the drive.
 - [x] `Details` with `Copy for AI`, `Caveat`, `Authors`, `Abstract` and `Why this pick?` (`Best-matching interest: …`).
-- [ ] The no-abstract explanation `Not available: …`, `Abstract via {source}`, the signal line `Text contains “term”…` and selection notes (`One of today’s published-journal picks.`). text.mjs has `abstractMissing`, `abstractSource`, `evidenceView` and `selectionNote`; the feed needs the metadata.
-- [ ] Figure disclosure (`Graphical abstract` / `Article image`). The feed has no images.
+- [x] The no-abstract explanation `Not available: …` (only when the metadata records why, as before), `Abstract via {source}`, the signal line `Text contains “term” (marked in the abstract).` and selection notes from the pick's `selectionReason`.
+- [x] Figure disclosure (`Graphical abstract` / `Article image` · show image) with the old loader: the image is fetched only when opened, without a referrer, first without cookies, then once as a plain image; `Retry image` on failure.
 - [x] `.save-state` per-card status line.
 - [x] `More` menu (`More actions for {label}`), one open at a time, with `Copy summary` and `Download for Zotero` (research only).
 - [x] Compact view hides the reason line, the vote title and button labels. (TW:3010-3016 CSS kept)
@@ -143,7 +143,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Rating queue: only the latest intent shows, and a failure reverts to the last confirmed grade. (`createRatingQueue` test)
 - [x] Statuses: `Recording response…`, `Rating recorded.`, toast `{Grade} response recorded`, `Rating cleared; saved reading is unchanged.`, `Response was not saved. …`, `Saving reason...` / `Removing reason...`, `Reason saved at HH:MM`, `Reason change was not saved. …`.
 - [x] Saved page statuses: `Rating saved. Reasons are optional.` and `Rating cleared; this item stays saved.`
-- [ ] Other-version note `You rated the <cite>venue</cite> version: …`. Needs version groups.
+- [x] Other-version note `You rated the <cite>venue</cite> version: …` when another version in the card's group has a different rating (web._apply_work_group). Needs `version_links` in the feed to appear.
 - [x] A beforeunload warning while ratings are pending.
 
 ### Save
@@ -175,11 +175,11 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the run-page wording (`5 research picks + 1 per other section`), and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
 - [x] The header Brew starts at once through the one-time token `dailydigest-brew-start`; reloading does not brew again.
 - [x] Progress: `Brewing your cup of research`, whisper per stage (`Gathering the tea leaves from your sources…` … `Your cup is ready. Enjoy your reading.`), the lede, the `Brewing progress` bar (forward only), `Starting the kettle...`, the detail lines and the stage list (`Fetching from sources…` → `Fetched N items from N sources.` …) with ✓ markers.
-- [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The whole brew takes 1–2 s, so the preview would only flash.
+- [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. Not done: the brew takes 1–5 s and brewDigest returns once, so there is no partial list to preview and the panel would only flash.
 - [x] Cancel: `Stop before publishing` → `Stop requested`; cancelled shows `Brew stopped before publication. Your saved digest is unchanged.`
 - [x] Errors: `This brew needs attention`, `Your latest saved digest is still available below.`, `Try again`.
 - [x] Degraded coverage keeps the previous digest: the worker stops before recording on searches.mjs `personalCoverageError`, digest.mjs `coverage` (`Research source coverage is degraded: …`) or an empty slate, and the page shows the message with the saved digest.
-- [ ] Done page `Your digest is ready` (shown only on warnings). There are no preview or delivery steps that could fail.
+- [ ] Done page `Your digest is ready` (shown only on warnings). Not done: there are no preview or delivery steps that could fail; warnings show on the digest itself and a degraded brew shows the brew error and keeps the old digest.
 - [x] Offline: brew refuses with kind `offline`, and the status reads `Offline · your saved reading is here`.
 
 ## Settings (T, W:3071-3353)
@@ -208,7 +208,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 - [x] One-click import of the old website's reading desk: `Your earlier reading desk is still in this browser.` / `Bring it over` / `Not now`, at the top of the page whenever the old site's IndexedDB snapshot exists. A reader with its own data is asked first (`… Replace it with the one from the earlier website? The current one is kept as a recovery copy …`). Report: `Brought over N ratings, N saved papers and N digests.` (import-old.mjs)
 - [x] Changing the digest size or summaries leaves the stored (e.g. imported) profile untouched; only an edit to the profile itself rewrites it as the setup save does.
-- [~] Two real tabs: the Web Locks handoff is unchanged, but the real store has not been driven from two tabs.
+- [x] Two real tabs: the Web Locks handoff driven over the real store on the published build.
 
 ## Deliberate wording changes (not regressions)
 - `Data & compute` (menu item, dialog, Compute section, `Compute options`, the run-page compute notice) is dropped: the brew no longer runs a model.
@@ -223,3 +223,10 @@ Tests that pin the old wording and must change when the reader replaces `browser
 ## Phase 2 and app-only (excluded here)
 - Phase 2: Funding & Opportunities and Events & Calls sections, their empty notes and degraded wording; the opportunity profile; opportunity facts and countdowns; `Interested`, `Coming deadlines`, `Tracked deadlines`, `Stop tracking`; `Mark known`; `.ics` export; Pip / tea break and `Show Pip`; the guide paragraph on funding cards.
 - App only: morning digest, backups-to-folder row, `Website` row and `Bring it here`, local updater notice, one-click `Save to Zotero`, signed-in Claude Code / Codex running natively.
+
+## Added in the final UI round
+
+- [x] A reader page served cross-origin isolated by the previous website's service worker (its scope covers reader/) reloads once under the reader's own worker; otherwise the first brew failed with `The brewing worker stopped: unknown error` (worker script `ERR_BLOCKED_BY_RESPONSE`).
+- [x] As the old site: status `Saved in this profile`; `N of M` filter count; no empty tab strip, so the date picker sits left; `edition-previous` link; `save-state saved` on rated cards; no first-visit Guide cue once a desk exists.
+- [ ] `Why this pick?` signals (`Strong topic match; Reliable source; Fresh development`) and the signal line `Topic terms found in the supplied text.`. Not done: the reader's brew does not produce `why_shown` or `topic_support` (digest.mjs), so the page shows the old fallback sentence.
+

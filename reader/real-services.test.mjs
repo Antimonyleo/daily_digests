@@ -254,3 +254,26 @@ test("digest extras and the old site import offer", async () => {
   assert.equal(extras.feedGeneratedAt, golden.feed.generated_at);
   assert.equal(typeof extras.summarizer, "string");
 });
+
+test("cards carry figures, versions, open copies and commentaries with safe links", async () => {
+  const { toDigestItem } = await import("./real-services.mjs");
+  const { versionLinkView } = await import("./digest.mjs");
+  const record = { key: "k1", section: "research", title: "Fictional lattice folding", url: "https://example.org/a",
+    abstract: "", source: "Fictional Journal", facts: { ctype: "review" }, metadata: { abstract_missing: { reason: "unavailable" } },
+    figure: { url: "https://img.example.org/f.png", kind: "graphical_abstract", alt: "", label: "Graphical abstract" },
+    companions: [{ title: "Commentary on folding", url: "https://example.org/c", publication_label: "News & Views" },
+      { title: "Bad link", url: "javascript:alert(1)", publication_label: "Editorial" }] };
+  const extra = { versionLinks: [versionLinkView({ venue: "bioRxiv", doi: "10.1101/2026.01.01.1", is_preprint: true, key: "k2" }),
+    versionLinkView({ venue: "Elsewhere", url: "javascript:void(0)", key: "k3" })],
+    openCopy: { url: "https://arxiv.org/abs/2601.00001", label: "Read preprint on arXiv" }, selectionReason: "protected published-journal slot" };
+  const item = toDigestItem(text, record, { key: "k1", extra, vote: { grade: 70 }, gradeOf: (k) => (k === "k2" ? 100 : k === "k3" ? 70 : null) });
+  assert.equal(item.typeLabel, text.contentTypeLabel("review"));
+  assert.equal(item.figure.label, "Graphical abstract");
+  assert.deepEqual(item.versionLinks.map((v) => [v.lead, v.href]), [["Preprint version on", "https://doi.org/10.1101/2026.01.01.1"], ["Also published in", ""]]);
+  assert.equal(item.openCopy.label, "Read preprint on arXiv");
+  assert.deepEqual(item.relatedCommentaries.map((c) => c.title), ["Commentary on folding"]);
+  assert.deepEqual(item.versionNotes, [{ venue: "bioRxiv", gradeLabel: "Must read" }]);
+  assert.equal(item.selectionNote, text.selectionNote("protected published-journal slot"));
+  assert.match(item.abstractMissing, /^Not available: /);
+  assert.equal(toDigestItem(text, { ...record, figure: { url: "javascript:x", label: "Article image" } }, { key: "k1" }).figure, null);
+});

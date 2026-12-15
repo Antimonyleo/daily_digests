@@ -263,3 +263,28 @@ test("demo services implement the whole contract and round-trip a reader's day",
 test("without ?demo the page gets an honest error, never demo data", async () => {
   await assert.rejects(connectServices({ search: "", hash: "#/" }), { kind: "unavailable" });
 });
+
+test("a card shows the old site's type badge, versions, open copy, commentaries, figure and marks", () => {
+  const html = renderItem({ key: "k1", label: "R1", section: "research", title: "Fictional <b>", url: "https://example.org/a",
+    venue: "Fictional Journal", authors: "A. One", publishedAt: "2026-12-13", abstract: "Lattice folding of proteins.",
+    topic: "protein folding", matchTerm: "folding", typeLabel: "Review", publicationLabel: "News & Views",
+    summary: { keyFinding: "Folding is fast.", whyRead: "", caveat: "" }, findingSegments: [{ text: "Folding", match: true }, { text: " is fast.", match: false }],
+    abstractSegments: [{ text: "Lattice ", match: false }, { text: "folding", match: true }, { text: " of proteins.", match: false }],
+    abstractSource: "OpenAlex", selectionNote: "One of today’s published-journal picks.",
+    versionLinks: [{ lead: "Preprint version on", venue: "bioRxiv", status: "", href: "https://doi.org/10.1101/x", linkText: "DOI 10.1101/x" }],
+    openCopy: { url: "https://arxiv.org/abs/1", label: "Read preprint" },
+    relatedCommentaries: [{ title: "A comment", url: "https://example.org/c", publicationLabel: "Editorial" }],
+    figure: { url: "https://img.example.org/f.png", kind: "graphical_abstract", alt: "", label: "Graphical abstract" },
+    versionNotes: [{ venue: "bioRxiv", gradeLabel: "Must read" }], grade: 70, reasons: [], saved: false }, { todayId: "2026-12-14" });
+  for (const part of ['<span class="type-label">Review</span>', '<span class="publication-label">News &amp; Views</span>',
+    '<mark class="finding-term">Folding</mark>', '<mark class="match-term">folding</mark>', '<span class="abstract-source">via OpenAlex</span>',
+    'Text contains “folding” (marked in the abstract).', "One of today’s published-journal picks.",
+    '<span class="version-lead">Preprint version on <cite class="version-venue">bioRxiv</cite></span>',
+    '<a class="open-copy-link" href="https://arxiv.org/abs/1"', '<ul class="related-commentaries" aria-label="Commentary on Fictional &lt;b&gt;">',
+    '<span class="figure-label">Graphical abstract</span>', 'img data-src="https://img.example.org/f.png"',
+    'You rated the <cite>bioRxiv</cite> version: Must read']) assert.ok(html.includes(part), part);
+  assert.ok(!html.includes(' src="https://img.example.org'), "the image loads only when opened");
+  const bare = renderItem({ key: "k2", label: "R2", section: "research", title: "T", url: "https://example.org/b", venue: "V", abstract: "",
+    abstractMissing: "Not available: the publisher feed gave only the title.", summary: {}, grade: null, reasons: [] }, {});
+  assert.ok(bare.includes('article-abstract-missing') && bare.includes("Title only; fit needs checking"));
+});

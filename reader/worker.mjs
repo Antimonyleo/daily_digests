@@ -12,7 +12,7 @@
 //     (digest.mjs), writes the summaries (text.mjs) and records it (store.mjs).
 //     input = {source: "reader", now: ms, digestId, timeZone, mode, backfillDays?}
 //   "demo" (runBrew): the fictional golden fixture, recorded by the page.
-import { brewDigest, catchUpWindow, poolDays } from "./digest.mjs";
+import { brewDigest, catchUpWindow, poolDays, versionLinkView } from "./digest.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { DIGEST_EXTRAS } from "./services.mjs";
 
@@ -291,6 +291,10 @@ export async function runReaderBrew(input, progress, deps) {
       return { key, record: strip({ ...item, key }), vec: vec ? Array.from(vec) : null };
     }) : undefined,
     notShown: out.notShown ?? null,
+    // What each card shows beyond its record: other versions, an open copy, the slot it filled.
+    cards: Object.fromEntries(picks.map((p) => [p.id ?? p.item.key, {
+      versionLinks: (p.versionLinks || []).map(versionLinkView),
+      openCopy: p.openCopy || null, selectionReason: p.selectionReason || "" }])),
   });
   try {
     await store.prune({ now });

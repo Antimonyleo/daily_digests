@@ -204,26 +204,51 @@ function topPicks(picks) {
 
 const priorityOf = (score) => (score >= 0.85 ? "spotlight" : score >= 0.65 ? "read" : "skim");
 
-// A stored paper as the page's DigestItem. text: reader/text.mjs.
+const GRADE_LABELS = { 100: "Must read", 70: "Relevant", 40: "Hmmm", 10: "Not for me" };
+
+// A stored paper as the page's DigestItem (web._load_today's per-item fields).
+// text: reader/text.mjs. extra: what the brew knew about the pick beyond its
+// record (digest extras `cards`): {versionLinks, openCopy, selectionReason}.
 export function toDigestItem(text, record, { key, pick = null, vote = null, reasons = [], saved = false, facets = {},
-  readerTerms = [], todayId = null, topPick = false } = {}) {
-  const ranking = { primary_facet: pick?.primaryFacet || record.ranking?.primary_facet || "" };
+  readerTerms = [], todayId = null, topPick = false, extra = null, gradeOf = () => null } = {}) {
+  const ranking = { primary_facet: pick?.primaryFacet || record.ranking?.primary_facet || "",
+    content_type: record.facts?.ctype || "", selection_reason: extra?.selectionReason || "" };
   const card = text.cardText(record, { summary: record.summary || "", referenceDay: todayId, ranking, facets, readerTerms });
   const fields = card.summary_fields || {};
-  const keyFinding = fields["Key finding"] || fields.Scope || fields.Purpose || (Object.keys(fields).length ? "" : card.summary);
+  const keyFinding = fields["Key finding"] || "";
   const section = card.section;
   const topic = ranking.primary_facet && (section === "research" || card.match_evidence) ? ranking.primary_facet : "";
+  const url = (value) => { const safe = text.safeUrl(value); return safe === "#" ? "" : safe; };
+  const figure = record.figure && url(record.figure.url) ? { url: url(record.figure.url), kind: String(record.figure.kind || "article_preview"),
+    alt: String(record.figure.alt || ""), label: String(record.figure.label || "Article image") } : null;
+  const grade = vote ? vote.grade ?? (vote.value === 1 ? 70 : vote.value === -1 ? 10 : 40) : null;
+  // web._apply_work_group: another version's differing rating is a note, never merged.
+  const versionNotes = (extra?.versionLinks || []).flatMap((v) => {
+    const other = v.key == null ? null : gradeOf(v.key);
+    return other != null && other !== grade && GRADE_LABELS[other] ? [{ venue: v.venue || "other", gradeLabel: GRADE_LABELS[other] }] : [];
+  });
   return {
     key, label: pick?.label || "", section, title: card.title, url: card.url, venue: card.source,
     authors: card.authors_full || card.authors || "", byline: card.authors || "",
-    publishedAt: card.published_iso || null, abstract: card.abstract, doi: card.doi || "",
+    publishedAt: card.published_iso || null, publishedLabel: card.published_label || "", abstract: card.abstract, doi: card.doi || "",
     preprint: Boolean(record.facts?.preprint), sourceBucket: record.bucket || "", topic,
     topPick, priority: priorityOf(pick?.topicScore ?? pick?.score ?? 0),
-    summary: { keyFinding: keyFinding || "", whyRead: keyFinding ? fields["Why read"] || "" : "", caveat: fields.Caveat || "" },
-    findingLabel: card.finding_label, publicationLabel: card.publication_label, typeLabel: card.type_label,
-    abstractSource: card.abstract_source, abstractMissing: card.abstract_missing, selectionNote: card.selection_note,
-    abstractOnCard: card.abstract_on_card,
-    grade: vote ? vote.grade ?? (vote.value === 1 ? 70 : vote.value === -1 ? 10 : 40) : null, reasons: [...reasons], saved,
+    summary: { keyFinding, whyRead: keyFinding ? fields["Why read"] || "" : "", caveat: keyFinding ? fields.Caveat || "" : "" },
+    // A summary without a "Key finding" field is shown as plain text (web: item.summary).
+    plainSummary: keyFinding ? "" : card.summary || "",
+    otherFields: Object.entries(fields).filter(([label]) => !["Key finding", "Why read", "Caveat"].includes(label)),
+    findingSegments: card.finding_segments || [], abstractSegments: card.abstract_segments || [],
+    matchTerm: card.match_evidence?.term || "",
+    findingLabel: card.finding_label || "Key finding", publicationLabel: card.publication_label || "", typeLabel: card.type_label || "",
+    abstractSource: card.abstract_source || "", abstractMissing: card.abstract_missing || "", selectionNote: card.selection_note || "",
+    abstractOnCard: Boolean(card.abstract_on_card),
+    versionLinks: (extra?.versionLinks || []).map((v) => ({ lead: v.lead, venue: v.venue || "", status: v.status || "",
+      href: url(v.href), linkText: v.link_text || "Open this version" })),
+    openCopy: extra?.openCopy && url(extra.openCopy.url) ? { url: url(extra.openCopy.url), label: extra.openCopy.label } : null,
+    relatedCommentaries: (record.companions || []).filter((c) => c && c.title && url(c.url))
+      .map((c) => ({ title: String(c.title), url: url(c.url), publicationLabel: String(c.publication_label || "") })),
+    figure,
+    versionNotes, grade, reasons: [...reasons], saved,
   };
 }
 
@@ -446,7 +471,7 @@ export async function createRealServices(deps = {}) {
   };
 
   // Map each stored digest's picks to page items in one read.
-  async function itemsFor(keys, picksByKey = new Map(), { todayId } = {}) {
+  async function itemsFor(keys, picksByKey = new Map(), { todayId, cards = {} } = {}) {
     const dump = await store.dump();
     const items = new Map(dump.items.map((r) => [r.key, r.record]));
     const votes = new Map(dump.votes.map((v) => [v.key, v]));
@@ -457,7 +482,8 @@ export async function createRealServices(deps = {}) {
     return keys.filter((key) => items.has(key)).map((key) => ({
       ...toDigestItem(text, items.get(key), { key, pick: picksByKey.get(key), vote: votes.get(key), reasons: reasons.get(key) || [],
         saved: saved.has(key), facets: profile.canonical_facets || {}, readerTerms: profile.keywords || [], todayId,
-        topPick: tops.has(key) }),
+        topPick: tops.has(key), extra: cards[key] || null,
+        gradeOf: (k) => { const v = votes.get(k); return v ? v.grade ?? (v.value === 1 ? 70 : v.value === -1 ? 10 : 40) : null; } }),
       savedAt: saved.get(key) ?? null,
     }));
   }
@@ -585,7 +611,8 @@ export async function createRealServices(deps = {}) {
       if (!d) return null;
       const extras = await store.getValue(DIGEST_EXTRAS(id), {}) || {};
       const picks = new Map(d.picks.map((p) => [p.key, p]));
-      const items = await itemsFor(d.picks.map((p) => p.key), picks, { todayId: localDate(now(), tz(await store.getSettings())) });
+      const items = await itemsFor(d.picks.map((p) => p.key), picks, { todayId: localDate(now(), tz(await store.getSettings())),
+        cards: extras.cards || {} });
       // The reader opened it: its picks count toward topic coverage (store.mark_digest_viewed).
       if (d.picks.some((p) => !p.viewed)) store.markViewed(id).catch(() => {});
       let overflow;

@@ -14,6 +14,7 @@
 
 export { backupReminderDue, parseConnectLink } from "./services.mjs";
 import { parseConnectLink } from "./services.mjs";
+import { guardReaderRelease, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
 
 export const esc = (value) => String(value ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -251,7 +252,8 @@ function feedbackControls(item, label) {
   const reasons = new Set(item.reasons || []);
   const chip = (r) => `<button class="reason-chip${reasons.has(r.key) ? " active" : ""}" data-reason="${r.key}" type="button"${r.title ? ` title="${esc(r.title)}"` : ""} aria-pressed="${reasons.has(r.key)}">${esc(r.label)}</button>`;
   const moreOpen = MORE_REASONS.some((r) => reasons.has(r.key));
-  return `<div class="vote-title">Relevance to you</div>
+  const notes = (item.versionNotes || []).map((n) => `<p class="version-rating-note">You rated the <cite>${esc(n.venue)}</cite> version: ${esc(n.gradeLabel)}</p>`).join("");
+  return `<div class="vote-title">Relevance to you</div>${notes}
     <div class="vote-row" role="group" aria-label="Rate relevance of ${esc(label)}">
       ${GRADES.map((x) => `<button class="vote-btn ${x.cls}${g === x.grade ? " active" : ""}" data-grade="${x.grade}" type="button"${x.title ? ` title="${esc(x.title)}"` : ""} aria-pressed="${g === x.grade}"><span class="vote-label">${x.label}</span></button>`).join("")}
     </div>
@@ -278,39 +280,82 @@ function bookmarkButton(item) {
     : `<button class="bookmark-btn" type="button" aria-pressed="false" aria-label="Save for later"><span class="bookmark-icon" aria-hidden="true">☆</span><span class="bookmark-label">Save</span></button>`;
 }
 
+// Highlighted text (web: finding_segments / abstract_segments): matches in <mark>.
+const marked = (segments, text, cls) => (segments?.length
+  ? segments.map((seg) => (seg.match ? `<mark class="${cls}">${esc(seg.text)}</mark>` : esc(seg.text))).join("") : esc(text));
+
+// _version_links.html.j2: other versions of the work, and an indexed open copy.
+function versionLinks(item) {
+  const links = item.versionLinks || [];
+  const list = links.length ? `<ul class="version-links" aria-label="Other versions of ${esc(item.title)}">${links.map((l) =>
+    `<li><span class="version-lead">${esc(l.lead)}${l.venue ? ` <cite class="version-venue">${esc(l.venue)}</cite>` : ""}</span>${l.status ? ` · <strong class="version-status">${esc(l.status)}</strong>` : ""}${l.href ? ` · <a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${esc(l.linkText)}</a>` : ""}</li>`).join("")}</ul>` : "";
+  const copy = item.openCopy ? `<p class="version-links"><a class="open-copy-link" href="${esc(item.openCopy.url)}" target="_blank" rel="noopener noreferrer">${esc(item.openCopy.label)}</a></p>` : "";
+  return list + copy;
+}
+
+// _article_figure.html.j2: loaded only when opened, without a referrer.
+function articleFigure(item) {
+  const f = item.figure;
+  if (!f) return "";
+  return `<details class="article-figure" data-figure-kind="${esc(f.kind)}">
+  <summary><span class="figure-label">${esc(f.label)}</span> · <span class="figure-hint figure-show">show image</span><span class="figure-hint figure-hide">hide image</span></summary>
+  <p class="figure-hint">Showing it loads the image from the publisher’s host, without a referrer. Images never affect ranking.</p>
+  <figure>
+    <a class="figure-link" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="Open ${esc(f.label.toLowerCase())} full size for ${esc(item.title)}">
+      <img data-src="${esc(f.url)}" alt="${esc(f.alt || f.label)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" crossorigin="anonymous">
+    </a>
+    <figcaption>${esc(f.label)} supplied in the ${esc(item.venue || "publisher")} feed · <a class="figure-full" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open full size</a> · <a href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">Article and image credit</a>.
+      <span class="figure-unavailable" role="status" hidden>The image host did not allow an embedded preview. <button type="button" class="figure-retry">Retry image</button> or <a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">open it directly</a>.</span></figcaption>
+  </figure>
+</details>`;
+}
+
 export function renderItem(item, { todayId } = {}) {
   const research = item.section === "research";
   const date = item.publishedAt ? item.publishedAt.slice(0, 10) : "";
   const authorsShort = String(item.authors || "").split(/;\s*/).filter(Boolean);
-  const byline = authorsShort.length > 2 ? `${authorsShort[0]} et al.` : authorsShort.join(" and ");
+  const byline = item.byline || (authorsShort.length > 2 ? `${authorsShort[0]} et al.` : authorsShort.join(" and "));
   const s = item.summary || {};
   const typeLabel = item.typeLabel ? `<span class="type-label">${esc(item.typeLabel)}</span>` : "";
-  const pub = item.publicationLabel && item.publicationLabel !== "Publication" ? ` <span class="publication-label">${esc(item.publicationLabel)}</span>` : "";
-  const topicLine = item.topic ? `<p class="match-topic topic-support"><strong>${esc(item.topic)}</strong>${!item.abstract && research ? " · Title only; fit needs checking" : ""}</p>` : "";
+  const pub = item.publicationLabel && item.publicationLabel !== "Publication" ? `<span class="publication-label">${esc(item.publicationLabel)}</span>` : "";
+  const uncertain = !item.abstract;
+  const supported = Boolean(item.matchTerm);
+  const topicLine = item.topic ? `<p class="match-topic${uncertain || !supported ? " topic-support" : ""}"${uncertain ? " data-reading-uncertainty" : ""}><strong>${esc(item.topic)}</strong>${uncertain ? " · Title only; fit needs checking" : ""}</p>` : "";
   const kicker = topicLine || pub ? `<div class="item-kicker">${topicLine}${pub}</div>` : "";
+  const finding = item.findingLabel || "Key finding";
   const lead = s.keyFinding
-    ? `<div class="summary-primary" aria-label="Key finding for ${esc(item.label)}"><div class="summary-label">Key finding</div><div class="summary-text">${esc(s.keyFinding)}</div></div>
+    ? `<div class="summary-primary" aria-label="${esc(finding)} for ${esc(item.label)}"><div class="summary-label">${esc(finding)}</div><div class="summary-text">${marked(item.findingSegments, s.keyFinding, "finding-term")}</div></div>
        ${s.whyRead ? `<div class="summary-field reading-context-field" data-summary-label="Why read"><div class="summary-label">Why read</div><div class="summary-text">${esc(s.whyRead)}</div></div>` : ""}`
-    : "";
-  const noTopic = research && !item.topic && !item.abstract ? `<p class="reason-line">Title only; fit needs checking</p>` : "";
-  const why = `${item.topic ? `Best-matching interest: ${esc(item.topic)}. ` : ""}Selected because it looks relevant to your profile and carries useful editorial signals for today’s read.`;
+    : item.plainSummary ? `<div class="summary">${marked(item.findingSegments, item.plainSummary, "finding-term")}</div>` : "";
+  const commentaries = item.relatedCommentaries?.length ? `<ul class="related-commentaries" aria-label="Commentary on ${esc(item.title)}">${item.relatedCommentaries.map((c) =>
+    `<li><span class="publication-label">${esc(c.publicationLabel)}</span> · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a></li>`).join("")}</ul>` : "";
+  const noTopic = research && !item.topic && !item.abstract ? `<p class="topic-support">Title only; fit needs checking</p>` : "";
+  const abstract = item.abstract
+    ? `<div class="summary-field article-abstract"${item.abstractOnCard ? " hidden" : ""}><div class="summary-label">${research ? "Abstract" : "Text"}${item.abstractSource ? ` <span class="abstract-source">via ${esc(item.abstractSource)}</span>` : ""}</div><div class="summary-text">${marked(item.abstractSegments, item.abstract, "match-term")}</div></div>`
+    : item.abstractMissing ? `<div class="summary-field article-abstract-missing"><div class="summary-label">Abstract</div><div class="summary-text">${esc(item.abstractMissing)}</div></div>` : "";
+  const signal = item.topic && item.abstract && item.matchTerm
+    ? `<p class="signal-line">Text contains “${esc(item.matchTerm)}”${(item.abstractSegments || []).some((g) => g.match) ? " (marked in the abstract)" : ""}.</p>` : "";
+  const why = `${item.topic ? `Best-matching interest: ${esc(item.topic)}. ` : ""}Selected because it looks relevant to your profile and carries useful editorial signals for today’s read.${item.selectionNote ? ` ${esc(item.selectionNote)}` : ""}`;
+  const fullAuthors = item.authors && item.authors !== byline ? summaryField("Authors", item.authors, " article-authors") : "";
   return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}">
     <div class="item-main">
       <div class="item-head"><div class="item-heading">${typeLabel}${kicker}
         <a class="title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a></div></div>
       <div class="item-copy">
-        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || date ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && date ? " | " : ""}${date ? `<time datetime="${esc(date)}">${esc(dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div></div>
-        ${noTopic}${lead}
+        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || date ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && date ? " | " : ""}${date ? `<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div>
+        ${versionLinks(item)}${noTopic}</div>
+        ${lead}${commentaries}
         <details class="item-details"><summary>Details</summary><div class="item-details-body">
           <div class="ai-copy"><button class="copy-for-ai btn" type="button" data-ai-item title="Copy title, authors, DOI and abstract as a prompt for an AI assistant">Copy for AI</button><span class="sr-only" role="status"></span></div>
-          ${summaryField("Caveat", s.caveat)}
-          ${summaryField("Authors", item.authors, " article-authors")}
-          ${item.abstract ? summaryField(research ? "Abstract" : "Text", item.abstract, " article-abstract") : `<div class="summary-field article-abstract"><div class="summary-label">Abstract</div><div class="summary-text">Not available.</div></div>`}
+          ${s.keyFinding ? summaryField("Caveat", s.caveat) : ""}
+          ${(item.otherFields || []).map(([label, text]) => `<div class="summary-field"><div class="summary-label">${esc(label)}</div><div class="summary-text">${esc(text)}</div></div>`).join("")}
+          ${fullAuthors}${abstract}${signal}
           <div class="why-copy"><strong>Why this pick?</strong> ${why}</div>
         </div></details>
-        <div class="save-state" aria-live="polite"></div>
+        <div class="save-state${item.grade != null ? " saved" : ""}" aria-live="polite"></div>
       </div>
     </div>
+    ${articleFigure(item)}
     <div class="vote-panel">${feedbackControls(item, item.label)}
       <div class="item-actions">${bookmarkButton(item)}
         <details class="item-more"><summary aria-label="More actions for ${esc(item.label)}">More</summary>
@@ -482,7 +527,7 @@ async function render() {
   } catch (error) {
     if (!storageTrouble(error)) showError(errorText(error));
   } finally { desk.removeAttribute("aria-busy"); }
-  setStatus(app.ownsDesk ? (navigator.onLine === false ? "Offline · your saved reading is here" : "Saved in this browser profile") : $("#status").textContent);
+  setStatus(app.ownsDesk ? (navigator.onLine === false ? "Offline · your saved reading is here" : "Saved in this profile") : $("#status").textContent);
 }
 
 // ============================================================================
@@ -536,9 +581,9 @@ async function renderDigestPage(route) {
   ${missingNotice ? `<p class="notice" role="status">${esc(missingNotice)}</p>` : ""}
   <section class="digest-card" id="digest-content" tabindex="-1">
     <nav class="contents-nav" aria-label="In this digest">
-      <div class="contents-links">${sections.length > 1 ? sections.map((s, i) => `<a href="#section-${s.key}" data-section-link="${s.key}"${i === 0 ? ' aria-current="true"' : ""}>${esc(s.title)} <span>${s.items.length}</span></a>`).join("") : ""}</div>
+      ${sections.length > 1 ? `<div class="contents-links">${sections.map((s, i) => `<a href="#section-${s.key}" data-section-link="${s.key}"${i === 0 ? ' aria-current="true"' : ""}>${esc(s.title)} <span>${s.items.length}</span></a>`).join("")}</div>` : ""}
       <div class="edition-nav">
-        ${previous ? `<a class="btn edition-prev" href="#/digest/${esc(previous.id)}" rel="prev" aria-label="Previous digest">Previous</a>` : ""}
+        ${previous ? `<a class="edition-previous" href="#/digest/${esc(previous.id)}" rel="prev" aria-label="Previous digest">Previous</a>` : ""}
         <label class="sr-only" for="digest-date">Choose digest date</label>
         <select id="digest-date" aria-label="Choose digest date">${options.map((d) => `<option value="${d.synthetic ? "/" : esc(d.id)}"${d.id === viewId ? " selected" : ""}>${esc(digestOptionLabel(d.id, todayId))}</option>`).join("")}</select>
         <time class="digest-date sr-only" datetime="${esc(viewId)}">${esc(viewId)}</time>
@@ -559,7 +604,7 @@ async function renderDigestPage(route) {
             <button class="filter-chip" data-filter="preprints" data-filter-group="source" data-filter-value="preprints" type="button" aria-pressed="false">Preprints</button>
             <button class="filter-chip" data-filter="ai-cs" data-filter-group="source" data-filter-value="ai-cs" type="button" aria-pressed="false">AI / CS</button>
           </div></div></details>
-        <div class="filter-count" id="filter-count" role="status">${items.length} shown</div>
+        <div class="filter-count" id="filter-count" role="status">${items.length} of ${items.length}</div>
       </div></div>`}
     ${emptyState}
     ${sections.map((s, i) => `<details class="section-block" id="section-${s.key}" data-section="${s.key}"${i === 0 ? " open" : ""}>
@@ -605,6 +650,33 @@ async function renderDigestPage(route) {
     </div></details>
 </main>`;
   wireDigestPage(route);
+}
+
+// The figure loader (_base.html.j2): fetch the image only when the reader opens
+// it, first without cookies, then once as a plain image; never with a referrer.
+function wireFigures() {
+  $$(".article-figure").forEach((preview) => {
+    const image = $("img[data-src]", preview);
+    if (!image) return;
+    const unavailable = $(".figure-unavailable", preview), retry = $(".figure-retry", preview);
+    let state = "idle", restoreFocus = false;
+    const load = () => {
+      if (!preview.open || state === "loading") return;
+      restoreFocus = document.activeElement === retry;
+      state = "loading"; unavailable.hidden = true; image.hidden = false;
+      image.removeAttribute("src"); image.src = image.dataset.src;
+    };
+    image.addEventListener("error", () => {
+      if (state === "loading" && image.hasAttribute("crossorigin")) {
+        image.removeAttribute("crossorigin"); image.removeAttribute("src"); image.src = image.dataset.src; return;
+      }
+      state = "error"; image.hidden = true; unavailable.hidden = false;
+      if (restoreFocus) retry.focus();
+    });
+    image.addEventListener("load", () => { state = "loaded"; image.hidden = false; unavailable.hidden = true; if (restoreFocus) $(".figure-link", preview).focus(); });
+    retry.addEventListener("click", load);
+    preview.addEventListener("toggle", () => { if (state === "idle") load(); });
+  });
 }
 
 function wireOverflow() {
@@ -661,7 +733,8 @@ function wireDigestPage(route) {
       if (link) link.textContent = active ? visible : $$(".item", block).length;
     }
     const total = byKey.size;
-    if ($("#filter-count")) $("#filter-count").textContent = active ? `${shown} of ${total}` : `${total} shown`;
+    // The old page's filter runs on load too, so it always reads "N of M".
+    if ($("#filter-count")) $("#filter-count").textContent = `${active ? shown : total} of ${total}`;
     $("#filter-empty").hidden = !(active && !shown);
     for (const chip of $$(".filter-chip", root)) {
       const on = chip.dataset.filter === "all" ? !active : (state[chip.dataset.filterGroup] || "").split(",").includes(chip.dataset.filterValue);
@@ -691,6 +764,7 @@ function wireDigestPage(route) {
   });
   $("#header-brew").addEventListener("submit", (e) => { e.preventDefault(); startBrewRoute($("#reading-mode-select").value); });
   wireOverflow();
+  wireFigures();
   $("#digest-date").addEventListener("change", (e) => go(e.target.value === "/" ? "#/" : `#/digest/${e.target.value}`));
   root.querySelector("[data-open-digest]")?.addEventListener("click", (e) => go(`#/digest/${e.currentTarget.dataset.openDigest}`));
   $("#see-coverage")?.addEventListener("click", (e) => { e.preventDefault(); $(".about-brew").open = true; $("#source-details").focus(); });
@@ -770,6 +844,7 @@ function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = 
     for (const b of $$(".vote-btn", card)) { const on = Number(b.dataset.grade) === grade; b.classList.toggle("active", on); b.setAttribute("aria-pressed", String(on)); }
     $(".reason-block", card).hidden = !canHaveReasons(grade);
     $(".clear-rating", card).hidden = grade == null;
+    stateOf(card)?.classList.toggle("saved", grade != null);
   };
   const queueFor = (card) => {
     const key = card.dataset.itemId;
@@ -1092,6 +1167,7 @@ async function runBrew(mode) {
   };
   const controller = new AbortController();
   app.brewing = controller;
+  app.updates?.refresh();
   setStatus("Brewing…");
   try {
     if (navigator.onLine === false) throw Object.assign(new Error("You’re offline. Your saved digests are still here; brew again when you’re back online."), { kind: "offline" });
@@ -1104,9 +1180,11 @@ async function runBrew(mode) {
     $$("#stages li").forEach((li) => { li.dataset.state = "done"; li.classList.add("done"); });
     $("#cancel-button").hidden = true;
     app.brewing = null;
+    app.updates?.refresh();
     setTimeout(() => go(`#/digest/${result.digestId}`), 600);
   } catch (error) {
     app.brewing = null;
+    app.updates?.refresh();
     $(".brew-card").dataset.state = "paused";
     $("#cancel-button").hidden = true;
     if (error.kind === "cancelled") {
@@ -1484,7 +1562,7 @@ async function renderSettingsPage() {
       app.settingsDirty = false;
       sessionStorage.removeItem("dailydigest-topic-draft");
       errorsBox.hidden = true;
-      setStatus("Saved in this browser profile");
+      setStatus("Saved in this profile");
       if (after === "brew") startBrewRoute(app.profile.readingMode || "usual");
       else go("#/");
     } catch (error) {
@@ -1679,7 +1757,13 @@ function showOldSiteOffer(oldSite) {
     $("#old-site-import").disabled = true;
     $("#old-site-status").textContent = "Bringing over your earlier reading desk… Keep this tab open.";
     try {
-      const { summary } = await app.services.importOldSite({ replace: needsReplace });
+      const { summary, report } = await app.services.importOldSite({ replace: needsReplace });
+      const c = report?.counts || {};
+      if (!(c.votes || c.saved || c.digests || c.items || c.known)) {
+        // Nothing came over: keep the offer, so the reader can try again.
+        $("#old-site-status").textContent = `${summary} Nothing was found to bring over; you can try again.`;
+        return;
+      }
       box.hidden = true;
       try { localStorage.setItem(OLD_SITE_DISMISSED, "dismissed"); } catch { /* optional */ }
       await afterReplace(summary);
@@ -1730,7 +1814,8 @@ function showReleaseNotice(release) {
   $("#release-reload").hidden = true;
   $("#release-dismiss").textContent = "Got it";
   box.hidden = false;
-  $("#release-dismiss").onclick = async () => { box.hidden = true; await app.services.markReleaseSeen(release.version); };
+  // A listener, not onclick: the update notice (pwa.mjs) owns onclick on the same buttons.
+  $("#release-dismiss").addEventListener("click", async () => { box.hidden = true; await app.services.markReleaseSeen(release.version); }, { once: true });
 }
 
 function showBackupReminder(backup) {
@@ -1821,8 +1906,37 @@ async function connectDesktopApp(link) {
   } catch (error) { await openData("companion"); $("#companion-status").textContent = errorText(error); }
 }
 
+// The page's startup error (also used when the release guard stops the page).
+function startupFailed(error) {
+  const s = $("#startup"); s.dataset.state = "error";
+  $("#startup-title").textContent = "Couldn't open your reading desk";
+  $("#startup-status").textContent = errorText(error);
+  $("#startup-topics-form").hidden = true;
+  $("#retry").hidden = false;
+  setStatus("Couldn't open your reading desk");
+}
+
+// The previous website's service worker (its scope covers reader/) serves this
+// page cross-origin isolated until the reader's own worker takes over, and an
+// isolated page is refused the brewing worker (ERR_BLOCKED_BY_RESPONSE). The
+// reader never asks for isolation, so reload once under its own worker.
+async function leaveForeignIsolation() {
+  if (!globalThis.crossOriginIsolated) return false;
+  const key = "dailydigest-reader:isolation-reload";
+  try { if (sessionStorage.getItem(key)) return false; sessionStorage.setItem(key, "1"); } catch { return false; }
+  if (!(await registerReaderSW().catch(() => null))) return false;
+  await navigator.serviceWorker.ready;
+  location.reload();
+  return true;
+}
+
 async function boot() {
+  // A page and modules from different releases reload once, before storage opens.
+  try { if (!guardReaderRelease()) return; } catch (error) { wireShell(); startupFailed(error); return; }
+  if (await leaveForeignIsolation()) return;
   applyPrefs();
+  const install = createInstallPrompt({ onChange: (available) => { $("#install").hidden = !available; } });
+  $("#install").addEventListener("click", () => install.prompt());
   const connectLink = takeConnectLink();
   try { if (!localStorage.getItem(GUIDE_SEEN)) $("#open-guide").setAttribute("data-first-run", ""); } catch { /* ignore */ }
   wireShell();
@@ -1833,17 +1947,14 @@ async function boot() {
     app.services = await (await import("./services.mjs")).connectServices();
     app.info = await app.services.start();
   } catch (error) {
-    const s = $("#startup"); s.dataset.state = "error";
-    $("#startup-title").textContent = "Couldn't open your reading desk";
-    $("#startup-status").textContent = errorText(error);
-    $("#startup-topics-form").hidden = true;
-    $("#retry").hidden = false;
+    startupFailed(error);
     // The store opened but the desk would not: offer the recovery tools.
     $("#recovery-tools").hidden = !app.services?.recoveryExport;
-    setStatus("Couldn't open your reading desk");
     return;
   }
   app.profile = app.info.profile;
+  // As the old guide.mjs: a saved desk needs no first-visit cue.
+  if (app.profile) $("#open-guide").removeAttribute("data-first-run");
   for (const b of ["#open-guide", "#open-more", "#open-backup", "#open-restore"]) $(b).disabled = false;
   if (!app.profile && !location.hash.startsWith("#/settings")) history.replaceState(null, "", "#/welcome");
   window.addEventListener("hashchange", onHashChange);
@@ -1851,6 +1962,10 @@ async function boot() {
   showReleaseNotice(app.info.release);
   showBackupReminder(app.info.backup);
   showOldSiteOffer(app.info.oldSite);
+  // The installable app: its service worker, and "A new version of DailyDigest is ready."
+  const registration = await registerReaderSW().catch(() => null);
+  app.updates = bindUpdateNotice({ registration, isBusy: () => Boolean(app.brewing),
+    beforeReload: async () => { if (app.settingsDirty) throw new Error("Save or cancel your Settings changes before updating."); } });
   refreshStorageProtection();
   refreshCompanion();
   if (connectLink) await connectDesktopApp(connectLink);

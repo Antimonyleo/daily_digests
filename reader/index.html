@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#256f52">
   <title>DailyDigest</title>
   <link rel="stylesheet" href="./style.css">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="../browser/app-icon.svg" type="image/svg+xml">
   <script>
     // Theme before first paint (same keys as the old site).
@@ -24,6 +25,7 @@
   <header class="browser-bar shell">
     <p class="browser-status"><span id="status">Opening your reading desk…</span></p>
     <span id="announcements" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
+    <button id="install" type="button" hidden title="Install a DailyDigest browser app shortcut">Install</button>
     <button id="app-connected" class="app-connected" type="button" hidden>App connected</button>
     <button id="open-guide" type="button" disabled>Guide</button>
     <div class="more-menu">
