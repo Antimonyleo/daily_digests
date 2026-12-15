@@ -106,15 +106,62 @@ export function containsTerm(text, term) {
 // Similarity-squared weighted mean of the k nearest rated papers' signed grade
 // weights (+1 must read ... -0.8 not for me). A paper never matches its own rating.
 export function knnScores(candidates, exemplars, k = 8) {
+  const n = exemplars.length;
+  if (!n) return candidates.map(() => 0);
+  // Every candidate meets every rated paper (thousands x hundreds). Rated
+  // papers sit in one contiguous matrix; each dot product runs as two rated
+  // papers x four partial sums in doubles, then rounds to float32 as the
+  // brew's float32 product does. A running top-k replaces a full sort.
+  const d = exemplars[0].u.length;
+  const matrix = new Float64Array(n * d);
+  exemplars.forEach((e, i) => matrix.set(e.u, i * d));
+  const keys = exemplars.map((e) => e.key ?? e.id);
+  const kk = Math.min(k, n);
+  const vec = new Float64Array(d), sims = new Float64Array(n);
+  const topSim = new Float64Array(kk), topIdx = new Int32Array(kk);
   return candidates.map(({ id, key, u }) => {
+    vec.set(u);
+    let i = 0;
+    for (; i + 2 <= n; i += 2) {
+      const o = i * d, p = o + d;
+      let a0 = 0, a1 = 0, a2 = 0, a3 = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+      let j = 0;
+      for (; j + 4 <= d; j += 4) {
+        const x0 = vec[j], x1 = vec[j + 1], x2 = vec[j + 2], x3 = vec[j + 3];
+        a0 += x0 * matrix[o + j]; a1 += x1 * matrix[o + j + 1];
+        a2 += x2 * matrix[o + j + 2]; a3 += x3 * matrix[o + j + 3];
+        b0 += x0 * matrix[p + j]; b1 += x1 * matrix[p + j + 1];
+        b2 += x2 * matrix[p + j + 2]; b3 += x3 * matrix[p + j + 3];
+      }
+      for (; j < d; j++) { a0 += vec[j] * matrix[o + j]; b0 += vec[j] * matrix[p + j]; }
+      sims[i] = (a0 + a1) + (a2 + a3);
+      sims[i + 1] = (b0 + b1) + (b2 + b3);
+    }
+    for (; i < n; i++) {
+      let a = 0;
+      for (let j = 0, o = i * d; j < d; j++) a += vec[j] * matrix[o + j];
+      sims[i] = a;
+    }
     const self = key ?? id;
-    const sims = exemplars.map((e) => ((e.key ?? e.id) === self ? -1 : f32(dot(u, e.u))));
-    const top = sims.map((_, i) => i).sort((a, b) => sims[a] - sims[b] || a - b)
-      .slice(-Math.min(k, sims.length));
+    let filled = 0;
+    for (let i = 0; i < n; i++) {
+      const sim = keys[i] === self ? -1 : f32(sims[i]);
+      // Kept ascending by (similarity, index): ties go to the later rating,
+      // as a stable sort does; index i is always the largest so far.
+      if (filled < kk) {
+        let p = filled++;
+        while (p > 0 && topSim[p - 1] > sim) { topSim[p] = topSim[p - 1]; topIdx[p] = topIdx[p - 1]; p--; }
+        topSim[p] = sim; topIdx[p] = i;
+      } else if (sim >= topSim[0]) {
+        let p = 0;
+        while (p + 1 < kk && topSim[p + 1] <= sim) { topSim[p] = topSim[p + 1]; topIdx[p] = topIdx[p + 1]; p++; }
+        topSim[p] = sim; topIdx[p] = i;
+      }
+    }
     let num = 0, den = 0;
-    for (const i of top) {
-      const w = Math.max(sims[i], 0) ** 2;
-      num += w * exemplars[i].gw;
+    for (let t = 0; t < kk; t++) {
+      const w = Math.max(topSim[t], 0) ** 2;
+      num += w * exemplars[topIdx[t]].gw;
       den += w;
     }
     return den > 0 ? f32(num / den) : 0;
