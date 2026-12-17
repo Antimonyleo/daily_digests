@@ -36,6 +36,10 @@ If you use [Reader](https://antimonyleo.github.io/daily_digests/reader/), choose
 
 In Reader, go to **Settings → Summaries**, select a method labelled **via desktop app** and save. Pairing alone leaves local summaries enabled. Keep the app open while brewing. Only the selected articles and a short profile are sent for summaries. Reader can reuse a successful summary for the same article, profile and method. Check **About this digest** for the method used and any fallback to local extracts.
 
+Sign in to Claude Code or Codex on the computer running the app. The menu shows installed commands even when you’re signed out. Each command uses its own default model unless you configured a model for that method in the desktop app.
+
+Some browsers block connections from the website to a local app. If you see “Could not reach the desktop app”, try Chrome, Edge or Firefox on the same computer. You can also keep using local summaries in your current browser. Download a backup before switching browsers.
+
 Connecting does not synchronize your reading desks. Use **More → Desktop app → Disconnect** in Reader to remove the connection.
 
 ## Bring the website’s reading desk to the app
@@ -75,7 +79,7 @@ The private key stays in the app’s `data/` folder and in the website you conne
 | What you see | Likely cause and fix |
 |---|---|
 | “Failed to fetch” when connecting | Allow local network access for the site (lock icon → Site settings), and check the app is still running. |
-| Connected, but no Claude or Codex choice | The command isn’t installed or signed in on that computer. Run `claude --version` or `codex --version` in a terminal. |
-| Summaries look like the basic ones | The provider failed and DailyDigest fell back to its own summary. Check your plan’s usage limit. |
+| Connected, but no Claude or Codex choice | Check that the desktop app can find the command. Run `claude --version` or `codex --version` in a terminal. |
+| Summaries look like the basic ones | The provider failed and DailyDigest fell back to its own summary. Check your sign-in with `claude auth status` or `codex login status`, then check your plan’s usage limit. |
 
 Not yet tested on a real Mac or Windows computer: the installer and the morning digest.

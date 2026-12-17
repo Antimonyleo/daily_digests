@@ -288,3 +288,40 @@ def test_reading_desk_upload_needs_the_app_to_accept_it(settings):
         assert request(http, "GET", "/state").status_code == 405
         for retired in ("/email", "/inbound", "/inbound/ack", "/backup"):
             assert request(http, "POST", retired, json={}).status_code == 404
+
+
+@pytest.mark.parametrize(("configured", "requested", "expected"), [
+    ("extractive", "claude_cli", ""),
+    ("api", "codex_cli", ""),
+    ("claude_cli", "codex_cli", ""),
+    ("codex_cli", "codex_cli", "selected-model"),
+    ("claude_cli", "claude_cli", ""),
+])
+def test_desktop_cli_only_receives_its_own_model(settings, monkeypatch, configured, requested, expected):
+    from dailydigest import summarize as native
+
+    settings.llm_backend = configured
+    if requested != configured or expected:
+        settings.llm_model = "selected-model"
+    initial_model = settings.llm_model
+    monkeypatch.setattr(companion.shutil, "which", lambda command: "/fixture/" + command)
+    calls = []
+
+    def generate(system, user, backend, *, settings, **kwargs):
+        calls.append((backend, settings.llm_model))
+        return '{"1":"A research summary."}'
+
+    monkeypatch.setattr(native, "_cli_text", generate)
+    with client(settings) as http:
+        before = request(http, "GET", "/health").json()["provider_identities"][requested]
+        response = request(http, "POST", "/summarize", json={
+            "backend": requested, "items": [{"id": 1, "title": "One selected article"}]})
+        assert response.status_code == 200
+        response = request(http, "POST", "/text", json={
+            "backend": requested, "system": "Read", "user": "Summarize"})
+        assert response.status_code == 200
+        assert calls == [(requested, expected)] * 2
+        assert settings.llm_model == initial_model
+        if requested != configured:
+            settings.llm_backend = requested
+            assert request(http, "GET", "/health").json()["provider_identities"][requested] != before

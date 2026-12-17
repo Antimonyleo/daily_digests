@@ -212,10 +212,21 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
                 available.append(name)
         return available
 
+    def uses_cli_model(backend):
+        # A saved API model or another CLI's model is not a valid override.
+        return settings.llm_backend == backend and "llm_model" in settings.model_fields_set
+
+    def for_backend(backend, **updates):
+        if backend in {"claude_cli", "codex_cli"} and not uses_cli_model(backend):
+            updates["llm_model"] = ""
+        return settings.model_copy(update={"llm_backend": backend, **updates})
+
     def provider_identity(backend):
         identity = {"backend": backend}
         if backend != "extractive":
             identity["model"] = getattr(settings, "llm_model", "")
+        if backend in {"claude_cli", "codex_cli"}:
+            identity["model_override"] = uses_cli_model(backend)
         if backend in {"api", "anthropic"}:
             base = urlsplit(getattr(settings, "llm_base_url", ""))
             # Credentials never participate: remove URL userinfo, query, and
@@ -252,8 +263,7 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
                 native._check_cancel(should_cancel)
                 budget = min(native._CLI_TOTAL_BUDGET if is_cli else settings.llm_summary_budget_seconds,
                              payload.timeout)
-                configured = settings.model_copy(update={"llm_backend": payload.backend,
-                                                         "llm_summary_budget_seconds": budget})
+                configured = for_backend(payload.backend, llm_summary_budget_seconds=budget)
                 cli_budget = native._CLI_TOTAL_BUDGET
                 try:
                     if is_cli:
@@ -283,7 +293,7 @@ def create_app(*, token, allowed_origin="https://antimonyleo.github.io", setting
         from dailydigest import summarize as native
         from dailydigest.brew import BrewCancelled
 
-        configured = settings.model_copy(update={"llm_backend": payload.backend})
+        configured = for_backend(payload.backend)
 
         def generate(should_cancel):
             with _provider_lock(lock, should_cancel):
