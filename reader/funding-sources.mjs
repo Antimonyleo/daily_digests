@@ -683,6 +683,14 @@ async function fetchGrantsGov(ctx, spec, profile) {
       if (parsed !== null) { deadline = parsed; break; }
     }
     if (deadline !== null && !(today <= deadline && deadline <= horizon)) continue;
+    // Match grants_gov.py: stale undated drafts can remain in the search index.
+    const forecast = casefold(pyStr(or(hit.oppStatus, "posted"))) === "forecasted";
+    if (deadline === null && forecast && !truthy(detail.synopsis)) {
+      const fiscal = String(synopsis.fiscalYear || "");
+      const updated = date(synopsis.lastUpdatedDate);
+      if (/^20[0-9]{2}$/.test(fiscal) && +fiscal < year && updated && +updated.slice(0, 4) < year
+          && !synopsis.estSynopsisPostingDate && !synopsis.estSynopsisPostingDateStr) continue;
+    }
     const number = pyStrip(pyStr(or(detail.opportunityNumber, hit.number, hit.id)));
     const title = pyStrip(text(or(detail.opportunityTitle, hit.title, "")));
     if (!number || !title) continue;
@@ -702,7 +710,7 @@ async function fetchGrantsGov(ctx, spec, profile) {
       published_at: dayMs(date(or(synopsis.postingDate, synopsis.postingDateStr, hit.openDate))),
       metadata: {
         opportunity_type: slug(instruments.length ? instruments[0] : "grant", "grant"),
-        status: casefold(pyStr(or(hit.oppStatus, "posted"))) === "forecasted" ? "forthcoming" : "open",
+        status: forecast ? "forthcoming" : "open",
         official: true,
         verified_at: pyIso(ctx.now),
         funder: agency,

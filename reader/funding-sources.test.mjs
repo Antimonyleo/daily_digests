@@ -220,3 +220,22 @@ test("a Grants.gov 429 retries the same id and slows subsequent groups for this 
   assert.deepEqual(waits, [2000]);
   assert.equal(laterPeak, 1);
 });
+
+test("Grants.gov excludes a stale forecast without a current round but keeps extensions and unknown years", async () => {
+  const spec = { ...golden.specs.find(s => s.kind === "grants_gov"), profile_driven: false, query: "physics" };
+  const forecasts = {
+    old: { fiscalYear: "2024", lastUpdatedDate: "Nov 20, 2023" },
+    extended: { fiscalYear: "2024", lastUpdatedDate: "Nov 20, 2023", estApplicationResponseDate: "Jan 15, 2027" },
+    recent: { fiscalYear: 2025, lastUpdatedDate: "Dec 10, 2026" },
+    current: { fiscalYear: "2026", lastUpdatedDate: "Nov 20, 2023" }, unknown: {},
+    posted: { fiscalYear: "2024", lastUpdatedDate: "Nov 20, 2023" },
+  };
+  const ids = Object.keys(forecasts);
+  const fetch = async (url, init) => {
+    const id = JSON.parse(init.body).opportunityId;
+    if (!id) return Response.json({ data: { oppHits: ids.map(id => ({ id, title: id, oppStatus: id === "posted" ? "posted" : "forecasted" })) } });
+    return Response.json({ data: { opportunityNumber: id, forecast: forecasts[id] } });
+  };
+  const { items } = await runFundingSearches({ specs: [spec], now: Date.parse("2026-12-17T12:00Z"), fetch });
+  assert.deepEqual(items.map(i => i.external_id), ids.slice(1));
+});

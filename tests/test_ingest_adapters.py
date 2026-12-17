@@ -728,6 +728,34 @@ def test_grants_gov_missing_official_response_is_a_source_failure(monkeypatch, s
         )
 
 
+def test_grants_gov_stale_forecast_without_a_current_round(monkeypatch):
+    from dailydigest.ingest import grants_gov
+
+    monkeypatch.setattr(grants_gov, "_today", lambda: date(2026, 12, 17))
+    forecasts = {
+        "old": {"fiscalYear": "2024", "lastUpdatedDate": "Nov 20, 2023"},
+        "extended": {"fiscalYear": "2024", "lastUpdatedDate": "Nov 20, 2023", "estApplicationResponseDate": "Jan 15, 2027"},
+        "recent": {"fiscalYear": 2025, "lastUpdatedDate": "Dec 10, 2026"},
+        "current": {"fiscalYear": "2026", "lastUpdatedDate": "Nov 20, 2023"},
+        "unknown": {},
+        "posted": {"fiscalYear": "2024", "lastUpdatedDate": "Nov 20, 2023"},
+    }
+
+    def post(url, payload):
+        if url == grants_gov.GrantsGovSource.SEARCH_URL:
+            return {"data": {"oppHits": [
+                {"id": k, "title": k, "oppStatus": "posted" if k == "posted" else "forecasted"}
+                for k in forecasts
+            ]}}
+        key = payload["opportunityId"]
+        return {"data": {"opportunityNumber": key, "forecast": forecasts[key]}}
+
+    monkeypatch.setattr(grants_gov, "_post_json", post)
+    source = grants_gov.GrantsGovSource()
+    spec = _spec(name="Grants.gov", kind="grants_gov", section="opportunities", query="RNA")
+    assert [item.external_id for item in source.fetch(spec)] == list(forecasts)[1:]
+
+
 def test_grants_gov_one_unreadable_detail_does_not_discard_verified_calls(monkeypatch):
     import httpx
 

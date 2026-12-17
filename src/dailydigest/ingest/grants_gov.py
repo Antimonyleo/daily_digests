@@ -195,6 +195,16 @@ class GrantsGovSource:
                     break
             if deadline is not None and not (today <= deadline <= horizon):
                 continue
+            # Grants.gov can keep an old fiscal year's undated draft indexed as
+            # forecasted. Keep extensions, current updates and ambiguous records.
+            raw_status = str(hit.get("oppStatus") or "posted").casefold()
+            if deadline is None and raw_status == "forecasted" and not detail.get("synopsis"):
+                fiscal = str(synopsis.get("fiscalYear") or "")
+                updated = _date(synopsis.get("lastUpdatedDate"))
+                if (re.fullmatch(r"20[0-9]{2}", fiscal) and int(fiscal) < today.year
+                        and updated and updated.year < today.year
+                        and not (synopsis.get("estSynopsisPostingDate") or synopsis.get("estSynopsisPostingDateStr"))):
+                    continue
             number = str(
                 detail.get("opportunityNumber") or hit.get("number") or hit.get("id")
             ).strip()
@@ -230,7 +240,6 @@ class GrantsGovSource:
                 for row in synopsis.get("fundingInstruments") or []
                 if str(row.get("description") or "").strip()
             ]
-            raw_status = str(hit.get("oppStatus") or "posted").casefold()
             status = "forthcoming" if raw_status == "forecasted" else "open"
             metadata: dict[str, Any] = {
                 "opportunity_type": _slug(instruments[0] if instruments else "grant", "grant"),
