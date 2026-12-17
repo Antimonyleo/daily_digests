@@ -2541,6 +2541,7 @@ def _website_links(request: Request) -> dict[str, str]:
     data_dir = Path(get_settings().db_path).resolve().parent
     port = request.url.port or 8765
     return {"connect": desktop_link.connect_url(data_dir, port),
+            "reader": desktop_link.connect_url(data_dir, port, reader=True),
             "bring": desktop_link.connect_url(data_dir, port, bring=True)}
 
 

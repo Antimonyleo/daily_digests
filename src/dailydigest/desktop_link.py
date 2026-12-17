@@ -64,10 +64,13 @@ def link_token(data_dir: Path) -> str:
     return token
 
 
-def connect_url(data_dir: Path, port: int, *, bring: bool = False) -> str:
+def connect_url(data_dir: Path, port: int, *, bring: bool = False, reader: bool = False) -> str:
     """Open the website and connect it; with bring, it then offers to send its reading desk here."""
     endpoint = quote(f"http://127.0.0.1:{port}/link", safe="")
-    return f"{website_url()}#connect={endpoint}&key={link_token(data_dir)}" + ("&bring=1" if bring else "")
+    site = website_url()
+    if reader and not site.rstrip("/").endswith("/reader"):
+        site = site.rstrip("/") + "/reader/"
+    return f"{site}#connect={endpoint}&key={link_token(data_dir)}" + ("&bring=1" if bring else "")
 
 
 def stage_import(data_dir: Path, snapshot: str) -> int:

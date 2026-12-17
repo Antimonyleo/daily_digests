@@ -21,7 +21,7 @@
 //   sections: {industry|ai|regulatory|world|opportunities|events: {on: boolean, max: number}},  // max 0–30
 //   opportunityProfile: OpportunityProfile|null,  // "Your details for funding and event matching"
 //   publicationEnrichment: boolean,     // "Look up paper details online"
-//   summary: {backend: "extractive"|"api"|"anthropic", baseUrl, model, hasKey: boolean},
+//   summary: {backend: "extractive"|"api"|"anthropic"|"desktop:<method>", baseUrl, model, hasKey: boolean},
 //   timeZone: string,                   // IANA, detected on first save
 //   readingMode: "full"|"usual"|"minimal",  // digest size (the "reading amount")
 // }
@@ -208,6 +208,9 @@ export function validateProfile(p, hasSavedKey = false) {
   }
   return errors;
 }
+
+// Browser-only opt-in. A legacy CLI preference never authorizes a desktop request.
+export const DESKTOP_METHODS = ["claude_cli", "codex_cli", "api", "anthropic"];
 
 // The desktop app's "Connect the website" link: #connect=<its /link address>&key=<its key>[&bring=1].
 export function parseConnectLink(hash) {

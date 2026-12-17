@@ -14,7 +14,7 @@
 
 export { backupReminderDue, parseConnectLink } from "./services.mjs";
 import { DEADLINE_KEEP } from "./select.mjs";
-import { parseConnectLink } from "./services.mjs";
+import { parseConnectLink, DESKTOP_METHODS } from "./services.mjs";
 import { guardReaderRelease, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
 
 export const esc = (value) => String(value ?? "").replace(/[&<>"']/g,
@@ -1541,9 +1541,25 @@ const BACKENDS = [
   { value: "extractive", label: "Local extractive", title: "Extractive", lead: "recommended for the first run.", desc: "Free. No account, API key, or paid AI subscription." },
   { value: "api", label: "OpenAI-compatible API", title: "OpenAI-compatible API", lead: "optional richer summaries.", desc: "OpenAI, OpenRouter, Ollama, vLLM, or another compatible endpoint. Online providers use separate API billing.", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   { value: "anthropic", label: "Anthropic Claude API", title: "Anthropic Claude API", lead: "native Messages API.", desc: "Uses an Anthropic Console API key and API billing; a Claude chat subscription is not an API key.", url: "https://api.anthropic.com/v1", model: "claude-haiku-4-5-20251001" },
-  { value: "claude_cli", label: "Signed-in Claude Code", title: "Signed-in Claude Code", lead: "use your local Claude login.", desc: "Requires the claude command to be installed and signed in. Tools and session persistence are disabled for summaries.", desktop: true },
-  { value: "codex_cli", label: "Signed-in Codex", title: "Signed-in Codex", lead: "use your local ChatGPT/Codex login.", desc: "Requires the codex command to be installed and signed in. Runs ephemerally, read-only, with agent tools disabled.", desktop: true },
+  { value: "claude_cli", label: "Signed-in Claude Code", title: "Signed-in Claude Code", desktop: true },
+  { value: "codex_cli", label: "Signed-in Codex", title: "Signed-in Codex", desktop: true },
 ];
+export function summaryMethods(connection = {}, selected = "") {
+  const advertised = connection.connected && connection.capabilities?.summarize;
+  const methods = BACKENDS.filter(b => !b.desktop);
+  for (const backend of DESKTOP_METHODS) {
+    const b = BACKENDS.find(m => m.value === backend);
+    const value = "desktop:" + backend;
+    const disabled = !Array.isArray(advertised) || !advertised.includes(backend);
+    if (!b.desktop && disabled && selected !== value) continue;
+    const label = b.title + " via desktop app";
+    methods.push({ value, label, title: label, desktop: true, disabled,
+      desc: disabled ? "Connect a desktop app that offers this method. Until then, summaries stay local."
+        : "The desktop app uses its configured model. Keep it open while brewing." });
+  }
+  return methods;
+}
+
 const PROVIDER_HINT = { anthropic: "Recommended economical model: Claude Haiku 4.5.", api: "Online API accounts are billed separately from chat subscriptions." };
 
 function settingsRow(id, title, value, tooltip, body, { open = false, cls = "settings-row settings-disclosure", valueId = "" } = {}) {
@@ -1564,6 +1580,9 @@ async function renderSettingsPage() {
   if (rows.some((r) => r.weight == null)) percentages(rows.map(() => 1)).forEach((w, i) => { rows[i].weight = w; });
   let weightsEdited = false;
   const profile = structuredClone(base);
+  const methods = summaryMethods(await app.services.companionStatus(), profile.summary.backend);
+  // A legacy CLI preference stays dormant until a desktop method is chosen.
+  const selected = methods.find(m => m.value === profile.summary.backend) || methods[0];
   let downweight = [...(profile.downweight || [])];
   let removed = null;
 
@@ -1572,7 +1591,7 @@ async function renderSettingsPage() {
   desk.innerHTML = `<main class="wrap" id="page-content" tabindex="-1"><div class="card">
   ${firstUse ? "" : `<nav class="settings-nav" aria-label="Settings navigation"><a class="btn" href="#/">← Back to today’s digest</a></nav>`}
   <h1>${firstUse ? "Welcome to DailyDigest" : "DailyDigest settings"}</h1>
-  ${firstUse ? `<p class="lede">Add a research topic and brew. Everything else is optional and can be changed later.</p>` : ""}
+  ${firstUse ? `<p class="lede">Add a topic and brew. You can change everything later.</p>` : ""}
   <div class="errors" id="settings-errors" role="alert" aria-live="assertive" tabindex="-1" hidden></div>
   <form id="settings-form" class="settings-refined" novalidate>
     <div class="step topic-step">
@@ -1606,13 +1625,13 @@ async function renderSettingsPage() {
       <label class="article-type-check"><input type="checkbox" name="publication_enrichment" value="true" aria-describedby="article-type-hint"${profile.publicationEnrichment ? " checked" : ""}> Verify article types online</label>
       <p class="hint" id="article-type-hint">Looks up each pick’s DOI in Europe PMC and Crossref to tell reviews, comments and corrections apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p>
       ${opportunityProfileForm(profile.opportunityProfile, Boolean(profile.sections.opportunities?.on || profile.sections.events?.on))}</div>`)}
-    ${settingsRow("summary-options", "Summaries", BACKENDS.find((b) => b.value === profile.summary.backend)?.label || "Local extractive", "Choose local summaries or an explicitly configured provider.", `
-      ${helpFor(`<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. For signed-in Claude Code or Codex, brew in the desktop app (More, then Desktop app).</p>`)}
+    ${settingsRow("summary-options", "Summaries", selected.label, "Choose local summaries or an explicitly configured provider.", `
+      ${helpFor(`<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. To use Claude Code or Codex, open Website in the desktop app’s settings and choose Connect Reader. Then select a desktop method here.</p>`)}
       <div class="settings-provider-choice"><label for="summary-backend">Method</label>
-      <select id="summary-backend" name="llm_backend">${BACKENDS.map((b) => `<option value="${b.value}"${b.value === profile.summary.backend ? " selected" : ""}${b.desktop ? " disabled" : ""}>${esc(b.title)}${b.desktop ? " (Desktop app only)" : ""}</option>`).join("")}</select></div>
+      <select id="summary-backend" name="llm_backend">${methods.map((b) => `<option value="${b.value}"${b.value === selected.value ? " selected" : ""}${b.disabled ? " disabled" : ""}>${esc(b.title)}</option>`).join("")}</select></div>
       <p class="hint" id="backend-desc"></p>
       <p class="hint" data-companion-note hidden></p>
-      <details class="settings-disclosure"><summary>What does an AI provider receive?</summary><p class="hint">For each pick: its title, source, section, date, an internal ID, up to 1,500 characters of the abstract, and short contribution, claim and evidence labels (which may name your topics). For personalisation: up to 20 of your topics and the first 400 characters of your research goal. A catch-up briefing adds up to 60 titles and sources and how many days you were away. Local extractive sends nothing.</p></details>
+      <details class="settings-disclosure"><summary>What does an AI provider receive?</summary><p class="hint">For each pick: its title, source, section, date, an internal ID, up to 1,500 characters of the abstract, and short contribution, claim and evidence labels (which may name your topics). Desktop methods also send authors and article URLs to the linked app. For personalisation: up to 20 of your topics and the first 400 characters of your research goal. A catch-up briefing adds up to 60 titles and sources and how many days you were away. Local extractive sends nothing.</p></details>
       <div class="api-fields" id="api-fields">
         <div id="api-auth-fields">
           <label for="llm_base_url">Base URL</label><input type="url" id="llm_base_url" name="llm_base_url" value="${esc(profile.summary.baseUrl)}">
@@ -1792,12 +1811,12 @@ async function renderSettingsPage() {
 
   // ---- Summaries ----
   const backendSelect = $("#summary-backend");
-  let lastBackend = backendSelect.value;
+  let lastBackend = backendSelect.value, methodChanged = false;
   function refreshBackend() {
-    const b = BACKENDS.find((x) => x.value === backendSelect.value);
-    const prev = BACKENDS.find((x) => x.value === lastBackend);
+    const b = methods.find((x) => x.value === backendSelect.value);
+    const prev = methods.find((x) => x.value === lastBackend);
     $("#backend-desc").textContent = b.desc;
-    $("#api-fields").hidden = b.value === "extractive";
+    $("#api-fields").hidden = !["api", "anthropic"].includes(b.value);
     $("#api-auth-fields").hidden = !["api", "anthropic"].includes(b.value);
     $("#connection-check-controls").hidden = !["api", "anthropic"].includes(b.value);
     $("#provider-hint").textContent = PROVIDER_HINT[b.value] || "";
@@ -1806,11 +1825,12 @@ async function renderSettingsPage() {
     if (b.url && (!$("#llm_base_url").value || $("#llm_base_url").value === prev?.url)) $("#llm_base_url").value = b.url;
     if (b.model && (!$("#llm_model").value || $("#llm_model").value === prev?.model)) $("#llm_model").value = b.model;
     const note = $("[data-companion-note]");
-    note.hidden = !b.desktop; note.textContent = "This setting is kept for the desktop app. The website uses local extractive summaries.";
+    note.hidden = !b.desktop;
+    note.textContent = "On Brew, the app receives selected articles and a short profile for the chosen AI provider. Missing summaries use local extracts.";
     lastBackend = b.value;
   }
   refreshBackend();
-  backendSelect.addEventListener("change", () => { refreshBackend(); markDirty(); });
+  backendSelect.addEventListener("change", () => { methodChanged = true; refreshBackend(); markDirty(); });
   $("#test-api-connection").addEventListener("click", async () => {
     const out = $("#connection-check-status");
     out.textContent = "Testing this API connection…";
@@ -1844,7 +1864,7 @@ async function renderSettingsPage() {
     const val = (id, text) => { const el = $(`#${id} > summary .settings-value`); if (el) el.textContent = text; };
     const on = SECTION_SETTINGS.filter((s) => $(`#include_${s.key}`).checked);
     val("digest-sections", on.length ? ["Research", ...on.map((s) => s.short)].join(" · ") : "Research only · add funding, events and more");
-    val("summary-options", BACKENDS.find((b) => b.value === backendSelect.value)?.label || "");
+    val("summary-options", methods.find((b) => b.value === backendSelect.value)?.label || "");
     const authors = $("#authors_of_interest").value.split("\n").filter((l) => l.trim()).length;
     val("author-settings", authors ? `${authors} researcher${authors === 1 ? "" : "s"}` : "None yet");
     const seeds = $("#seed_works").value.split("\n").filter((l) => l.trim());
@@ -1891,7 +1911,7 @@ async function renderSettingsPage() {
         ...Object.fromEntries(OPPORTUNITY_FIELDS.map((f) => [f.key, String(fd.get(f.name) || "").trim()])),
         ...Object.fromEntries(OPPORTUNITY_PREFERENCES.map((f) => [f.key, csvList(fd.get(f.key))])),
         minimum_lead_days: String(fd.get("minimum_lead_days") ?? "").trim() === "" ? 7 : Number(fd.get("minimum_lead_days")) },
-      summary: { ...profile.summary, backend: backendSelect.value, baseUrl: $("#llm_base_url").value.trim(), model: $("#llm_model").value.trim() },
+      summary: { ...profile.summary, backend: methodChanged ? backendSelect.value : profile.summary.backend, baseUrl: $("#llm_base_url").value.trim(), model: $("#llm_model").value.trim() },
       timeZone: profile.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
     if (fd.get("remove_llm_api_key") === "true") next.apiKey = "";
@@ -1990,7 +2010,9 @@ async function refreshDataDialog() {
 
 async function refreshCompanion() {
   const c = await app.services.companionStatus().catch(() => ({ connected: false }));
-  $("#companion-status").textContent = c.connected ? "Connected." : "Not connected.";
+  const available = summaryMethods(c).filter(m => m.desktop && !m.disabled);
+  $("#companion-status").textContent = !c.connected ? "Not connected." : available.length
+    ? "Connected. Choose a desktop method in Settings → Summaries." : "Connected.";
   $("#companion-connected").hidden = !c.connected;
   $("#companion-get").hidden = c.connected;
   $("#app-connected").hidden = !c.connected;

@@ -203,16 +203,18 @@ export function sourceCheck(feed, personalStats = [], deadlineStats = null) {
   return rows;
 }
 
-const SUMMARY_LABELS = { api: "OpenAI-compatible API", anthropic: "Anthropic API" };
+const SUMMARY_LABELS = { claude_cli: "Claude Code", codex_cli: "Codex", api: "OpenAI-compatible API", anthropic: "Anthropic API" };
 // The "About this digest" line: who wrote the summaries. Text the provider
 // did not write (extractive_fallback) is labelled local.
 export function summarizerLine(provenance, llm = {}) {
   const values = [...(provenance?.values?.() || [])];
   const fallback = values.filter((v) => v === "extractive_fallback").length;
   const provider = values.filter((v) => v !== "extractive" && v !== "extractive_fallback").length;
+  const desktop = llm.backend?.startsWith("desktop:");
+  if (desktop && !provider) return "Extractive (local, no AI) · desktop summaries unavailable";
   if (!provider) return fallback ? `Extractive (local, no AI) · the ${SUMMARY_LABELS[llm.backend] || "provider"} did not answer` : "Extractive (local, no AI)";
-  let line = SUMMARY_LABELS[llm.backend] || "Provider";
-  if (llm.model) line += ` · ${llm.model}`;
+  let line = desktop ? SUMMARY_LABELS[llm.backend.slice(8)] + " via desktop app" : SUMMARY_LABELS[llm.backend] || "Provider";
+  if (!desktop && llm.model) line += ` · ${llm.model}`;
   if (fallback) line += ` · ${fallback} extractive (local)`;
   return line;
 }
@@ -232,7 +234,7 @@ export async function runReaderBrew(input, progress, deps) {
   if (!profile) throw brewError("invalid", "Add your topics in Settings first.");
   const settings = await store.getSettings();
   const llm = { ...(settings.llm || {}) };
-  llm.apiKey = (await store.getSecrets())[deps.apiKeyName || "LLM_API_KEY"] || "";
+  if (["api", "anthropic"].includes(llm.backend)) llm.apiKey = (await store.getSecrets())[deps.apiKeyName || "LLM_API_KEY"] || "";
   const previous = (await store.digests()).find((d) => d.id !== digestId);
   const windowDays = catchUpWindow({ lastDigestAt: previous?.createdAt ?? null, now, timeZone, backfillDays: input.backfillDays });
   const days = poolDays(windowDays, { backfillDays: input.backfillDays });
@@ -374,13 +376,24 @@ export async function runReaderBrew(input, progress, deps) {
   const records = out.picks.map((p) => p.item);
   let summarized;
   try {
-    summarized = await text.summarizeItems(records, profile, { settings: llm, fetch: deps.fetch,
-      signal: deps.signal });
+    if (llm.backend?.startsWith("desktop:")) {
+      const { desktopSummaries } = await import("./real-services.mjs");
+      summarized = await desktopSummaries(records, profile, llm.backend.slice(8), deps);
+    } else {
+      summarized = await text.summarizeItems(records, profile, { settings: llm, fetch: deps.fetch, signal: deps.signal });
+    }
   } catch (error) {
     if (error instanceof text.SummaryCancelled) throw brewError("cancelled", "Brew stopped before publication. Your saved digest is unchanged.");
     throw error;
   }
-  const picks = out.picks.map((p) => ({ ...p, item: { ...p.item, summary: summarized.summaries.get(Number(p.item.seq)) || "" } }));
+  const picks = out.picks.map((p) => {
+    const id = Number(p.item.seq);
+    const item = { ...p.item, summary: summarized.summaries.get(id) || "" };
+    const signature = summarized.signatures?.get(id);
+    if (signature) item.desktopSummarySignature = signature;
+    else delete item.desktopSummarySignature;
+    return { ...p, item };
+  });
   check();
 
   progress("render", "Saving today’s digest…", 0.9);
@@ -433,11 +446,13 @@ export async function runReaderBrew(input, progress, deps) {
 // ---- Worker entry ---------------------------------------------------------
 const inWorker = typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlobalScope;
 if (inWorker) {
-  const cancelled = new Set();
+  const controllers = new Map();
   globalThis.addEventListener("message", async (event) => {
     const { type, id, input } = event.data || {};
-    if (type === "cancel") { cancelled.add(id); return; }
+    if (type === "cancel") { controllers.get(id)?.abort(); return; }
     if (type !== "brew") return;
+    const controller = new AbortController();
+    controllers.set(id, controller);
     const progress = (stage, detail, fraction, extra = {}) =>
       globalThis.postMessage({ ...extra, type: "progress", id, stage, detail, fraction });
     try {
@@ -449,14 +464,13 @@ if (inWorker) {
         const [tea, funding] = await Promise.all([import("./tea.mjs"), import("./funding-sources.mjs")]);
         const store = await storeModule.openBrowserStore(globalThis.indexedDB);
         const info = await modelModule.readerBuildInfo();
-        const controller = new AbortController();
         let embedding = "papers";
         result = await runReaderBrew(input, progress, {
           store, searches, text, tea, funding, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
-          cancelled: () => { if (cancelled.has(id)) controller.abort(); return cancelled.has(id); },
+          cancelled: () => controller.signal.aborted,
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
-          loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => cancelled.has(id),
+          loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => controller.signal.aborted,
             progress: (p) => {
               if (p?.phase !== "encoding" || !p.total) return;
               progress("ingest", embedding === "topics" ? `Preparing your topics for comparison: ${p.completed} of ${p.total}…`
@@ -464,7 +478,7 @@ if (inWorker) {
             } }),
         });
       } else {
-        const deps = { loadDemoFeed, cancelled: () => cancelled.has(id),
+        const deps = { loadDemoFeed, cancelled: () => controller.signal.aborted,
           loadFeed: async (args) => (await import("./feed.mjs")).loadFeed(args) };
         result = await runBrew(input, progress, deps);
       }
@@ -472,7 +486,7 @@ if (inWorker) {
     } catch (error) {
       globalThis.postMessage({ type: "error", id, kind: error.kind || "failed", message: String(error.message || error) });
     } finally {
-      cancelled.delete(id);
+      controllers.delete(id);
     }
   });
 }

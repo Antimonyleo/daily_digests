@@ -87,6 +87,7 @@ def test_the_key_is_private_long_and_only_in_the_url_fragment(tmp_path):
     token = desktop_link.link_token(data)
     assert len(token) >= 32
     assert url.startswith("https://antimonyleo.github.io/daily_digests/#connect=")
+    assert desktop_link.connect_url(data, 8765, reader=True) == url.replace("/#connect=", "/reader/#connect=")
     assert url.split("#", 1)[1].endswith(f"&key={token}")
     if os.name != "nt":
         assert stat.S_IMODE((data / desktop_link.TOKEN_FILE).stat().st_mode) == 0o600
@@ -143,6 +144,8 @@ def test_settings_offer_to_connect_the_website_and_bring_its_desk_here(monkeypat
     page = _text_payload(web.setup_get(_request("GET", "/setup")))
     data = Path(web.get_settings().db_path).resolve().parent
     key = desktop_link.link_token(data)
+    assert '/daily_digests/reader/#connect=http' in page
+    assert '/daily_digests/#connect=http' in page
     assert '#connect=http%3A%2F%2F127.0.0.1%3A' in page
     assert f"&amp;key={key}&amp;bring=1\"" in page and f"&amp;key={key}\"" in page
 

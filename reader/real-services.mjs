@@ -16,15 +16,15 @@
 // shapes: the profile as profile.yaml has it (keywords, canonical_facets, …)
 // and the app's settings (import-old.readerSettingsFromEnv), so an imported
 // desk and one brought to the app read the same.
-import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitReaderEvent, DIGEST_EXTRAS, parseConnectLink } from "./services.mjs";
+import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitReaderEvent, DIGEST_EXTRAS, DESKTOP_METHODS, parseConnectLink } from "./services.mjs";
 export { parseConnectLink };
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { PLACEHOLDER_BIO, fold } from "./profile.mjs";
 import { latestVotes, signedVoteCount, localDate } from "./digest.mjs";
-import { PROVIDER_DEFAULTS, friendlyDate } from "./text.mjs";
+import { PROVIDER_DEFAULTS, friendlyDate, readerContext, extractiveSummary, SummaryCancelled } from "./text.mjs";
 import { opportunityDisplay, loadOpportunityProfile } from "./opportunities.mjs";
 import * as ics from "./ics.mjs";
-import { teaDeck } from "./tea.mjs";
+import { sha256Hex, teaDeck } from "./tea.mjs";
 
 const SECTIONS = ["industry", "ai", "regulatory", "world", "opportunities", "events"];
 const ALL_SECTIONS = ["research", ...SECTIONS];
@@ -99,7 +99,7 @@ export function toUiProfile(profile, settings = {}, secrets = {}) {
   // defaults decide; only a reader with no settings yet starts from first-use defaults.
   const stored = Object.keys(settings || {}).length > 0;
   const llm = settings.llm || {};
-  const backend = ["extractive", "api", "anthropic", "claude_cli", "codex_cli"].includes(llm.backend) ? llm.backend : "extractive";
+  const backend = ["extractive", "api", "anthropic", "claude_cli", "codex_cli", ...DESKTOP_METHODS.map(name => "desktop:" + name)].includes(llm.backend) ? llm.backend : "extractive";
   return {
     ...base,
     name: String(profile.name || ""),
@@ -395,11 +395,14 @@ export async function checkApiConnection({ backend, baseUrl, apiKey, model }, { 
 }
 
 const UNREACHABLE = "Could not reach the desktop app. Check that it is running on this computer and that its link is current. If Chrome asks for local-network access, allow it in this site’s permissions, then try again.";
-async function desktopCall(fetchImpl, { endpoint, token }, path, { method = "GET", body = null, timeout = 20000 } = {}) {
+async function desktopCall(fetchImpl, { endpoint, token }, path, { method = "GET", body = null, timeout = 20000, signal } = {}) {
+  if (signal?.aborted) throw new SummaryCancelled("Summaries stopped.");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeout);
   try {
-    const response = await fetchImpl(endpoint + path, { method, credentials: "omit", mode: "cors", signal: controller.signal,
+    const response = await fetchImpl(endpoint + path, { method, redirect: "error", referrerPolicy: "no-referrer", credentials: "omit", mode: "cors", signal: controller.signal,
       headers: { "X-DailyDigest-Token": token, ...(body !== null ? { "Content-Type": "application/json" } : {}) },
       ...(body !== null ? { body } : {}) });
     const text = await response.text();
@@ -408,7 +411,72 @@ async function desktopCall(fetchImpl, { endpoint, token }, path, { method = "GET
   } catch (error) {
     if (error.kind) throw error;
     throw serviceError("offline", UNREACHABLE, { cause: error });
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+// Keep the desktop contract separate from browser API credentials. Only selected
+// rows cross the link. Positive request IDs also work for fractional feed seqs.
+export async function desktopSummaries(records, profile, backend, { store, fetch, signal }) {
+  const desktop = (await store.getValue(META))?.desktop;
+  const token = (await store.getSecrets())[DESKTOP_TOKEN_SECRET];
+  const link = token && parseConnectLink(new URLSearchParams({ connect: desktop?.endpoint || "", key: token }).toString());
+  const available = desktop?.capabilities?.summarize;
+  let health;
+  if (link && DESKTOP_METHODS.includes(backend) && Array.isArray(available) && available.includes(backend)) {
+    // The model or API endpoint can change after pairing.
+    health = await desktopCall(fetch, link, "/health", { signal }).catch(() => null);
+  }
+  if (signal?.aborted) throw new SummaryCancelled("Summaries stopped.");
+  const methods = health?.capabilities?.summarize;
+  let stopped = !health?.ok || !Array.isArray(methods) || !methods.includes(backend);
+  const identity = !stopped && health.provider_identities?.[backend];
+  const clip = (s, n) => Array.from(String(s || "").trim()).slice(0, n).join("");
+  const reader = readerContext(profile);
+  const shortProfile = { bio: clip(profile.bio, 400), keywords: reader.keywords.slice(0, 20).map(k => clip(k, 160)) };
+  const summaries = new Map(), provenance = new Map(), signatures = new Map();
+  const pending = [];
+  for (const r of records) {
+    const id = Number(r.seq);
+    const item = { title: clip(r.title, 2000), abstract: clip(r.abstract, 1500),
+      authors: clip(r.authors, 2000), source: clip(r.source, 500), section: clip(r.section, 40),
+      url: clip(r.url, 4000), published_at: r.published_at || null };
+    // Reuse the saved card only when the actual provider inputs still match.
+    const signature = identity && sha256Hex(JSON.stringify([backend, identity, shortProfile, item]));
+    const prior = signature && (await store.getItem(r.key))?.record;
+    if (prior?.summary && prior.desktopSummarySignature === signature) {
+      summaries.set(id, prior.summary);
+      provenance.set(id, backend);
+      signatures.set(id, signature);
+    } else pending.push({ record: r, item, id, signature });
+  }
+  const budget = backend.endsWith("_cli") ? 600 : 180;
+  const started = performance.now();
+  // The app accepts at most 80 items and handles model batching itself.
+  for (let start = 0; start < pending.length; start += 80) {
+    const batch = pending.slice(start, start + 80);
+    const timeout = budget - (performance.now() - started) / 1000;
+    let result;
+    if (!stopped && timeout > 0) {
+      const body = JSON.stringify({ backend, timeout, profile: shortProfile,
+        items: batch.map(({ item }, i) => ({ id: i + 1, ...item })) });
+      try {
+        result = await desktopCall(fetch, link, "/summarize", { method: "POST", body, signal, timeout: timeout * 1000 + 5000 });
+        stopped = result?.diagnostics?.provider_stopped;
+      } catch { stopped = true; }
+    }
+    if (signal?.aborted) throw new SummaryCancelled("Summaries stopped.");
+    batch.forEach(({ record, id, signature }, i) => {
+      const value = result?.summaries?.[i + 1];
+      const generated = result?.provenance?.[i + 1] === backend && typeof value === "string" && value.trim();
+      summaries.set(id, generated ? value : extractiveSummary(record, reader));
+      provenance.set(id, generated ? backend : "extractive_fallback");
+      if (generated && signature) signatures.set(id, signature);
+    });
+  }
+  return { summaries, provenance, signatures };
 }
 
 // ---- The services -------------------------------------------------------------------------
@@ -964,7 +1032,7 @@ export async function createRealServices(deps = {}) {
 
     async companionStatus() {
       const m = await meta();
-      return { connected: Boolean(m.desktop?.endpoint), address: m.desktop?.endpoint || null, capabilities: m.desktop?.capabilities || {} };
+      return { connected: Boolean(m.desktop?.endpoint && (await store.getSecrets())[DESKTOP_TOKEN_SECRET]), address: m.desktop?.endpoint || null, capabilities: m.desktop?.capabilities || {} };
     },
 
     async companionConnect({ address, key }) {

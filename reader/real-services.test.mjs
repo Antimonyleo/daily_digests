@@ -426,3 +426,112 @@ test("the matching details round-trip through settings and are required with a d
   await s.saveProfile({ ...(await s.getProfile()), name: "Ada" });
   assert.equal((await store.getSettings()).opportunityProfile.citizenship_or_residency, "EU");
 });
+
+test("only an explicitly selected desktop method sends picks, with per-item fallback and no browser key", async () => {
+  const store = openStore(memoryAdapter());
+  const calls = [], key = "fictional-link-key-1234567890123456789";
+  const fetch = async (url, init) => {
+    const body = init.body && JSON.parse(init.body);
+    calls.push({ url, init, body });
+    const result = body ? {
+      summaries: { 1: "Key finding: A desktop summary.\nWhy read: Example.\nCaveat: Test only.", 999: "Unrequested." },
+      provenance: { 1: body.backend, 999: body.backend },
+    } : { ok: true, capabilities: { summarize: ["claude_cli", "codex_cli", "api"] } };
+    return { ok: true, text: async () => JSON.stringify(result) };
+  };
+  const { services: s } = await services({ store, fetch, worker: inProcessWorker(store, {
+    fetch, feedTransform: ({ source_specs, ...feed }) => feed }) });
+  const select = (backend) => s.saveProfile({ ...fictional(), apiKey: "never-forward-this", summary: { backend } });
+  await s.companionConnect({ address: "http://127.0.0.1:8765/link", key });
+  await select("claude_cli"); // an imported legacy preference alone is not an opt-in
+  const local = await s.brew();
+  assert.equal(local.summarizer, "Extractive (local, no AI)");
+  assert.equal(calls.length, 1);
+  for (const backend of ["claude_cli", "codex_cli", "api"]) {
+    await select("desktop:" + backend);
+    assert.equal((await s.getProfile()).summary.backend, "desktop:" + backend);
+    const result = await s.brew();
+    const { url, init, body } = calls.at(-1);
+    assert.equal(url, "http://127.0.0.1:8765/link/summarize");
+    assert.equal(init.headers["X-DailyDigest-Token"], key);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    assert.doesNotMatch(init.body, /never-forward-this|fictional-link-key|Ada"/);
+    assert.equal(body.backend, backend);
+    assert.equal(body.items.length, result.count);
+    assert.deepEqual(body.profile, { bio: fictional().bio, keywords: ["Protein design", "Lipid nanoparticles"] });
+    assert.deepEqual(Object.keys(body.items[0]).sort(), ["abstract", "authors", "id", "published_at", "section", "source", "title", "url"]);
+    assert.ok(body.items.every((x, i) => x.id === i + 1 && [...x.abstract].length <= 1500));
+    const digest = await s.getDigest(result.digestId);
+    assert.equal(digest.items[0].summary.keyFinding, "A desktop summary.");
+    assert.equal(digest.items.length, local.count);
+    assert.match(result.summarizer, new RegExp("desktop app.*" + (result.count - 1) + " extractive"));
+  }
+  await select("desktop:anthropic"); // unavailable, even with a saved browser API key
+  assert.match((await s.brew()).summarizer, /^Extractive/);
+  await s.companionDisconnect();
+  await select("desktop:codex_cli");
+  assert.match((await s.brew()).summarizer, /^Extractive/);
+  assert.equal(calls.filter(c => c.body).length, 3);
+});
+
+test("desktop summaries abort the pending request, and connection errors fall back locally", async () => {
+  const { desktopSummaries } = await import("./real-services.mjs");
+  const store = openStore(memoryAdapter());
+  const { services: s } = await services({ store, fetch: async () => ({ ok: true,
+    text: async () => JSON.stringify({ ok: true, capabilities: { summarize: ["codex_cli"] } }) }) });
+  await s.companionConnect({ address: "http://localhost:8765/link", key: "k".repeat(32) });
+  const records = [{ seq: 2.5, title: "A paper", abstract: "Science. ".repeat(400) }];
+  const profile = { bio: "bio".repeat(200), keywords: Array(25).fill("interest"), name: "Private" };
+  const controller = new AbortController();
+  let request, payload;
+  const fetch = async (_, init) => {
+    if (!init.body) return { ok: true, text: async () => JSON.stringify({ ok: true, capabilities: { summarize: ["codex_cli"] } }) };
+    request = init.signal;
+    payload = JSON.parse(init.body);
+    controller.abort();
+    throw new Error("stopped");
+  };
+  await assert.rejects(desktopSummaries(records, profile, "codex_cli", { store, fetch, signal: controller.signal }), text.SummaryCancelled);
+  assert.equal(request.aborted, true);
+  assert.equal(payload.profile.bio.length, 400);
+  assert.equal(payload.profile.keywords.length, 20);
+  assert.equal(payload.items[0].abstract.length, 1500);
+  const fallback = await desktopSummaries(records, profile, "codex_cli", { store, fetch: offline });
+  assert.equal(fallback.provenance.get(2.5), "extractive_fallback");
+  assert.ok(fallback.summaries.get(2.5));
+});
+
+test("a warm desktop Brew only retries missing summaries until the provider or profile changes", async () => {
+  const store = openStore(memoryAdapter()), requests = [];
+  let identity = "model-a";
+  const fetch = async (_, init) => {
+    const body = init.body && JSON.parse(init.body);
+    const result = { ok: true, capabilities: { summarize: ["codex_cli"] }, provider_identities: { codex_cli: identity } };
+    if (body) {
+      requests.push(body.items.map(r => r.title));
+      const rows = requests.length === 1 ? body.items.slice(1) : body.items;
+      result.summaries = Object.fromEntries(rows.map(r => [r.id, "Summary from " + identity]));
+      result.provenance = Object.fromEntries(rows.map(r => [r.id, "codex_cli"]));
+    }
+    return { ok: true, text: async () => JSON.stringify(result) };
+  };
+  const { services: s } = await services({ store, fetch, worker: inProcessWorker(store, {
+    fetch, feedTransform: ({ source_specs, ...feed }) => feed }) });
+  await s.companionConnect({ address: "http://localhost:8765/link", key: "k".repeat(32) });
+  await s.saveProfile({ ...fictional(), summary: { backend: "desktop:codex_cli" } });
+  const first = await s.brew();
+  assert.ok(first.count > 1);
+  assert.equal(requests[0].length, first.count);
+  const warm = await s.brew();
+  assert.deepEqual(requests[1], [requests[0][0]]);
+  assert.equal(warm.summarizer, "Codex via desktop app");
+  await s.brew();
+  assert.equal(requests.length, 2);
+  identity = "model-b";
+  await s.brew();
+  assert.deepEqual(requests[2], requests[0]);
+  await s.saveProfile({ ...await s.getProfile(), bio: "A different research question." });
+  await s.brew();
+  assert.deepEqual(requests[3], requests[0]);
+});

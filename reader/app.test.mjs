@@ -537,12 +537,15 @@ test("on a phone, Back to top cannot cover Display at the end of the page", () =
   assert.match(css, /@media \(pointer: coarse\) \{\s*\.btn, \.app-utility, \.app-display-options \.app-utility \{ min-height: 44px; \}/);
 });
 
-test("Settings discloses US funding searches and distinguishes desktop-only summary methods", () => {
+test("Settings discloses US funding and only enables advertised desktop methods", async () => {
   assert.match(opportunityProfileForm(null, true), /US funding searches send your research topics to Grants.gov and the NIH Guide/);
-  const app = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
-  assert.ok(app.includes('b.desktop ? " disabled"'));
-  assert.ok(app.includes("Desktop app only"));
-  assert.ok(!app.includes("Runs through your connected desktop app."));
+  const { summaryMethods } = await import("./app.mjs");
+  const disconnected = summaryMethods({ connected: false, capabilities: { summarize: ["claude_cli"] } });
+  assert.ok(disconnected.filter(m => m.desktop).every(m => m.disabled));
+  const list = summaryMethods({ connected: true, capabilities: { summarize: ["api", "codex_cli", "other"] } });
+  assert.deepEqual(list.filter(m => m.desktop && !m.disabled).map(m => m.value).sort(), ["desktop:api", "desktop:codex_cli"]);
+  assert.ok(list.some(m => m.value === "api" && !m.desktop));
+  assert.ok(!list.some(m => m.value === "other" || m.value === "claude_cli"));
 });
 
 test("digest size explains the additional Funding and Events allowance when enabled", async () => {
