@@ -126,3 +126,71 @@ test("request bodies are written as Python's json.dumps writes them", () => {
   assert.equal(pyDumps({ rows: 25, keyword: "café \u2028\"x\"", oppStatuses: "a|b" }),
     "{\"rows\": 25, \"keyword\": \"caf\\u00e9 \\u2028\\\"x\\\"\", \"oppStatuses\": \"a|b\"}");
 });
+
+test("a grant found by topic and by award shares its verified detail only within this brew", async () => {
+  const specs = golden.specs.filter(spec => spec.kind === "grants_gov");
+  let reads = 0;
+  const fetch = async url => {
+    const data = url.endsWith("/search2") ? { oppHits: [{ id: "42", title: "Research award" }] }
+      : { opportunityNumber: "award-42", synopsis: { synopsisDesc: "Revision " + ++reads } };
+    return { status: 200, text: async () => JSON.stringify({ data, errorcode: 0 }) };
+  };
+  for (const revision of [1, 2]) {
+    const { items } = await runFundingSearches({ profile: golden.scenarios[0].profile, specs, now, fetch });
+    assert.deepEqual(items.map(i => i.section), ["opportunities", "events"]);
+    assert.deepEqual(items.map(i => i.abstract), Array(2).fill("Revision " + revision));
+    assert.equal(reads, revision);
+  }
+});
+
+test("Grants.gov details overlap within a bound and restore hit order, extensions and partial failures", async () => {
+  const spec = { ...golden.specs.find(s => s.kind === "grants_gov"), profile_driven: false, query: "physics" };
+  const ids = Array.from({ length: 8 }, (_, i) => String(i + 1));
+  const hits = ids.map(id => ({ id, title: "Award " + id, closeDate: "2000-01-01" }));
+  const deadline = new Date(now + 30 * 86400000).toISOString().slice(0, 10);
+  const started = [], finished = [];
+  let pending = 0, peak = 0;
+  const fetch = async (url, init) => {
+    const id = JSON.parse(init.body).opportunityId;
+    if (!id) return Response.json({ data: { oppHits: hits } });
+    started.push(id);
+    peak = Math.max(peak, ++pending);
+    if (id === "1") await new Promise(resolve => setImmediate(resolve));
+    pending--;
+    finished.push(id);
+    if (id === "2") return new Response("", { status: 404 });
+    return Response.json({ data: { opportunityNumber: "number-" + id,
+      synopsis: { responseDate: deadline, applicantTypes: [{ description: "University " + id }] } } });
+  };
+  const { items, stats } = await runFundingSearches({ specs: [spec], now, fetch });
+  assert.deepEqual(started, ids);
+  assert.ok(peak > 1 && peak <= 3);
+  assert.notEqual(finished[0], "1");
+  assert.deepEqual(items.map(i => [i.external_id, i.metadata.deadline, i.metadata.eligibility]),
+    ids.filter(id => id !== "2").map(id => ["number-" + id, deadline, "University " + id]));
+  assert.match(stats[0].diagnostics.queries[0].failure, /^1 of 8 details unreadable/);
+});
+
+test("a Grants.gov 429 retries the same id and slows subsequent groups for this brew", async () => {
+  const spec = { ...golden.specs.find(s => s.kind === "grants_gov"), profile_driven: false, query: "physics" };
+  const hits = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, title: "Award " + i }));
+  const waits = [];
+  let throttled = false, active = 0, laterPeak = 0;
+  const fetch = async (url, init) => {
+    const id = JSON.parse(init.body).opportunityId;
+    if (!id) return Response.json({ data: { oppHits: hits } });
+    if (id === 1 && !throttled) {
+      throttled = true;
+      return new Response("", { status: 429 });
+    }
+    active++;
+    if (id > 3) laterPeak = Math.max(laterPeak, active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return Response.json({ data: { opportunityNumber: String(id) } });
+  };
+  const { items } = await runFundingSearches({ specs: [spec], now, fetch, sleep: async ms => waits.push(ms) });
+  assert.deepEqual(items.map(i => i.external_id), hits.map(h => String(h.id)));
+  assert.deepEqual(waits, [2000]);
+  assert.equal(laterPeak, 1);
+});

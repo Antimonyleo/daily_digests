@@ -561,6 +561,7 @@ async function attempt(ctx, url, init, timeoutMs) {
       : status < 500 ? "Client error" : "Server error";
     const refused = new PyError("HTTPStatusError", `${kind} '${status} ${REASONS[status] ?? ""}' for url '${url}'\n`
       + `For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/${status}`);
+    if (status === 429 && url === GRANTS_DETAIL_URL) ctx.grantDetails.limit = 1;
     refused.transient = status === 408 || status === 429 || (status >= 500 && status < 600);
     throw refused;
   }
@@ -616,6 +617,32 @@ function amount(value) {
 const slug = (value, fallback) => casefold(text(value)).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || fallback;
 const pyBool = (value) => (typeof value === "boolean" ? value : ["1", "true", "yes", "y"].includes(casefold(pyStrip(text(value)))));
 
+// Finish retries before starting the next group. Promise.all preserves search
+// order even when a later detail finishes first. A 429 reduces the rest of
+// this brew (including its other Grants.gov searches) to serial reads.
+async function* grantDetails(ctx, spec, hits) {
+  const { cache } = ctx.grantDetails;
+  async function read(hit) {
+    const id = hit.id == null ? "" : String(hit.id).trim();
+    try {
+      const detail = cache.get(id) ?? get(await grantsPost(ctx, GRANTS_DETAIL_URL, { opportunityId: hit.id ?? null }), "data");
+      if (!isDict(detail) || !truthy(detail)) {
+        throw new PyError("RuntimeError", `${spec.name} returned missing Grants.gov opportunity details`);
+      }
+      if (id) cache.set(id, detail);
+      return { hit, detail };
+    } catch (error) {
+      if (!(error instanceof PyError) || error.pyName === "TypeError") throw error;
+      return { hit, failure: cut(describe(error)) };
+    }
+  }
+  for (let i = 0; i < hits.length;) {
+    const group = hits.slice(i, i + ctx.grantDetails.limit);
+    yield* await Promise.all(group.map(read));
+    i += group.length;
+  }
+}
+
 async function fetchGrantsGov(ctx, spec, profile) {
   const terms = searchTerms(spec, profile, GRANTS.maxTerms);
   if (!terms.length) return { items: [] };
@@ -640,19 +667,12 @@ async function fetchGrantsGov(ctx, spec, profile) {
   const diagnostic = { query: terms.join(" | "), attempted: true, returned_count: 0, total_available: hits.size,
     truncated: false, stop_reason: "exhausted", failure: null };
   ctx.diagnostics = { queries: [diagnostic], returned_count: 0 };
-  for (const hit of hits.values()) {
-    const hitDeadline = date(hit.closeDate);
-    let detail;
-    try {
-      detail = get(await grantsPost(ctx, GRANTS_DETAIL_URL, { opportunityId: hit.id ?? null }), "data");
-      if (!isDict(detail) || !truthy(detail)) {
-        throw new PyError("RuntimeError", `${spec.name} returned missing Grants.gov opportunity details`);
-      }
-    } catch (error) {
-      if (!(error instanceof PyError) || error.pyName === "TypeError") throw error;
-      failures.push(cut(describe(error)));
+  for await (const { hit, detail, failure } of grantDetails(ctx, spec, [...hits.values()])) {
+    if (failure) {
+      failures.push(failure);
       continue;
     }
+    const hitDeadline = date(hit.closeDate);
     const synopsis = or(detail.synopsis, detail.forecast, {});
     // The search index may lag an extension: the current detail deadline wins.
     // Structured dates first; the free-text ones only when they state one date.
@@ -988,9 +1008,12 @@ const ADAPTERS = { grants_gov: fetchGrantsGov, nih_guide: fetchNihGuide, eu_fund
 // unreadable one is a failure. Nothing here turns one into the other.
 export async function runFundingSearches({ profile, specs, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   sections = { opportunities: true, events: true }, regions = null, timeoutMs } = {}) {
+  // A topic and a career-award query can return the same id. Reuse only
+  // successful reads for this brew. Recheck deadlines on the next one.
+  const grantDetails = { cache: new Map(), limit: 3 };
   const found = [], stats = [];
   for (const spec of fundingSpecs(specs, { sections, regions })) {
-    const ctx = { fetch, sleep, now, timeoutMs, diagnostics: {} };
+    const ctx = { fetch, sleep, now, timeoutMs, grantDetails, diagnostics: {} };
     try {
       const { items: rows } = await ADAPTERS[spec.kind](ctx, spec, profile);
       for (const item of routeCalls(spec, rows, { eventsOn: Boolean(sections.events) })) found.push({ ...item, spec: spec.name });
