@@ -50,7 +50,7 @@ const sha256 = (crypto) => async (bytes) => Array.from(new Uint8Array(await cryp
 // `manifests` lists the vector manifest URLs the site publishes; each is
 // matched to the feed by checksum, so a feed and vectors from different builds
 // never mix. Returns {feed, vectorOf, setPersonal}.
-export async function loadFeed({ base, now, days, signature, manifests = ["public-embeddings.json",
+export async function loadFeed({ base, now, days, signature, normalize, manifests = ["public-embeddings.json",
   "public-catchup-embeddings.json"], fetcher = globalThis.fetch, crypto = globalThis.crypto }) {
   const get = async (name, kind) => {
     const response = await fetcher(new URL(name, base), { credentials: "omit" });
@@ -81,7 +81,15 @@ export async function loadFeed({ base, now, days, signature, manifests = ["publi
     const number = main.vectors.indexOf(manifest?.sha256);
     if (number < 0 || !wanted.has(number) || matrices.has(number)) continue;
     const bytes = await get(manifest.file, "bytes");
-    matrices.set(number, await decodeVectors(manifest, bytes, { digest, signature }));
+    const matrix = await decodeVectors(manifest, bytes, { digest, signature });
+    // f16 storage perturbs row lengths. Apply the same normalization as
+    // embed_texts once per public row, before scoring near-tied candidates.
+    if (normalize) {
+      for (let i = 0; i < matrix.length; i += DIMENSION) {
+        matrix.set(normalize(matrix.subarray(i, i + DIMENSION)), i);
+      }
+    }
+    matrices.set(number, matrix);
   }
   const absent = [...wanted].filter((n) => !matrices.has(n));
   if (absent.length) throw new Error("The public vectors for this feed are unavailable");

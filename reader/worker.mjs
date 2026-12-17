@@ -14,6 +14,7 @@
 //   "demo" (runBrew): the fictional golden fixture, recorded by the page.
 import { brewDigest, catchUpWindow, poolDays, sectionOn, versionLinkView } from "./digest.mjs";
 import { fundingRegions, loadOpportunityProfile, opportunityContext } from "./opportunities.mjs";
+import { unitFloat32 } from "./embed.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { DIGEST_EXTRAS } from "./services.mjs";
 
@@ -85,7 +86,7 @@ export async function runBrew(input, progress, deps) {
     now = input.demoNow ?? loaded.now; // the fixture's day, so its papers are in the window
   } else {
     const days = poolDays(windowDays, { backfillDays: input.backfillDays });
-    loaded = await deps.loadFeed({ base: input.base, now, days });
+    loaded = await deps.loadFeed({ base: input.base, now, days, normalize: unitFloat32 });
   }
   if (reader && (input.sections || input.topResearch)) reader = withSections(reader, input.sections, input.topResearch);
   if (!reader && input.profile && deps.embedReader) {
@@ -239,7 +240,7 @@ export async function runReaderBrew(input, progress, deps) {
   progress("ingest", "Fetching today’s papers…", 0.05);
   let loaded;
   try {
-    loaded = await deps.loadFeed({ base: deps.feedBase, now, days });
+    loaded = await deps.loadFeed({ base: deps.feedBase, now, days, normalize: unitFloat32 });
   } catch (error) {
     throw brewError("offline", `Today’s papers could not be loaded: ${error.message}. Your saved digest is unchanged.`);
   }

@@ -91,3 +91,12 @@ test("half precision decodes as the build wrote it", () => {
 test("format errors are caught before decoding", async () => {
   await assert.rejects(decodeVectors({ version: 2 }, new ArrayBuffer(0)), /format/);
 });
+
+test("public vectors are normalized for ranking after f16 decoding, including catch-up", async () => {
+  const { unitFloat32 } = await import("./embed.mjs");
+  const { fetcher } = await site();
+  const { vectorOf } = await loadFeed({ base: "https://x.example/assets/", now, days: 9,
+    fetcher, crypto: webcrypto, normalize: unitFloat32 });
+  assert.equal(vectorOf("k1")[1], 1);
+  assert.equal(vectorOf("k3")[0], 1);
+});
