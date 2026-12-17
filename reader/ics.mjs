@@ -21,7 +21,7 @@
 //   daysUntil(iso, now), countdownText(days), countdownSoon(days): the countdown.
 // "Stop tracking" is store.setInterested(key, false); "Track again" is
 // store.setInterested(key, true).
-import { friendlyDate, safeUrl, displaySource, displaySourceName } from "./text.mjs";
+import { friendlyDate, itemLink, displaySource, displaySourceName } from "./text.mjs";
 
 const DAY = 86400000;
 const DEADLINE_SECTIONS = new Set(["opportunities", "events"]);
@@ -90,7 +90,7 @@ export function calendarFile(record, facts = null, { now = Date.now(), id = reco
   const end = pyFromIsoDate([...pyStr(rawEnd)].slice(0, 10).join(""));
   if (!start || !end) throw new Error("this item has no usable date");
   const title = record.title || "DailyDigest opportunity";
-  const url = safeUrl(record.url);
+  const url = itemLink(record);
   const description = [...String(record.abstract || "")].slice(0, 1000).join("");
   // DATE-valued DTEND is exclusive under RFC 5545.
   const exclusiveEnd = Math.max(dayTime(start), dayTime(end)) + DAY;
@@ -169,7 +169,7 @@ export function trackedView(entry, facts, { today }) {
   const metadata = record.metadata && typeof record.metadata === "object" ? record.metadata : {};
   const when = trackedDate(facts, facts?.kind === "event", metadata, today);
   return {
-    key: entry.key, title: record.title || "", url: safeUrl(record.url),
+    key: entry.key, title: record.title || "", url: itemLink(record),
     source: displaySourceName(displaySource(record)), kind: kindLabel(facts?.kind),
     date_iso: when.iso, date_label: when.label, date_word: when.word,
     event_dates_label: friendlySpan(facts?.event_dates, null),

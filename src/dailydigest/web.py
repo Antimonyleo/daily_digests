@@ -291,6 +291,16 @@ _RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 # ---------------------------------------------------------------------------
 
 
+def _item_link(row: ItemRow) -> str:
+    """NIH moved new notices to Grants.gov in October 2025. Keep stored keys intact."""
+    url = safe_url(row.url)
+    if url.startswith("https://grants.nih.gov/grants/guide/") and _format_date(row) >= "2025-10-01":
+        number = str(item_metadata(row).get("grants_gov_id") or "")
+        if re.fullmatch(r"[0-9]+", number):
+            return f"https://www.grants.gov/search-results-detail/{number}"
+    return url
+
+
 def _format_date(row: ItemRow) -> str:
     if row.published_at is None:
         return ""
@@ -1095,7 +1105,7 @@ def _load_today(
                     "id": row.id,
                     "label": _slate_label(row),
                     "title": row.title or "",
-                    "url": safe_url(row.url),
+                    "url": _item_link(row),
                     "source": source,
                     "published": _format_date(row),
                     "published_label": published["label"],
@@ -1216,7 +1226,7 @@ def _tracked_view(row: ItemRow, profile: Any = None) -> dict:
     is_event = kind == "event"
     when = _tracked_date(opportunity, is_event, item_metadata(row))
     return {
-        "id": int(row.id), "title": row.title or "", "url": safe_url(row.url),
+        "id": int(row.id), "title": row.title or "", "url": _item_link(row),
         "source": _display_source_name(display_source(row)),
         "kind": "Event" if is_event else "Call" if kind == "call" else "Funding",
         "date_iso": when["iso"], "date_label": when["label"], "date_word": when["word"],
@@ -1481,7 +1491,7 @@ def calendar_item(request: Request, item_id: int) -> Response:
         except ValueError:
             raise HTTPException(status_code=422, detail="this item has no usable date") from None
         title = row.title or "DailyDigest opportunity"
-        url = safe_url(row.url)
+        url = _item_link(row)
         description = row.abstract or ""
     # DATE-valued DTEND is exclusive under RFC 5545.
     exclusive_end = max(start, end) + timedelta(days=1)
@@ -2341,7 +2351,7 @@ def saved_items(request: Request, q: str = "", page: int = 1) -> Response:
     except ValueError:
         today = None
     items = [_apply_work_group({
-        "id": row.id, "label": row.title, "title": row.title, "url": safe_url(row.url),
+        "id": row.id, "label": row.title, "title": row.title, "url": _item_link(row),
         "source": _display_source_name(display_source(row)), "figure": display_figure(item_metadata(row)),
         "publication_label": (
             _display_publication_label(publication_label(row)) if row.section == "research" else ""

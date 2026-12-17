@@ -1663,6 +1663,15 @@ export function friendlyDate(value, reference = null) {
 
 // A feed record's publication date (UTC ISO datetime) as its calendar date.
 const publishedDay = (record) => (record.published_at ? String(record.published_at).slice(0, 10) : "");
+// Use the Grants.gov link for new NIH notices without changing dedupe or saved keys.
+export function itemLink(record) {
+  const url = safeUrl(record.url);
+  const number = metadataOf(record).grants_gov_id;
+  if (url.startsWith("https://grants.nih.gov/grants/guide/") && publishedDay(record) >= "2025-10-01"
+      && /^[0-9]+$/.test(number)) return `https://www.grants.gov/search-results-detail/${number}`;
+  return url;
+}
+
 export const formatDate = publishedDay; // web._format_date
 
 const NON_PERSON_WORDS = new Set(["university", "universität", "université", "universidad", "department", "dept",
@@ -1902,7 +1911,7 @@ export function cardText(record, { summary = "", referenceDay = null, ranking = 
   return {
     section: key,
     title: record.title || "",
-    url: safeUrl(record.url),
+    url: itemLink(record),
     source: displaySourceName(displaySource(record)),
     published: formatDate(record),
     published_label: published.label,

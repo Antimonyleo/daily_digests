@@ -255,3 +255,17 @@ test("the card's source line reads as the page shows it", () => {
   assert.equal(metaLine(card, { listing: true, listedEvent: true }), "Nature · Ada Lovelace");
   assert.equal(metaLine({ source: "Nature", authors: "", published_label: "" }), "Nature");
 });
+
+test("NIH cards, tracked dates and calendar links use the current official record without changing stored identity", async () => {
+  const { trackedView, calendarFile } = await import("./ics.mjs");
+  const url = "https://grants.nih.gov/grants/guide/pa-files/PAR-27-078.html";
+  const current = "https://www.grants.gov/search-results-detail/359733";
+  const record = { url, title: "Example", section: "opportunities", published_at: "2026-05-29T00:00:00Z",
+    metadata: { grants_gov_id: "359733", deadline: "2027-02-03" } };
+  assert.equal(cardText(record).url, current);
+  assert.equal(trackedView({ record }, {}, { today: "2026-12-17" }).url, current);
+  assert.ok(calendarFile(record).text.includes("URL:" + current));
+  assert.equal(record.url, url);
+  assert.equal(cardText({ ...record, published_at: "2024-11-06" }).url, url);
+  assert.equal(cardText({ ...record, metadata: { grants_gov_id: "not-an-id" } }).url, url);
+});

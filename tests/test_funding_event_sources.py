@@ -645,3 +645,17 @@ def test_nih_institutional_training_grants_are_not_individual_fellowships():
 
     assert all(_FELLOWSHIP_CODES.match(code) for code in ("F31", "F32", "K01", "K99", "R00"))
     assert not any(_FELLOWSHIP_CODES.match(code) for code in ("T32", "T35", "K12", "R01"))
+
+
+def test_nih_display_link_uses_grants_gov_after_the_guide_transition():
+    from dailydigest import web
+
+    url = "https://grants.nih.gov/grants/guide/pa-files/PAR-27-078.html"
+    row = SimpleNamespace(url=url, published_at=date(2026, 5, 29), metadata_json='{"grants_gov_id":"359733"}')
+    assert web._item_link(row) == "https://www.grants.gov/search-results-detail/359733"
+    assert row.url == url
+    row.published_at = date(2024, 11, 6)
+    assert web._item_link(row) == url
+    row.published_at = date(2026, 5, 29)
+    row.metadata_json = '{"grants_gov_id":"not-an-id"}'
+    assert web._item_link(row) == url
