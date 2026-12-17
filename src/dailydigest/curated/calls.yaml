@@ -5,7 +5,7 @@
 # Compiled 2026-10-28 from each funder's own page.
 #
 # Field conventions beyond the brief:
-#   url_status   HTTP status seen with curl (browser UA) on 2026-10-28. Strings mark non-HTTP
+#   url_status   HTTP status checked on the entry’s verified_on date. Strings mark non-HTTP
 #                outcomes: "timeout" (no response in 30 s), "tls_error" (server sends an
 #                incomplete certificate chain). Non-200 entries rely on an official-domain
 #                search snippet; this is stated in deadline_evidence or the comment above the entry.
@@ -899,6 +899,37 @@
   eligibility_note: "Search snippet (2026 guideline): doctorate within the past 6 years plus basic-research or postdoctoral experience; one award per RFIS tier."
   cycle: annual
   verified_on: 2026-10-28
+
+# ---------------------------------------------------------------- Hong Kong
+- id: rgc-junior-research-fellow-scheme
+  title: RGC Junior Research Fellow Scheme
+  funder: Research Grants Council of Hong Kong
+  type: fellowship
+  url: https://www.ugc.edu.hk/eng/rgc/funding_opport/jrfs/
+  url_status: 200
+  applicant_regions: [international]
+  host_countries: [hk]
+  career_stage: [postdoc]
+  fields: all disciplines
+  summary: "Two years of full-time postdoctoral research at a UGC-funded university in Hong Kong, with support for transition to a junior faculty position."
+  eligibility_note: "A UGC-funded university must nominate the candidate. Check the current PhD dates and the right to work and reside in Hong Kong for the fellowship period."
+  cycle: annual
+  verified_on: 2026-12-15
+
+# ---------------------------------------------------------------- Taiwan
+- id: academia-sinica-postdoctoral-scholar
+  title: Academia Sinica Postdoctoral Scholar Program
+  funder: Academia Sinica
+  type: fellowship
+  url: https://asms.sinica.edu.tw/en/Doc/Detail?n=23
+  url_status: 200
+  applicant_regions: [international]
+  host_countries: [tw]
+  career_stage: [postdoc]
+  summary: "Postdoctoral research at Academia Sinica in Taiwan. The program normally accepts proposals in two rounds each year."
+  eligibility_note: "Domestic and overseas doctorates are considered. The usual five-year window after the PhD has exceptions for parental leave, childbirth and military service. Check the current call."
+  cycle: twice yearly
+  verified_on: 2026-12-15
 
 # ---------------------------------------------------------------- South Korea
 - id: nrf-korea-sejong-science-fellowship
