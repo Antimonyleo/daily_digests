@@ -210,6 +210,47 @@ def test_keystone_reads_listing_and_deadlines_from_meeting_pages(serve):
     assert calls[0] == event_pages.KEYSTONE_URL and len(calls) == 4
 
 
+def test_keystone_paginated_cards_preserve_ids_and_open_deadlines(monkeypatch, serve):
+    from dailydigest.ingest import event_pages
+
+    base = event_pages.KEYSTONE_URL.split("?")[0]
+    card = """<article class="mrow">
+        <p class="mrow-date">March 29–April 1, 2027</p>
+        <p class="mrow-joint">Joint with: <a href="/other">Related</a></p>
+        <h3><a href="/conferences/conference-listing/meeting/a12027">Cancer &amp; Immunity (A1)</a></h3>
+        <p class="mrow-loc">Fairmont, Banff, AB, Canada</p>
+        <a class="pill cat" href="/topics">Immunology</a>
+        <span class="small mrow-note">Early registration ends December 21, 2026 · <a>Calendar</a></span>
+        </article>"""
+    pages = {
+        event_pages.KEYSTONE_URL: card + '<a href="?page=2&amp;time_range=today-forward">Next</a>',
+        base + "?page=2&time_range=today-forward": card.replace("a12027", "b22027").replace(
+            "Banff, AB, Canada", "Taipei, Taiwan, Province of China"),
+        base + "/meeting/a12027": """
+            <div class="row past"><span>Scholarship</span><b>Oct 1, 2026</b></div>
+            <div class="row next"><span>Early Registration</span><b>Dec 21, 2026</b></div>
+            <div class="row"><span>Poster Abstract</span><b>Jan 4, 2027</b></div>
+            <div class="msum"><div>Public summary</div></div><h2>Scientific Organizers</h2>Other""",
+    }
+    monkeypatch.setattr(event_pages, "_get_text", pages.__getitem__)
+    items = event_pages.KeystoneEventsSource().fetch(_spec(kind="keystone_events"))
+    assert list(_by_id(items)) == ["keystone-A12027", "keystone-B22027"]
+    first, second = items
+    assert first.url == base + "/meeting/a12027" and first.title == "Cancer & Immunity"
+    assert first.metadata["location"] == "Banff, Canada"
+    assert first.metadata["event_end"] == "2027-04-01"
+    assert first.abstract == "Public summary · Topics: Immunology · Joint with: Related"
+    assert first.metadata["deadlines"] == [
+        {"type": "early registration", "date": "2026-12-21"},
+        {"type": "poster abstract", "date": "2027-01-04"},
+    ]
+    assert second.metadata["location"] == "Taipei, Taiwan"
+    assert second.metadata["deadlines"] == first.metadata["deadlines"][:1]
+    pages[base + "?page=2&time_range=today-forward"] = "<html>Unavailable</html>"
+    with pytest.raises(RuntimeError, match="meeting rows"):
+        event_pages.KeystoneEventsSource().fetch(_spec(kind="keystone_events"))
+
+
 def test_keystone_detail_fetches_are_capped(serve, monkeypatch):
     from dailydigest.ingest import event_pages
 

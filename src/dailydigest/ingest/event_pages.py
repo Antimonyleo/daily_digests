@@ -331,12 +331,13 @@ class KeystoneEventsSource:
         del days
         page = _get_text(spec.url or KEYSTONE_URL)
         rows = [chunk.split("</tr>", 1)[0] for chunk in re.split(r"<tr\s+class=\"meeting-row[^\"]*\"", page)[1:]]
-        if not rows:
-            raise RuntimeError(f"{spec.name} returned no recognisable meeting rows")
+        if rows:
+            parsed = [self._row(raw) for raw in rows]
+        else:
+            parsed = [self._card(raw) for raw in self._cards(page, spec.name)]
         today = _today()
         horizon = today + timedelta(days=spec.lookahead_days)
-        parsed = [row for row in (self._row(raw) for raw in rows) if row is not None]
-        upcoming = sorted((row for row in parsed if _in_window(row["start"], today, horizon)),
+        upcoming = sorted((row for row in parsed if row and _in_window(row["start"], today, horizon)),
                           key=lambda row: row["start"])
         items, seen = [], set()
         for index, row in enumerate(upcoming):
@@ -346,6 +347,41 @@ class KeystoneEventsSource:
             detail = self._detail(row["url"]) if index < self.MAX_DETAIL_PAGES else None
             items.append(self._item(spec, row, detail))
         return items
+
+    @staticmethod
+    def _cards(page: str, name: str) -> list[str]:
+        rows = []
+        for _ in range(20):
+            cards = re.findall(r'<article class="mrow">(.*?)</article>', page, re.DOTALL)
+            if not cards:
+                raise RuntimeError(f"{name} returned no recognisable meeting rows")
+            rows.extend(cards)
+            query = _first(r'href="(\?page=\d+[^"]*)">Next</a>', page)
+            if not query:
+                return rows
+            page = _get_text(urljoin(KEYSTONE_URL, html.unescape(query)))
+        raise RuntimeError(f"{name} exceeded the meeting listing page limit")
+
+    @staticmethod
+    def _card(raw: str) -> dict[str, Any] | None:
+        if re.search(r"\b(?:cancell?ed|postponed|sold out)\b", _plain(raw), re.IGNORECASE):
+            return None
+        link = re.search(r'<h3>\s*<a href="(/conferences/conference-listing/meeting/([a-zA-Z0-9]+))">'
+                         r'(.*?)</a>', raw, re.DOTALL)
+        start, end = _date_range(_plain(_first(r'<p class="mrow-date">(.*?)</p>', raw)))
+        if not link or start is None or not _plain(link[3]):
+            return None
+        # A comma inside the country name would otherwise displace the city.
+        location = _first(r'<p class="mrow-loc">(.*?)</p>', raw)
+        location = location.replace("Taiwan, Province of China", "Taiwan").replace("Viet Nam", "Vietnam")
+        return {
+            "url": urljoin(KEYSTONE_URL, link[1]), "code": link[2].upper(),
+            "title": re.sub(r"\s*\([A-Z]\d{1,2}\)$", "", _plain(link[3])), "start": start, "end": end,
+            "location": _city_country(location),
+            "keywords": [_plain(value) for value in re.findall(r'<a class="pill cat"[^>]*>(.*?)</a>', raw)],
+            "joint": _plain(_first(r'<p class="mrow-joint">.*?<a[^>]*>(.*?)</a>', raw)),
+            "early": _single_date(_first(r"Early registration ends ([^·<]+)", raw)),
+        }
 
     @staticmethod
     def _row(raw: str) -> dict[str, Any] | None:
@@ -384,6 +420,10 @@ class KeystoneEventsSource:
             logger.debug("Keystone meeting page %s unavailable: %s", url, error)
             return None
         deadlines = []
+        for label, value in re.findall(r'<div class="row(?: next)?"><span>([^<]+)</span><b>([^<]+)</b>', page):
+            when = _single_date(value)
+            if when is not None:
+                deadlines.append((_plain(label).casefold(), when))
         for style, body in re.findall(r"<div class=\"deadline-row\"([^>]*)>(.*?)</div>", page, re.DOTALL):
             if "display: none" in style or "line-through" in body:
                 continue  # hidden, or struck through because it has passed
@@ -394,6 +434,8 @@ class KeystoneEventsSource:
                 deadlines.append((kind or "deadline", when))
         summary_html = _first(r"<div class=\"section meeting-summary\"[^>]*>(.*?)(?:<div class=\"section |$)", page)
         about = _first(r"<div class=\"section-inner\">(.*)", summary_html)
+        if not about:
+            about = _first(r'<div class="msum">(.*?)(?=<h2|</main>|$)', page)
         # The "Joint Meeting" preamble repeats the listing's joint-meeting link.
         summary = re.sub(r"^.*?About This Meeting:\s*", "", _scrub(about), count=1, flags=re.IGNORECASE)
         return {"deadlines": deadlines, "summary": summary[:2000]}
