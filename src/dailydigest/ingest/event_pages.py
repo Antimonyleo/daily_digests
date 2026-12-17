@@ -703,6 +703,7 @@ class FEBSEventsSource:
     """FEBS events and the external meetings FEBS lists, across several calendar pages."""
 
     MAX_PAGES = 4
+    MAX_DETAIL_PAGES = 12
 
     def fetch(self, spec: SourceSpec, days: int = 2) -> list[Item]:
         del days
@@ -710,6 +711,7 @@ class FEBSEventsSource:
         today = _today()
         horizon = today + timedelta(days=spec.lookahead_days)
         items, seen = [], set()
+        details = {}
         for number in range(1, self.MAX_PAGES + 1):
             url = listing if number == 1 else f"{listing}page/{number}/"
             try:
@@ -729,7 +731,7 @@ class FEBSEventsSource:
                 if "events" not in classes.split() or post_id in seen:
                     continue
                 seen.add(post_id)
-                item, after_horizon = self._item(spec, post_id, body, today, horizon)
+                item, after_horizon = self._item(spec, post_id, body, today, horizon, details)
                 beyond += after_horizon
                 if item is not None:
                     items.append(item)
@@ -738,7 +740,26 @@ class FEBSEventsSource:
         return items
 
     @staticmethod
-    def _item(spec: SourceSpec, post_id: str, body: str, today: date, horizon: date) -> tuple[Item | None, bool]:
+    def _deadlines(url: str) -> list[tuple[str, date]]:
+        try:
+            section = _first(r'<div class="deadlines">(.*?)</div>', _get_text(url))
+        except httpx.HTTPError as error:
+            logger.warning("Could not read FEBS deadlines for %s: %s", url, error)
+            return []
+        deadlines = []
+        for label, value in re.findall(r"<li>\s*<strong>(.*?)</strong>\s*<br\s*/?>(.*?)</li>", section, re.DOTALL):
+            label = re.sub(r" deadline$", "", _plain(label), flags=re.I)
+            # FEBS also lists opening dates, decisions and payment instructions.
+            if not re.match(r"(?:FEBS Registration Grants|Travel Grant Applications|Abstract submission|"
+                            r"Expression of Interest|Applications clos|Early bird registration|Late registration)", label, re.I):
+                continue
+            when = _single_date(_plain(value))
+            if when:
+                deadlines.append((label, when))
+        return deadlines
+
+    def _item(self, spec: SourceSpec, post_id: str, body: str, today: date, horizon: date,
+              details: dict[str, list[tuple[str, date]]]) -> tuple[Item | None, bool]:
         header = _first(r"<header[^>]*>(.*?)</header>", body)
         paragraphs = [_plain(para) for para in re.findall(r"<p[^>]*>(.*?)</p>", header, re.DOTALL)]
         title = _plain(_first(r"<h2[^>]*class=\"[^\"]*entry-title[^\"]*\"[^>]*>(.*?)</h2>", body))
@@ -754,6 +775,9 @@ class FEBSEventsSource:
         place = next((para for para in paragraphs[1:] if para and para.casefold() != "event website"), "")
         categories = [_plain(value) for value in re.findall(r"class=\"event__category[^\"]*\"[^>]*>(.*?)</span>", body)]
         febs_event = any(value.casefold() == "febs event" for value in categories)
+        if (febs_event and re.fullmatch(r"https://[a-z0-9-]+\.febsevents\.org/?", url)
+                and url not in details and len(details) < self.MAX_DETAIL_PAGES):
+            details[url] = self._deadlines(url)
         summary_html = _first(r"<div[^>]*class=\"entry-summary\"[^>]*>(.*?)</div>", body)
         paras = [_plain(para) for para in re.findall(r"<p[^>]*>(.*?)</p>", summary_html, re.DOTALL)]
         summary = _scrub(" ".join(para for para in paras if para))[:2000]
@@ -762,7 +786,7 @@ class FEBSEventsSource:
         return _event_item(
             spec, external_id=f"febs-{post_id}", url=url, title=title,
             abstract=" · ".join(part for part in (", ".join(categories), summary) if part),
-            start=start, end=end, deadlines=[],
+            start=start, end=end, deadlines=details.get(url, []),
             location="Online" if fmt == "online" else _city_country(place), fmt=fmt,
             event_type=_event_type(title, f"{kinds} {summary}"), official_id=post_id,
             # External meetings are listed by FEBS; their facts belong to the organiser's site.

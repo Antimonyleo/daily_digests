@@ -433,17 +433,21 @@ def test_crs_without_events_view_raises(serve):
 
 # -- FEBS -----------------------------------------------------------------------------------------
 
+FEBS_COURSE = "https://advancedlipidomics2027.febsevents.org"
+
+
 def test_febs_calendar_pages_and_privacy(serve):
     from dailydigest.ingest import event_pages
 
     calls = serve({
         event_pages.FEBS_URL: "febs-calendar.html",
         f"{event_pages.FEBS_URL}page/2/": "febs-calendar-page2.html",
+        FEBS_COURSE: "febs-deadlines.html",
     })
     items = event_pages.FEBSEventsSource().fetch(_spec(name="FEBS Events", kind="febs_events"))
     by_id = _by_id(items)
 
-    assert calls == [event_pages.FEBS_URL, f"{event_pages.FEBS_URL}page/2/"]
+    assert calls == [event_pages.FEBS_URL, FEBS_COURSE, f"{event_pages.FEBS_URL}page/2/"]
     # "31–4 May 2027" is a typo on the page and is skipped; page 2 is beyond the lookahead.
     assert list(by_id) == ["febs-15173", "febs-15944", "febs-15951"]
     for item in items:
@@ -463,6 +467,12 @@ def test_febs_calendar_pages_and_privacy(serve):
     assert "frontiers of synthetic biology" in bengaluru.abstract
 
     course = by_id["febs-15951"].metadata
+    assert course["deadlines"] == [
+        {"type": "FEBS Registration Grants", "date": "2027-01-31"},
+        {"type": "Travel Grant Applications (Young Scientists)", "date": "2027-01-31"},
+        {"type": "Abstract submission", "date": "2027-02-20"},
+    ]
+    assert course["deadline"] == "2027-02-20"
     assert course["organizer"] == "FEBS" and course["event_type"] == "course"
     assert course["location"] == "Dresden, Germany" and course["event_end"] == "2027-05-28"
 
@@ -473,6 +483,7 @@ def test_febs_stops_at_a_missing_page_and_raises_on_an_empty_first_page(serve):
     calls = serve({event_pages.FEBS_URL: "febs-calendar.html"})
     items = event_pages.FEBSEventsSource().fetch(_spec(name="FEBS Events", kind="febs_events"))
     assert len(items) == 3 and calls[-1].endswith("page/2/")
+    assert FEBS_COURSE in calls and _by_id(items)["febs-15951"].metadata["deadlines"] == []
 
     serve({event_pages.FEBS_URL: "cshl-meetings.html"})
     with pytest.raises(RuntimeError):
