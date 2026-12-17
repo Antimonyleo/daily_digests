@@ -92,7 +92,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ## Digest page (D, W:2095-2277)
 
 - [x] Greeting `{phrase}[, Name]`: `You’re up early` / `Good morning` / `Good afternoon` / `Good evening`, then `Time for another cup`, `Enjoying the deep dive`, `Lovely to see you again`, `Back for another discovery` / `Good to see you again`. Visits are stored in `dailydigest-reading-visits` with a 30-minute gap. (G; `greetingPhrase` and `recordVisit` tests)
-- [x] Toolbar: size select `Choose digest size` with Full / Standard / Short and the hints `Every qualified pick` / `Up to 15 best picks` / `5 research picks + 1 from each other section`; `Brew`, at least 48 px tall; `Saved` left of `Settings`. (D:515-527; browser drive)
+- [x] Toolbar: size select `Choose digest size` with Full / Standard / Short and the hints `Every qualified pick` / `Up to 15 best picks` / `5 research picks + 1 from each other section`. When Funding or Events are enabled, Standard and Short show the extra deadline allowance (6 or 3). `Brew`, at least 48 px tall; `Saved` left of `Settings`. (D:515-527; browser drive)
 - [x] Reading-progress bar `Digest reading progress`, `N% of digest read`. (D:505-508, 981-1013)
 - [x] Contents nav `In this digest`: section tabs `{Title} <span>{n}</span>` with aria-current; a tab opens and focuses its section. (D:539-552)
 - [x] Past digests: `Previous` (rel=prev, `Previous digest`) and select `Choose digest date` with `Mon D · Today` labels; a missing id shows `That digest is no longer saved. Showing today’s reading desk.` (D:544-548; browser drive)
@@ -172,10 +172,10 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] `Back to reading`, `Useful research picks per digest`, the explainer, the caption `Up to 14 recent digests · current ratings`, columns Digest/Useful/Rated/Unrated, the empty state and the footnote.
 
 ## Brew page (R, W:3521-3660)
-- [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the run-page wording (`5 research picks + 1 per other section`), and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
+- [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the same deadline allowances as the toolbar, and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
 - [x] The header Brew starts at once through the one-time token `dailydigest-brew-start`; reloading does not brew again.
 - [x] Progress: `Brewing your cup of research`, whisper per stage (`Gathering the tea leaves from your sources…` … `Your cup is ready. Enjoy your reading.`), the lede, the `Brewing progress` bar (forward only), `Starting the kettle...`, the detail lines and the stage list (`Fetching from sources…` → `Fetched N items from N sources.` …) with ✓ markers.
-- [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. Not done: the brew takes 1–5 s and brewDigest returns once, so there is no partial list to preview and the panel would only flash.
+- [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The reader shows progress while `brewDigest` prepares the full list.
 - [x] Cancel: `Stop before publishing` → `Stop requested`; cancelled shows `Brew stopped before publication. Your saved digest is unchanged.`
 - [x] Errors: `This brew needs attention`, `Your latest saved digest is still available below.`, `Try again`.
 - [x] Degraded coverage keeps the previous digest: the worker stops before recording on searches.mjs `personalCoverageError`, digest.mjs `coverage` (`Research source coverage is degraded: …`) or an empty slate, and the page shows the message with the saved digest.
@@ -193,7 +193,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Example picker `Use an example` → `Field` with the 5 fields and `Load example` (first use only); `Example loaded. Make it your own, then save when you’re ready.`
 - [x] `?` help (`Research topic help`) with both paragraphs, plus the storage note with `Backup & transfer` / `Quick guide`.
 - [x] `Digest sections`: live value (`Research only · add industry, AI and more`), Research `Always included`, 4 news switches with their aria-labels, descriptions and maximum counts (count disabled while off), the maximums hint, and `Verify article types online` with the browser hint.
-- [x] `Summaries`: `Method` select with the 5 options; ` (needs desktop app)` until the desktop app is connected; `What does an AI provider receive?`; Base URL, `Provider API key` (saved key shown as `***`), `Remove the saved API key`, model placeholders, provider hints, `Test API connection` with its note and `Testing this API connection…` / server message / `Connection test unavailable. …`; the browser API-key note.
+- [x] `Summaries`: `Method` select with the 5 options; ` (Desktop app only)` for CLI methods even when connected; `What does an AI provider receive?`; Base URL, `Provider API key` (saved key shown as `***`), `Remove the saved API key`, model placeholders, provider hints, `Test API connection` with its note and `Testing this API connection…` / server message / `Connection test unavailable. …`; the browser API-key note.
 - [x] `Researchers to follow`, `Examples & background` (`Paper titles, descriptions, or DOIs`, `Background interests`, help) and `About you` (goal, `First name`, topics-to-see-less chips with `Remove <topic>`); every live value and tooltip.
 - [x] Server validation wording in the demo: `Add at least one research interest.`, `Add at most 10 research interests.`, `Use whole-number percentages totaling 100% for your research interests.`, `{X} items must be between 1 and 30.`, `API backend requires a base URL.` / `… an API key.` / `… a model name.`
 - [x] Time zone detected on first use and kept afterwards (`timeZone`, no visible control).

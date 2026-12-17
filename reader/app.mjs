@@ -13,6 +13,7 @@
 // ============================================================================
 
 export { backupReminderDue, parseConnectLink } from "./services.mjs";
+import { DEADLINE_KEEP } from "./select.mjs";
 import { parseConnectLink } from "./services.mjs";
 import { guardReaderRelease, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
 
@@ -54,6 +55,18 @@ export const MODES = [
   { value: "usual", label: "Standard", hint: "Up to 15 best picks", icon: "🍵", voice: "A regular daily selection.", count: "Up to 15 best matches" },
   { value: "minimal", label: "Short", hint: "5 research picks + 1 from each other section", icon: "🌙", voice: "Read the essentials.", count: "5 research picks + 1 per other section" },
 ];
+
+export function readingModes(sections = {}) {
+  if (!sections.opportunities?.on && !sections.events?.on) return MODES;
+  return MODES.map(mode => {
+    const keep = DEADLINE_KEEP[mode.value];
+    if (!keep) return mode;
+    const reading = mode.value === "usual" ? "Up to 15 picks" : "5 papers + 1 per news section";
+    const hint = reading + " + up to " + keep + " deadlines";
+    return { ...mode, hint, count: hint };
+  });
+}
+
 
 // Greeting (templates/_greeting.js.j2): time of day, then reading habits.
 export function greetingPhrase({ hour, activeMs = 0, returnGap = 0, todayVisits = 1 }) {
@@ -710,7 +723,8 @@ async function renderDigestPage(route) {
   const coming = comingDeadlines(tracked, todayId, new Set(items.map((it) => it.key)));
   const emptyDeadline = emptyDeadlineSections({ digest, profile: app.profile, todayId });
   const mode = app.profile?.readingMode || "usual";
-  const modeHint = MODES.find((m) => m.value === mode)?.hint;
+  const modes = readingModes(app.profile?.sections);
+  const modeHint = modes.find((m) => m.value === mode)?.hint;
   const viewId = digest?.id || todayId;
   const options = [...(list.some((d) => d.id === todayId) ? [] : [{ id: todayId, synthetic: true }]), ...list];
   const index = list.findIndex((d) => d.id === viewId);
@@ -734,7 +748,7 @@ async function renderDigestPage(route) {
     <div class="actions reading-toolbar">
       <form class="compact-brew-form" id="header-brew">
         <label class="compact-brew" for="reading-mode-select"><span class="sr-only">Digest size</span>
-          <select id="reading-mode-select" name="reading_mode" aria-label="Choose digest size" aria-describedby="reading-mode-hint">${MODES.map((m) => `<option value="${m.value}" data-hint="${esc(m.hint)}"${m.value === mode ? " selected" : ""}>${m.label}</option>`).join("")}</select></label>
+          <select id="reading-mode-select" name="reading_mode" aria-label="Choose digest size" aria-describedby="reading-mode-hint">${modes.map((m) => `<option value="${m.value}" data-hint="${esc(m.hint)}"${m.value === mode ? " selected" : ""}>${m.label}</option>`).join("")}</select></label>
         <button class="btn primary" type="submit">Brew</button>
       </form>
       <span class="brew-size-hint" id="reading-mode-hint">${esc(modeHint)}</span>
@@ -1377,7 +1391,8 @@ function startBrewRoute(mode) {
 }
 
 async function renderBrewPage(route) {
-  const mode = MODES.some((m) => m.value === route.params.mode) ? route.params.mode : (app.profile?.readingMode || "usual");
+  const modes = readingModes(app.profile?.sections);
+  const mode = modes.some((m) => m.value === route.params.mode) ? route.params.mode : (app.profile?.readingMode || "usual");
   const list = await app.services.listDigests();
   $("#desk").innerHTML = `<main class="wrap" id="page-content" tabindex="-1"><div class="card brew-card">
   <section id="choice-panel">
@@ -1385,7 +1400,7 @@ async function renderBrewPage(route) {
     <h1>Choose your digest size</h1>
     <p class="lede">Every size checks the same sources and ranks them the same way; only the number of picks changes.</p>
     <form id="brew-form"><fieldset class="mode-fieldset"><legend>Digest size</legend><div class="mode-grid">
-      ${MODES.map((m) => `<div class="mode-option"><input id="mode-${m.value}" name="reading_mode" type="radio" value="${m.value}"${m.value === mode ? " checked" : ""}><label class="mode-card" for="mode-${m.value}"><span class="mode-icon" aria-hidden="true">${m.icon}</span><span class="mode-title">${m.label}</span><span class="mode-voice">${m.voice}</span><span class="mode-count">${m.count}</span></label></div>`).join("")}
+      ${modes.map((m) => `<div class="mode-option"><input id="mode-${m.value}" name="reading_mode" type="radio" value="${m.value}"${m.value === mode ? " checked" : ""}><label class="mode-card" for="mode-${m.value}"><span class="mode-icon" aria-hidden="true">${m.icon}</span><span class="mode-title">${m.label}</span><span class="mode-voice">${m.voice}</span><span class="mode-count">${m.count}</span></label></div>`).join("")}
     </div></fieldset>
     <p class="hint">Brewing runs in this browser. Keep this tab open until it finishes.</p>
     <button class="btn primary brew-button" id="brew-button" type="submit">Brew today’s digest</button></form>
@@ -1511,7 +1526,7 @@ export function opportunityProfileForm(o, enabled) {
   const field = (f, required) => `<div><label for="${f.id}">${esc(f.label)}</label><input id="${f.id}" name="${f.name || f.key}" type="text"${required ? " data-opportunity-required" : ""}${f.autocomplete ? ` autocomplete="${f.autocomplete}"` : ""} placeholder="${esc(f.placeholder)}" value="${esc(value(f.key))}"${enabled ? (required ? " required" : "") : " disabled"}></div>`;
   return `<div class="opportunity-profile" id="opportunity-profile"${enabled ? "" : " hidden"}>
         <h3>Your details for funding and event matching</h3>
-        <p class="hint">Used only to match calls and events to you, and kept on this device. Your research topics are reused, so there’s no need to describe your research again.</p>
+        <p class="hint">Used only to match calls and events to you, and kept on this device. Your research topics are reused, so there’s no need to describe your research again. US funding searches send your research topics to Grants.gov and the NIH Guide.</p>
         <div class="field-grid">${OPPORTUNITY_FIELDS.map((f) => field(f, true)).join("")}</div>
         <details class="opportunity-advanced"><summary>Optional matching preferences</summary>
           <p class="hint">Add only constraints or preferences that apply to you.</p>
@@ -1542,7 +1557,6 @@ async function renderSettingsPage() {
   const firstUse = !saved;
   const base = saved || (await import("./services.mjs")).defaultProfile();
   const draft = JSON.parse(sessionStorage.getItem("dailydigest-topic-draft") || "null");
-  const companion = await app.services.companionStatus().catch(() => ({ connected: false }));
   // Topic rows: name, weight, aliases, description.
   let rows = (base.topics || []).map((t) => ({ name: t.name, weight: t.priority, aliases: t.aliases || "", description: t.description || "" }));
   if (!rows.length && draft?.length) rows = draft.map((name) => ({ name, weight: null, aliases: "" }));
@@ -1593,9 +1607,9 @@ async function renderSettingsPage() {
       <p class="hint" id="article-type-hint">Looks up each pick’s DOI in Europe PMC and Crossref to tell reviews, comments and corrections apart from research papers. Only DOIs are sent; your profile and ratings stay here.</p>
       ${opportunityProfileForm(profile.opportunityProfile, Boolean(profile.sections.opportunities?.on || profile.sections.events?.on))}</div>`)}
     ${settingsRow("summary-options", "Summaries", BACKENDS.find((b) => b.value === profile.summary.backend)?.label || "Local extractive", "Choose local summaries or an explicitly configured provider.", `
-      ${helpFor(`<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. Signed-in Claude Code and Codex run on your computer, so the website needs the desktop app for them (More, then Desktop app).</p>`)}
+      ${helpFor(`<p class="hint">Local extractive summaries are made in this browser. API methods send a short excerpt of each pick to the provider you choose. For signed-in Claude Code or Codex, brew in the desktop app (More, then Desktop app).</p>`)}
       <div class="settings-provider-choice"><label for="summary-backend">Method</label>
-      <select id="summary-backend" name="llm_backend">${BACKENDS.map((b) => `<option value="${b.value}"${b.value === profile.summary.backend ? " selected" : ""}${b.desktop && !companion.connected ? " disabled" : ""}>${esc(b.title)}${b.desktop && !companion.connected ? " (needs desktop app)" : ""}</option>`).join("")}</select></div>
+      <select id="summary-backend" name="llm_backend">${BACKENDS.map((b) => `<option value="${b.value}"${b.value === profile.summary.backend ? " selected" : ""}${b.desktop ? " disabled" : ""}>${esc(b.title)}${b.desktop ? " (Desktop app only)" : ""}</option>`).join("")}</select></div>
       <p class="hint" id="backend-desc"></p>
       <p class="hint" data-companion-note hidden></p>
       <details class="settings-disclosure"><summary>What does an AI provider receive?</summary><p class="hint">For each pick: its title, source, section, date, an internal ID, up to 1,500 characters of the abstract, and short contribution, claim and evidence labels (which may name your topics). For personalisation: up to 20 of your topics and the first 400 characters of your research goal. A catch-up briefing adds up to 60 titles and sources and how many days you were away. Local extractive sends nothing.</p></details>
@@ -1792,7 +1806,7 @@ async function renderSettingsPage() {
     if (b.url && (!$("#llm_base_url").value || $("#llm_base_url").value === prev?.url)) $("#llm_base_url").value = b.url;
     if (b.model && (!$("#llm_model").value || $("#llm_model").value === prev?.model)) $("#llm_model").value = b.model;
     const note = $("[data-companion-note]");
-    note.hidden = !b.desktop; note.textContent = companion.connected ? "Runs through your connected desktop app." : "On the website this needs the desktop app, on a computer where this command is signed in (More, then Desktop app).";
+    note.hidden = !b.desktop; note.textContent = "This setting is kept for the desktop app. The website uses local extractive summaries.";
     lastBackend = b.value;
   }
   refreshBackend();

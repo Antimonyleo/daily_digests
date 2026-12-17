@@ -536,3 +536,23 @@ test("on a phone, Back to top cannot cover Display at the end of the page", () =
   // Back to top is the same height as any utility: at most 44px on a touch screen.
   assert.match(css, /@media \(pointer: coarse\) \{\s*\.btn, \.app-utility, \.app-display-options \.app-utility \{ min-height: 44px; \}/);
 });
+
+test("Settings discloses US funding searches and distinguishes desktop-only summary methods", () => {
+  assert.match(opportunityProfileForm(null, true), /US funding searches send your research topics to Grants.gov and the NIH Guide/);
+  const app = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
+  assert.ok(app.includes('b.desktop ? " disabled"'));
+  assert.ok(app.includes("Desktop app only"));
+  assert.ok(!app.includes("Runs through your connected desktop app."));
+});
+
+test("digest size explains the additional Funding and Events allowance when enabled", async () => {
+  const { readingModes, MODES } = await import("./app.mjs");
+  const { DEADLINE_KEEP } = await import("./select.mjs");
+  assert.deepEqual(readingModes({}), MODES);
+  for (const section of ["events", "opportunities"]) {
+    const modes = readingModes({ [section]: { on: true } });
+    for (const mode of modes.filter(m => m.value !== "full")) {
+      for (const text of [mode.hint, mode.count]) assert.ok(text.includes("up to " + DEADLINE_KEEP[mode.value] + " deadlines"));
+    }
+  }
+});
