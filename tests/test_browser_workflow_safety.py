@@ -42,12 +42,41 @@ def test_release_permissions_checks_and_failure_reporting():
     assert jobs['deploy']['needs'] == 'build'
     assert jobs['deploy']['permissions'] == {'pages': 'write', 'id-token': 'write'}
     assert 'permissions' not in jobs['build']
-    assert set(jobs) == {'build', 'keep-schedule', 'deploy', 'live-data'}
+    assert set(jobs) == {'collect', 'build', 'keep-schedule', 'deploy', 'live-data'}
     assert any('pytest' in step.get('run', '') for step in jobs['build']['steps'])
     for job in jobs.values():
         for step in job['steps']:
             if 'uses' in step:
                 assert re.search(r'@[0-9a-f]{40}$', step['uses'])
+
+
+def test_collection_has_its_own_budget_and_only_passes_public_snapshots_to_build():
+    workflow = yaml.load((Path(__file__).resolve().parents[1] / '.github/workflows/browser-pages.yml').read_text(),
+                         Loader=yaml.BaseLoader)
+    collect = workflow['jobs']['collect']
+    build = workflow['jobs']['build']
+    assert build['needs'] == 'collect'
+    assert 'if' not in collect and 'permissions' not in collect
+    steps = collect['steps']
+    assert steps[0]['with']['ref'] == '${{ github.sha }}'
+    run = next(i for i, step in enumerate(steps) if 'collect_sources.py' in step.get('run', ''))
+    upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
+    assert run < upload
+    for filename in ('previous-public-sources.json', 'previous-public-sources-catchup.json'):
+        path = f'browser/.build-cache/{filename}'
+        assert f'--output {path} ' in steps[run - 1]['run'] and path in steps[run]['run']
+    for step in (steps[run], steps[upload]):
+        assert 'if' not in step and step.get('continue-on-error', 'false') == 'false'
+    artifact = steps[upload]['with']
+    assert artifact['if-no-files-found'] == 'error'
+    assert artifact['path'].splitlines() == ['public-snapshot/public-sources.json',
+                                             'public-snapshot/public-sources-catchup.json']
+    assert all(path in steps[run]['run'] for path in artifact['path'].splitlines())
+    steps = build['steps']
+    download = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/download-artifact@'))
+    assert steps[download]['with'] == {'name': artifact['name'], 'path': 'browser/.build-cache'}
+    assert 'if' not in steps[download] and steps[download].get('continue-on-error', 'false') == 'false'
+    assert download < next(i for i, step in enumerate(steps) if 'python browser/build.py' in step.get('run', ''))
 
 
 def test_release_exercises_both_browser_kernels_before_upload():
@@ -165,6 +194,7 @@ def test_scheduled_refresh_skips_code_checks_only_after_this_commit_passed_on_pu
         assert gated in step.get('if', ''), marker
     # verify-browser.mjs reads the acceptance fixtures, so they are always prepared.
     # The dependency audit always runs so a new advisory surfaces on the next refresh.
+    steps = steps + workflow['jobs']['collect']['steps']
     for marker in ('npm audit ', 'collect_sources.py', 'python browser/build.py', 'make_test_fixture.py', 'verify-browser.mjs'):
         step = next(step for step in steps if marker in step.get('run', ''))
         assert 'if' not in step, marker

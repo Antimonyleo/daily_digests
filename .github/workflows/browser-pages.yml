@@ -21,7 +21,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A slow preprint API can use 46 minutes on its own. Give collection
+  # and the site build separate budgets while keeping both mandatory.
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+      - name: Require browser sources at the event commit
+        run: test -f browser/build.py
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --group dev
+      - name: Read previous public snapshot for bounded carryforward
+        run: |
+          mkdir -p browser/.build-cache
+          curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources.json https://antimonyleo.github.io/daily_digests/assets/public-sources.json || rm -f browser/.build-cache/previous-public-sources.json
+          curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources-catchup.json https://antimonyleo.github.io/daily_digests/assets/public-sources-catchup.json || rm -f browser/.build-cache/previous-public-sources-catchup.json
+      - name: Collect and validate public source metadata
+        run: uv run python browser/collect_sources.py --output public-snapshot/public-sources.json --previous browser/.build-cache/previous-public-sources.json --previous-catchup browser/.build-cache/previous-public-sources-catchup.json --catchup-output public-snapshot/public-sources-catchup.json --event "${{ github.event_name }}" --days 21
+      - name: Pass only the published source files to the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-snapshot
+          path: |
+            public-snapshot/public-sources.json
+            public-snapshot/public-sources-catchup.json
+          if-no-files-found: error
+          retention-days: 1
   build:
+    needs: collect
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -88,13 +120,11 @@ jobs:
       - name: Prepare public model and runtime assets
         working-directory: prototypes/browser-compute
         run: npm run prepare-fixture
-      - name: Read previous public snapshot for bounded carryforward
-        run: |
-          mkdir -p browser/.build-cache
-          curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources.json https://antimonyleo.github.io/daily_digests/assets/public-sources.json || rm -f browser/.build-cache/previous-public-sources.json
-          curl --fail --location --max-time 30 --output browser/.build-cache/previous-public-sources-catchup.json https://antimonyleo.github.io/daily_digests/assets/public-sources-catchup.json || rm -f browser/.build-cache/previous-public-sources-catchup.json
-      - name: Collect and validate public source metadata
-        run: uv run python browser/collect_sources.py --output browser/.build-cache/public-sources.json --previous browser/.build-cache/previous-public-sources.json --previous-catchup browser/.build-cache/previous-public-sources-catchup.json --catchup-output browser/.build-cache/public-sources-catchup.json --event "${{ github.event_name }}" --days 21
+      - name: Use the validated snapshot from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: public-snapshot
+          path: browser/.build-cache
       - name: Restore compatible public comparison cache
         run: uv run python browser/fetch_public_embeddings.py
       - name: Build static application
