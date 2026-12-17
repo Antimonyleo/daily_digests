@@ -423,10 +423,10 @@ def _record(row, deduped, *, first_seen, when, vectors, companions=(), regions=(
             # The source's applicant regions (pipeline._reader_sources); a
             # call's own regions stay in its metadata.
             record["source_regions"] = list(regions)
-        if spec and spec != row.source:
-            # The configured source that fetched it, when the item names
-            # another: whether the reader's sections and country keep it.
-            record["spec"] = spec
+    # An index can list a paper under a journal's name. Freshness follows
+    # the source that collected it, just as routing does for calls.
+    if spec and spec != row.source:
+        record["spec"] = spec
     return record
 
 
@@ -745,6 +745,14 @@ def main():
         print(f"{missing} of {len(feed['items'])} papers have no public vector", file=sys.stderr)
         return 1
     main, older = split_feed(feed)
+    # Publish collection times with the main file. A retained source can be
+    # much older than this build, even when all of its items are usable.
+    for name, stat in main["sources"].items():
+        record = snapshot["sources"].get(name, {})
+        if stat["ok"] and record.get("fetched_at"):
+            stat["fetched_at"] = record["fetched_at"]
+            if record.get("carried_forward"):
+                stat["carried_forward"] = True
     for document, path in ((older, args.catchup_output), (main, args.output)):
         temporary = path.with_suffix(path.suffix + ".part")
         temporary.write_text(json.dumps(document, separators=(",", ":"), ensure_ascii=False) + "\n")

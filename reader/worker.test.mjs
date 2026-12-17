@@ -87,3 +87,20 @@ test("source check distinguishes unavailable funding from a successful empty sea
   assert.equal(rows[2].error, "Network error");
   assert.deepEqual(sourceCheck({}, [], null), []);
 });
+
+test("source check keeps partial searches, unreadable details, page limits and retained copies distinct", async () => {
+  const { sourceCheck, oldestPublicUpdate } = await import("./worker.mjs");
+  const earlier = "2026-12-15T12:04:00+00:00";
+  const feed = { generated_at: "2026-12-16T21:00:00Z", sources: {
+    Journal: { ok: true, items: 3, fetched_at: earlier, carried_forward: true },
+    Meetings: { ok: true, items: 2, fetched_at: "2026-12-16T20:00:00Z" },
+  } };
+  const rows = sourceCheck(feed, [{ source: "PubMed", ok: true, partial: true, items: 5 }],
+    ["failure", "page_budget"].map(stop_reason => ({ source: stop_reason, ok: true, items: 7,
+      diagnostics: { queries: [{ query: "private", truncated: true, stop_reason }] } })));
+  assert.deepEqual(rows.map(r => r.status), ["retained", "ok", "partial", "partial", "partial"]);
+  assert.equal(rows[0].fetchedAt, earlier);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  assert.equal(oldestPublicUpdate(feed), earlier);
+  assert.equal(oldestPublicUpdate({ generated_at: feed.generated_at }), feed.generated_at);
+});

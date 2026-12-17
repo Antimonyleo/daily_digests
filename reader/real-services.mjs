@@ -291,6 +291,24 @@ export function toDigestItem(text, record, { key, pick = null, vote = null, reas
   };
 }
 
+// The final registration date can be months after the abstract deadline.
+// Keep the official labels, grouping routes that close on the same day.
+function eventDeadlines(metadata, finalDate) {
+  const dates = new Map();
+  for (const row of Array.isArray(metadata?.deadlines) ? metadata.deadlines : []) {
+    const date = friendlyDate(row?.date);
+    if (!date.iso) continue;
+    if (!dates.has(date.iso)) dates.set(date.iso, { ...date, types: new Set() });
+    const type = typeof row.type === "string" ? row.type.trim() : "";
+    if (type && type !== "deadline") dates.get(date.iso).types.add(type);
+  }
+  if (finalDate.iso && !dates.has(finalDate.iso)) dates.set(finalDate.iso, { ...finalDate, types: new Set() });
+  return [...dates.values()].sort((a, b) => a.iso.localeCompare(b.iso)).map(({ iso, label, types }) => {
+    const name = [...types].join(" / ") || "Deadline";
+    return { iso, label, name: name[0].toUpperCase() + name.slice(1) };
+  });
+}
+
 // The brew's per-pick facts (opportunities.mjs opportunityDisplay) as the card shows them:
 // the deadline as a calendar date and the date Interested tracks (ics.mjs, web._tracked_date).
 export function opportunityView(display, metadata = {}, todayIso = "") {
@@ -301,6 +319,7 @@ export function opportunityView(display, metadata = {}, todayIso = "") {
   const tracked = ics.trackedDate({ ...display, kind }, kind === "event", metadata || {}, todayIso);
   return {
     kind, status: str(display.status, "Unknown"), deadlineLabel: deadline.label || "Not stated", deadlineIso: deadline.iso,
+    eventDeadlines: kind === "event" ? eventDeadlines(metadata, deadline) : [],
     amount: str(display.amount, "Amount not stated"),
     // Conservative: only an affirmative assessment reads as eligible.
     eligibility: display.eligibility === "Potentially eligible" ? "Potentially eligible" : "Eligibility needs verification",

@@ -1842,6 +1842,7 @@ async function fetchPubMed(ctx, spec, days, profile) {
         try {
           ({ items: fetched, fetchedCount: raw } = await pubmedSearch(ctx, spec, days, phrase, { retmax: cap, maxItems: cap }));
         } catch (error) {
+          ctx.partial = true;
           failed = true;
           failures += 1;
           if (isCore) coreFailures += 1;
@@ -1853,7 +1854,7 @@ async function fetchPubMed(ctx, spec, days, profile) {
           await ctx.sleep(PUBMED_SLEEP_MS);
           try {
             fetched = [...fetched, ...(await pubmedSearch(ctx, spec, days, fallback, { retmax: room, maxItems: room })).items];
-          } catch { /* the precise results stand */ }
+          } catch { ctx.partial = true; }
         }
         remaining -= cap;
         for (const item of fetched) if (!seen.has(item.external_id)) { seen.add(item.external_id); out.push(item); }
@@ -2056,6 +2057,7 @@ async function fetchOpenAlexTopics(ctx, spec, days, profile) {
     try {
       ({ items: fetched, fetchedCount: raw } = await fetchWorks(ctx, spec, days, headers, { cap, search, upgradeVenue: true, maxPages: 1 }));
     } catch (error) {
+      ctx.partial = true;
       failures += 1;
       if (isCore) coreFailures += 1;
       raw = error.fetchedCount || 0;
@@ -2075,6 +2077,7 @@ async function fetchOpenAlexTopics(ctx, spec, days, profile) {
       ({ items: fetched, fetchedCount: raw } = await fetchWorks(ctx, spec, days, headers,
         { cap, search: aliasQueries.get(term), upgradeVenue: true, maxPages: 1 }));
     } catch (error) {
+      ctx.partial = true;
       raw = error.fetchedCount || 0;
     }
     remaining -= Math.min(cap, raw);
@@ -2092,7 +2095,6 @@ async function fetchOpenAlexAuthors(ctx, spec, days, profile) {
   if (!names.length) return [];
   const headers = openAlexHeaders(spec);
   const ids = [];
-  let failed = false;
   for (const name of names) {
     try {
       const payload = await getJson(ctx, OPENALEX_AUTHORS, { search: name, "per-page": "5" }, headers);
@@ -2107,11 +2109,12 @@ async function fetchOpenAlexAuthors(ctx, spec, days, profile) {
       if (!id) throw new Error("OpenAlex author match has no id");
       ids.push(id);
     } catch {
-      failed = true;
+      ctx.partial = true;
     }
   }
+  ctx.authorChecks = { requested: names.length, matched: ids.length };
   if (!ids.length) {
-    if (failed) throw new Error(`${spec.name}: author resolution failed; no author works query possible`);
+    if (ctx.partial) throw new Error(`${spec.name}: author resolution failed; no author works query possible`);
     return [];
   }
   return (await fetchWorks(ctx, spec, days, headers, { cap: AUTHOR_WORKS_MAX, extraFilter: `author.id:${ids.join("|")}` })).items;
@@ -2132,13 +2135,15 @@ export const isPersonalSource = (spec) => !spec.local_only && FEED_SECTIONS.incl
 // its source spec, and one status per source.
 export async function runPersonalSearches({ profile, specs, days, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   timeoutMs = 20000 }) {
-  const ctx = { fetch, sleep, now, timeoutMs, acsTitles: new Map(), acsFailed: new Set() };
+  const shared = { fetch, sleep, now, timeoutMs, acsTitles: new Map(), acsFailed: new Set() };
   const items = [], stats = [];
   for (const spec of specs.filter(isPersonalSource)) {
+    const ctx = { ...shared, partial: false };
     try {
       const found = await ADAPTERS[spec.kind](ctx, spec, days, profile);
       for (const item of found) items.push({ ...item, spec: spec.name });
-      stats.push({ source: spec.name, ok: true, items: found.length, error: null });
+      stats.push({ source: spec.name, ok: true, items: found.length, error: null,
+        partial: ctx.partial, authorChecks: ctx.authorChecks });
     } catch (error) {
       stats.push({ source: spec.name, ok: false, items: 0, error: String(error?.message || error).slice(0, 200) });
     }

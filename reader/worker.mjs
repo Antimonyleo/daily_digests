@@ -194,12 +194,26 @@ export function searchFetch(fetchImpl) {
   };
 }
 
+export function oldestPublicUpdate(feed) {
+  let oldest = feed.generated_at ?? null;
+  for (const source of Object.values(feed.sources || {})) {
+    const time = Date.parse(source.fetched_at);
+    if ((source.ok || source.expired) && Number.isFinite(time) && (!oldest || time < Date.parse(oldest))) oldest = source.fetched_at;
+  }
+  return oldest;
+}
+
 // "Latest source check": feed sources and all searches actually run in this browser.
 export function sourceCheck(feed, personalStats = [], deadlineStats = null) {
-  const rows = Object.entries(feed.sources || {}).map(([source, s]) => ({ source, status: s.ok ? "ok" : "failed",
-    items: s.items ?? 0, newest: s.newest ?? null, error: s.error ?? null }));
-  for (const s of [...personalStats, ...(deadlineStats || [])]) rows.push({ source: s.source, status: s.ok ? "ok" : "failed", items: s.items ?? 0, newest: null,
-    error: s.error ?? null, personal: true });
+  const rows = Object.entries(feed.sources || {}).map(([source, s]) => ({
+    source, status: !s.ok ? "failed" : s.carried_forward ? "retained" : "ok",
+    items: s.items ?? 0, expired: s.expired, fetchedAt: s.fetched_at ?? null, newest: s.newest ?? null, error: s.error ?? null,
+  }));
+  for (const s of [...personalStats, ...(deadlineStats || [])]) {
+    const partial = s.partial || s.diagnostics?.queries?.some(q => q.truncated);
+    rows.push({ source: s.source, status: !s.ok ? "failed" : partial ? "partial" : "ok",
+      items: s.items ?? 0, newest: null, error: s.error ?? null, personal: true, authorChecks: s.authorChecks });
+  }
   return rows;
 }
 
@@ -401,10 +415,11 @@ export async function runReaderBrew(input, progress, deps) {
     vectorOf: loaded.vectorOf });
   const byKey = new Map(brewFeed.items.map((it) => [it.key, it]));
   const strip = (item) => { const { vec, text: _t, id, reasonPenalty, vector, ...rest } = item; return rest; }; // eslint-disable-line no-unused-vars
+  const feedGeneratedAt = oldestPublicUpdate(feed);
   await store.setValue(DIGEST_EXTRAS(digestId), {
     summarizer: summarizerLine(summarized.provenance, llm),
     sourceCheck: sourceCheck(feed, personalStats, deadlineStats),
-    feedGeneratedAt: feed.generated_at ?? null,
+    feedGeneratedAt,
     // The overflow shelf: each paper's whole record and vector, so rating or
     // pinning one keeps it like any shown paper.
     overflow: Array.isArray(out.overflow) ? out.overflow.map((o) => {
@@ -440,7 +455,7 @@ export async function runReaderBrew(input, progress, deps) {
   } catch { /* retention runs again after the next brew */ }
   return { digestId, count: recorded.picks.length, summarizer: summarizerLine(summarized.provenance, llm), windowDays,
     emptyDeadlineSections: out.emptyDeadlineSections || [],
-    feedGeneratedAt: feed.generated_at ?? null, firstBrew: !previous && recorded.createdAt === now };
+    feedGeneratedAt, firstBrew: !previous && recorded.createdAt === now };
 }
 
 // ---- Worker entry ---------------------------------------------------------

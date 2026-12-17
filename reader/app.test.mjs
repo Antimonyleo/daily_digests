@@ -559,3 +559,33 @@ test("digest size explains the additional Funding and Events allowance when enab
     }
   }
 });
+
+test("coverage separates retained, limited and unavailable sources from a healthy empty result", async () => {
+  const { sourceCoverage } = await import("./app.mjs");
+  const coverage = sourceCoverage([
+    { source: "Journal", status: "ok", items: 0 },
+    { source: "Grants.gov", status: "partial", items: 7 },
+    { source: "Meetings", status: "retained", items: 5, fetchedAt: "2026-12-15T02:00:00Z" },
+    { source: "<example>", status: "failed", error: "private query" },
+  ]);
+  assert.match(coverage.notice, /1 unavailable.*1 limited.*1 earlier copy/);
+  assert.match(coverage.details, /Grants.gov .*limited results.*7 items/);
+  assert.match(coverage.details, /Meetings .*earlier copy.*collected/);
+  assert.match(coverage.details, /Journal .*no items returned/);
+  assert.doesNotMatch(coverage.details, /<example>|private query/);
+  assert.equal(sourceCoverage([{ status: "ok", items: 0 }]).notice, "");
+});
+
+test("event cards show the earlier submission and on-site dates alongside the final registration date", () => {
+  const view = opportunityView({ kind: "event", deadline: "2027-05-05" }, {
+    deadlines: [{ type: "registration", date: "2027-05-05" }, { type: "abstract", date: "2027-02-02" },
+      { type: "on-site registration", date: "2027-03-30" }, { type: "abstract", date: "2027-02-02" },
+      { type: "bogus", date: "2027-02-30" }, null],
+  }, TODAY);
+  const html = opportunityFacts({ opportunity: view });
+  assert.match(html, /Abstract.*Feb 2, 2027.*On-site registration.*Mar 30, 2027.*Registration.*May 5, 2027/);
+  assert.equal(html.match(/data-deadline=/g).length, 3);
+  assert.doesNotMatch(html, /bogus/i);
+  assert.equal(view.tracked.iso, "2027-02-02");
+  assert.equal(view.deadlineIso, "2027-05-05");
+});

@@ -71,6 +71,20 @@ export async function loadFeed({ base, now, days, signature, normalize, manifest
     }
     items = items.concat(older.items);
   }
+  // Match browser/network.py. A retained copy can expire before the build.
+  // Apply this to both files, before loading vectors or updating saved records.
+  const expired = new Set();
+  for (const [name, source] of Object.entries(main.sources || {})) {
+    if (!source.ok || !(now - Date.parse(source.fetched_at) > 2 * DAY)) continue;
+    expired.add(name);
+    if (source.section === "research" && main.distinct_research) {
+      // At most this many distinct papers came from the expired source.
+      main.distinct_research = main.distinct_research.map((count, i) =>
+        Math.max(0, count - (source.by_days?.english?.[i] ?? source.items)));
+    }
+    main.sources[name] = { ...source, ok: false, expired: true, items: 0, by_days: undefined };
+  }
+  if (expired.size) items = items.filter(it => !expired.has(it.spec ?? it.source));
   const wanted = new Set(items.filter((it) => Array.isArray(it.vector)).map((it) => it.vector[0]));
   const matrices = new Map();
   const digest = sha256(crypto);

@@ -321,14 +321,13 @@ export function opportunityFacts(item) {
   const o = item.opportunity;
   if (!o) return "";
   const isEvent = o.kind === "event";
-  const deadlineTime = o.deadlineIso
-    ? `<time datetime="${esc(o.deadlineIso)}">${esc(o.deadlineLabel)}</time><span class="deadline-countdown" data-deadline="${esc(o.deadlineIso)}"></span>`
-    : esc(o.deadlineLabel);
+  const deadlineTime = (iso, label) => `<time datetime="${esc(iso)}">${esc(label)}</time><span class="deadline-countdown" data-deadline="${esc(iso)}"></span>`;
+  const dates = o.eventDeadlines ?? (o.deadlineIso ? [{ name: "Deadline", iso: o.deadlineIso, label: o.deadlineLabel }] : []);
   const word = isEvent ? "page" : "call";
   const head = isEvent
     ? `<p class="opportunity-key"><span class="opportunity-fact"><span class="fact-label">Date:</span> ${esc(o.eventDatesLabel || "Not stated")}</span> · <span class="opportunity-fact opportunity-where"><span class="fact-label">Where:</span> ${esc(o.location)}${o.format ? ` · ${esc(o.format)}` : ""}</span></p>`
-      + (o.deadlineIso ? `<p class="opportunity-deadline"><span class="fact-label">Deadline:</span> ${deadlineTime}</p>` : "")
-    : `<p class="opportunity-key opportunity-deadline">${o.deadlineIso ? `<span class="fact-label">Closes:</span> ` : ""}${deadlineTime}</p>`
+      + dates.map(d => `<p class="opportunity-deadline"><span class="fact-label">${esc(d.name)}:</span> ${deadlineTime(d.iso, d.label)}</p>`).join("")
+    : `<p class="opportunity-key opportunity-deadline">${o.deadlineIso ? `<span class="fact-label">Closes:</span> ${deadlineTime(o.deadlineIso, o.deadlineLabel)}` : esc(o.deadlineLabel)}</p>`
       + `<p class="opportunity-line"><span class="opportunity-fact"><span class="fact-label">Amount:</span> ${esc(o.amount)}</span>${["Open", "Recurring", "Unknown"].includes(o.status) ? "" : ` · <span class="opportunity-status">${esc(o.status)}</span>`}</p>`;
   const eligible = o.eligibility === "Potentially eligible";
   return `<div class="opportunity-facts" data-opportunity-kind="${isEvent ? "event" : o.kind === "call" ? "call" : "funding"}">${head}`
@@ -533,8 +532,27 @@ export function renderItem(item, { todayId } = {}) {
   </div>`;
 }
 
-// Public feed age (browser/app.mjs publicSourceFreshness, from the feed's
-// generation time): a warning after 24 hours, "expired" after 48.
+// Keep provider errors and raw queries out of the reading view.
+export function sourceCoverage(rows = []) {
+  const count = status => rows.filter(s => s.status === status).length;
+  const failed = count("failed"), partial = count("partial"), retained = count("retained");
+  const notice = [failed && `${failed} unavailable`, partial && `${partial} limited`,
+    retained && `${retained} earlier ${retained === 1 ? "copy" : "copies"}`].filter(Boolean).join(" · ");
+  const details = [...rows].sort((a, b) => Number(a.status === "ok") - Number(b.status === "ok")).map(s => {
+    const state = s.expired ? "expired" : s.status === "failed" ? "unavailable" : s.status === "partial" ? "limited results"
+      : s.status === "retained" ? "earlier copy" : s.items === 0 ? "no items returned" : "responded";
+    const n = (s.items > 0 && s.status !== "failed") ? ` · ${esc(s.items)} item${s.items === 1 ? "" : "s"}` : "";
+    const when = Number.isFinite(Date.parse(s.fetchedAt))
+      ? ` · collected ${esc(new Date(s.fetchedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}` : "";
+    const newest = !when && s.newest ? ` · ${esc(dateLabel(s.newest))}` : "";
+    const authors = s.authorChecks
+      ? ` · unique author matches for ${esc(s.authorChecks.matched)} of ${esc(s.authorChecks.requested)} names` : "";
+    return `<li>${esc(s.source)} / ${state}${n}${when}${newest}${authors}</li>`;
+  }).join("");
+  return { notice, details, responded: rows.length - failed - retained };
+}
+
+// Public feed age uses the oldest collection time available in the feed.
 export function feedFreshness(generatedAt, now = Date.now()) {
   const fetched = Date.parse(generatedAt || "");
   if (!Number.isFinite(fetched) || fetched > now + 300000) return null;
@@ -733,7 +751,7 @@ async function renderDigestPage(route) {
     .concat([...new Set(items.map((it) => it.section))].filter((k) => !SECTION_TITLE.has(k)).map((key) => ({ key, title: sectionTitle(key), items: items.filter((it) => it.section === key) })))
     .filter((s) => s.items.length);
   const topics = [...new Set(items.map((it) => it.topic).filter(Boolean))];
-  const failed = (digest?.sourceCheck || []).filter((s) => s.status !== "ok");
+  const coverage = sourceCoverage(digest?.sourceCheck || []);
   const empty = !items.length;
   const emptyState = empty ? (digest
     ? `<div class="empty"><p>A digest was brewed for ${digest.id === todayId ? "today" : esc(digest.id)}, but no matching items were found.</p><p>Adjust section sizes or profile terms in Settings, then brew again.</p></div>`
@@ -793,7 +811,7 @@ async function renderDigestPage(route) {
     ${emptyDeadline.map(renderEmptySection).join("")}
     <p class="empty filter-empty" id="filter-empty" hidden>No items match this view.</p>
     ${renderOverflow(digest?.overflow || [])}
-    <div class="footer">${failed.length ? `${failed.length} source${failed.length === 1 ? " was" : "s were"} unavailable in the latest check. <a href="#source-details" id="see-coverage">See source coverage</a> ` : ""}Your reading history and ratings are saved locally.</div>
+    <div class="footer">${coverage.notice ? `Latest source check · ${coverage.notice}. <a href="#source-details" id="see-coverage">See source coverage</a> ` : ""}Your reading history and ratings are saved locally.</div>
   </section>
   ${app.profile?.name ? "" : `<form class="name-prompt" id="name-prompt"><label for="name-prompt-input">First name</label> <input id="name-prompt-input" type="text" autocomplete="given-name" placeholder="What should DailyDigest call you?"> <button class="btn" type="submit">Save</button></form>`}
   <div id="pip-slot"></div>
@@ -807,11 +825,11 @@ async function renderDigestPage(route) {
       </aside>
       ${perTopic.length ? `<section class="source-coverage" aria-label="Your interests"><h3 class="about-heading">Your interests · ${perTopic.length} configured</h3><ul>${perTopic.map((t) => `<li>${esc(t.name)} · ${t.n} selected</li>`).join("")}</ul></section>` : ""}
       <section id="source-details" class="source-coverage" aria-label="Source coverage and freshness" tabindex="-1"><h3 class="about-heading">Latest source check</h3>
-        ${digest?.sourceCheck?.length ? `<p>${digest.sourceCheck.length - failed.length} of ${digest.sourceCheck.length} sources responded${failed.length ? ` · ${failed.length} unavailable` : ""}.</p>
+        ${digest?.sourceCheck?.length ? `<p>${coverage.responded} of ${digest.sourceCheck.length} sources responded${coverage.notice ? ` · ${coverage.notice}` : ""}.</p>
           <p class="source-check-time">Checked <time datetime="${esc(new Date(digest.brewedAt).toISOString())}">${esc(new Date(digest.brewedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>${digest.feedGeneratedAt ? ` · Oldest public feed update: ${esc(new Date(digest.feedGeneratedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}` : ""}</p>
           ${Date.now() - digest.brewedAt > 86400000 || (feedFreshness(digest.feedGeneratedAt)?.hours ?? 0) > 24 ? "<p>The check or public feed data is over 24 hours old. Brew again to check for updates.</p>" : ""}
-          <details><summary>See source details</summary><ul>${digest.sourceCheck.map((s) => `<li>${esc(s.source)} / ${s.status === "ok" ? "responded" : "unavailable"}${s.newest ? ` · ${esc(dateLabel(s.newest, todayId))}` : ""}</li>`).join("")}</ul></details>
-          <p class="hint">This is the latest check, including failed attempts. Feed update times are separate from paper publication dates.</p>`
+          <details><summary>See source details</summary><ul tabindex="0" aria-label="Source results">${coverage.details}</ul></details>
+          <p class="hint">Limited results mean some searches or details could not be read, or a page limit was reached. An earlier copy comes from a previous refresh. Collection dates can differ from publication dates.</p>`
           : `<p>No source check recorded yet. Brew a digest to check your selected sources.</p>`}
       </section>
       <section class="ranking-panel" aria-live="polite"><h3 class="ranking-kicker about-heading">Personalization</h3>
@@ -947,7 +965,12 @@ function wireDigestPage(route) {
   wireFigures();
   $("#digest-date").addEventListener("change", (e) => go(e.target.value === "/" ? "#/" : `#/digest/${e.target.value}`));
   root.querySelector("[data-open-digest]")?.addEventListener("click", (e) => go(`#/digest/${e.currentTarget.dataset.openDigest}`));
-  $("#see-coverage")?.addEventListener("click", (e) => { e.preventDefault(); $(".about-brew").open = true; $("#source-details").focus(); });
+  $("#see-coverage")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    $(".about-brew").open = true;
+    $("#source-details details").open = true;
+    $("#source-details").focus();
+  });
   $("#name-prompt")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#name-prompt-input").value.trim(); if (!name) return;

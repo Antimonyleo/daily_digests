@@ -309,3 +309,22 @@ def test_each_record_carries_the_quality_gate_reason_the_brew_audits(tmp_path):
         assert (item["quality_reason"] is None) == item["quality_ok"], item["title"]
     # Funding calls and events with short official names pass the gate.
     assert by_title["Enzyme cascades workshop"]["quality_reason"] is None
+
+
+def test_published_feed_keeps_collection_time_and_marks_a_retained_source(tmp_path, monkeypatch):
+    document = snapshot()
+    earlier = (NOW - timedelta(hours=30)).isoformat()
+    document["sources"]["Example Meetings"].update(fetched_at=earlier, carried_forward=True)
+    path = tmp_path / "sources.yaml"
+    path.write_text(yaml.safe_dump(SOURCES, sort_keys=False))
+    snapshot_path = tmp_path / "snapshot.json"
+    snapshot_path.write_text(json.dumps(document))
+    output = tmp_path / "feed.json"
+    monkeypatch.setattr(sys, "argv", [
+        "reader_feed.py", "--snapshot", str(snapshot_path), "--sources", str(path),
+        "--output", str(output), "--catchup-output", str(tmp_path / "older.json"), "--now", NOW.isoformat()])
+    assert reader_feed.main() == 0
+    feed = json.loads(output.read_text())
+    assert feed["sources"]["Example Meetings"]["fetched_at"] == earlier
+    assert feed["sources"]["Example Meetings"]["carried_forward"] is True
+    assert not feed["sources"]["Example Courses"].get("carried_forward")

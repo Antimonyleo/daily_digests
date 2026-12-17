@@ -164,3 +164,40 @@ test("the XML reader keeps inline markup text and rejects what expat rejects", (
   assert.throws(() => parseXml("<A><B></A>"));
   assert.throws(() => parseXml("<A>&nbsp;</A>"));
 });
+
+test("a topic lost after retries limits only that provider, a recovered 429 does not", async () => {
+  const profile = { keywords: ["alpha", "beta"] };
+  const empty = { status: 200, text: async () => '{"results":[],"meta":{"count":0}}' };
+  const busy = { status: 429, text: async () => "" };
+  for (const refusals of [2, 3]) {
+    let attempts = 0;
+    const fetch = async url => new URL(url).searchParams.get("search.title_abstract_keywords") === "alpha"
+      && ++attempts <= refusals ? busy : empty;
+    const topics = specs.filter(s => s.kind === "openalex" && s.profile_driven);
+    const { stats } = await runPersonalSearches({ profile, specs: topics, days: 4, now, fetch, sleep: async () => {} });
+    assert.equal(attempts, 3);
+    assert.equal(stats[0].ok, true);
+    assert.equal(Boolean(stats[0].partial), refusals === 3);
+    assert.equal(personalCoverageError(topics, stats), null);
+  }
+});
+
+test("missing PubMed fallback and author queries leave other successful searches intact", async () => {
+  const replies = structuredClone(golden.http);
+  for (const key of Object.keys(replies)) {
+    if (key.includes(" NOT ") || key.includes("authors|search=Lin Wei")) delete replies[key];
+  }
+  const { fetch, sleep } = recorded(replies);
+  const { stats } = await runPersonalSearches({ profile: golden.profile, specs, days: golden.days, now, fetch, sleep });
+  for (const source of ["PubMed (your topics)", "OpenAlex (your authors)"]) {
+    const row = stats.find(s => s.source === source);
+    assert.ok(row.ok && row.partial && row.items > 0, JSON.stringify(row));
+  }
+});
+
+test("OpenAlex reports how many watched names had a unique match without storing the names in diagnostics", async () => {
+  const { stats } = await searchAndMerge();
+  const row = stats.find(s => s.source === "OpenAlex (your authors)");
+  assert.deepEqual(row.authorChecks, { requested: 2, matched: 1 });
+  assert.doesNotMatch(JSON.stringify(row), /Grace Hopper|Lin Wei/);
+});

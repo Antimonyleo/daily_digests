@@ -41,7 +41,7 @@ async function site({ tamper = false } = {}) {
     if (!body) return { ok: false, status: 404 };
     return { ok: true, text: async () => JSON.stringify(body), arrayBuffer: async () => body };
   };
-  return { fetcher, asked };
+  return { fetcher, asked, main, older };
 }
 
 test("a short gap reads only the recent file and its vectors", async () => {
@@ -99,4 +99,25 @@ test("public vectors are normalized for ranking after f16 decoding, including ca
     fetcher, crypto: webcrypto, normalize: unitFloat32 });
   assert.equal(vectorOf("k1")[1], 1);
   assert.equal(vectorOf("k3")[0], 1);
+});
+
+test("an expired source cannot supply picks or inflate coverage in either feed file", async () => {
+  const { fetcher, main, older } = await site();
+  const stale = new Date(now - 2 * DAY - 1).toISOString();
+  main.sources = {
+    Index: { ok: true, section: "research", items: 2, fetched_at: stale, by_days: { english: [1, 2] } },
+    Journal: { ok: true, section: "research", items: 1, fetched_at: new Date(now - 2 * DAY).toISOString() },
+  };
+  main.distinct_research = [2, 3];
+  Object.assign(main.items[0], { source: "Listed journal", spec: "Index" });
+  main.items[1].source = "Journal";
+  older.items[0].source = "Index";
+  const { feed, vectorOf } = await loadFeed({ base: "https://x.example/", now, days: 9, fetcher, crypto: webcrypto });
+  assert.deepEqual(feed.items.map(it => it.key), ["k2"]);
+  assert.equal(vectorOf("k3"), null);
+  assert.equal(feed.sources.Index.ok, false);
+  assert.equal(feed.sources.Index.expired, true);
+  assert.equal(feed.sources.Index.by_days, undefined);
+  assert.deepEqual(feed.distinct_research, [1, 1]);
+  assert.equal(feed.sources.Journal.ok, true);
 });
