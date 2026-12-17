@@ -56,7 +56,7 @@ async function probeGPU(timeoutMs = 3000) {
  * "multicore" (needs a cross-origin isolated page, see pwa.mjs). progress gets
  * the engine's {phase, …} reports (compute.formatComputeProgress renders them).
  */
-export async function loadReaderEmbedder({ info, mode = "cpu", progress = () => {}, shouldCancel = () => false } = {}) {
+export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, progress = () => {}, shouldCancel = () => false } = {}) {
   info ??= await readerBuildInfo();
   const [transformers, compute, memo, tokenizer] = await Promise.all(
     [info.transformers, info.compute, info.memo, info.tokenizer].map((url) => import(url)));
@@ -74,8 +74,9 @@ export async function loadReaderEmbedder({ info, mode = "cpu", progress = () => 
     capabilities.gpu = Boolean(adapter);
     if (adapter) env.backends.onnx.webgpu.adapter = adapter;
   }
-  const engine = memo.withEmbeddingMemo(compute.createEmbeddingEngine({
-    mode, capabilities, env: env.backends.onnx, progress, shouldCancel,
+  let report = progress;
+  const engine = compute.createEmbeddingEngine({
+    mode, capabilities, env: env.backends.onnx, progress: p => report(p), shouldCancel,
     loadTokenizer: (options) => AutoTokenizer.from_pretrained("bge-small", { local_files_only: true, ...options }),
     loadModel: async ({ exportKind, ...options }) => {
       if (exportKind !== "gpu") return AutoModel.from_pretrained("bge-small", { local_files_only: true, ...options });
@@ -85,6 +86,108 @@ export async function loadReaderEmbedder({ info, mode = "cpu", progress = () => 
     },
     prepareBatch: tokenizer.prepareBertBatch,
     makeTensor: (data, dims) => new Tensor("int64", data, dims),
-  }), { shouldCancel });
-  return Object.assign(createReaderEmbedder(engine), { engine });
+  });
+  const count = parallel && mode === "cpu" && typeof Worker !== "undefined" ? cpuWorkerCount(navigator) : 1;
+  if (count > 1) {
+    const encode = engine.embed;
+    // The parent worker lives for one Brew. Start helpers lazily, then reuse
+    // their model sessions across the paper and deadline comparisons.
+    const helpers = Array.from({ length: count - 1 }, () => createHelper(info));
+    engine.embed = async texts => {
+      if (!largePassageBatch(texts)) return encode(texts);
+      const completed = Array(count).fill(0);
+      const update = i => p => {
+        if (p.phase !== "encoding") return;
+        completed[i] = p.completed;
+        progress({ phase: "encoding", completed: completed.reduce((a, b) => a + b), total: texts.length });
+      };
+      report = update(0);
+      try {
+        // Synchronous WASM can block nested worker startup for several batches.
+        // Let one helper reach encoding (or fail) before using the parent CPU.
+        let start;
+        const ready = new Promise(resolve => { start = resolve; });
+        const remote = helpers.map((helper, i) => {
+          const reportPart = update(i + 1);
+          return part => helper(part, p => { start(); reportPart(p); }).finally(start);
+        });
+        const primary = async part => { await ready; return encode(part); };
+        return await parallelBatches(texts, [primary, ...remote]);
+      } finally { report = progress; }
+    };
+  }
+  // Only the parent deduplicates. A private helper memo could remove rows
+  // from a later batch and change quantized inference for its neighbours.
+  const cached = parallel ? memo.withEmbeddingMemo(engine, { shouldCancel }) : engine;
+  return Object.assign(createReaderEmbedder(cached), { engine: cached });
+}
+
+// Each Worker owns a WASM model session. Three concurrent sessions can
+// exceed 2.5 GiB during startup, even when the CPU has plenty of cores.
+// Include the parent in the budget and keep unknown devices single-threaded.
+export function cpuWorkerCount({ hardwareConcurrency: cores, deviceMemory: memory }) {
+  if (memory >= 16 && cores >= 12) return 5;
+  if (memory >= 16 && cores >= 8) return 3;
+  if (memory >= 8 && cores >= 4) return 2;
+  return 1;
+}
+
+// Loading a second model costs more than it saves on short searches.
+export function largePassageBatch(texts) {
+  return texts.length >= 48 || (texts.length >= 24 && texts.reduce((n, t) => n + t.length, 0) >= 24000);
+}
+
+// Quantized ONNX inference depends on batch companions. Match compute.mjs's
+// stable length sort and send whole four-row batches to each CPU worker.
+export async function parallelBatches(texts, encoders) {
+  const ordered = texts.map((text, index) => ({ text, index, length: Array.from(text).length }))
+    .sort((a, b) => a.length - b.length);
+  const parts = encoders.map(() => []);
+  // Assign expensive batches first. Estimate padding from the longest text,
+  // capping only the estimate since the tokenizer already limits token count.
+  const batches = [];
+  for (let i = 0; i < ordered.length; i += 4) {
+    const rows = ordered.slice(i, i + 4);
+    batches.push({ rows, cost: rows.length * Math.min(2048, rows.at(-1).length) });
+  }
+  const load = encoders.map(() => 0);
+  for (const batch of [...batches].sort((a, b) => b.cost - a.cost)) {
+    batch.owner = load.indexOf(Math.min(...load));
+    load[batch.owner] += batch.cost;
+  }
+  // Keep ties stable and the only partial batch last on its worker.
+  for (const batch of batches) parts[batch.owner].push(...batch.rows);
+  const result = Array(texts.length);
+  const inputs = parts.map(part => part.map(row => row.text));
+  const runs = await Promise.allSettled(encoders.map((encode, i) => encode(inputs[i])));
+  if (runs[0].status === "rejected") throw runs[0].reason;
+  // Some browsers block nested workers. Retry only their batches on the
+  // original engine, serially, so two calls never share an active session.
+  for (const [i, part] of parts.entries()) {
+    const vectors = runs[i].status === "fulfilled" ? runs[i].value : await encoders[0](inputs[i]);
+    part.forEach((row, j) => { result[row.index] = vectors[j]; });
+  }
+  return result;
+}
+
+export function createHelper(info, spawn = () => new Worker(new URL("./encode-worker.mjs", import.meta.url), { type: "module" })) {
+  let worker;
+  return async (texts, progress) => {
+    worker ??= spawn();
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => {
+          if (data.progress) progress(data.progress);
+          else if (data.error) reject(new Error(data.error));
+          else resolve(data.vectors);
+        };
+        worker.onerror = worker.onmessageerror = reject;
+        worker.postMessage({ texts, info });
+      });
+    } catch (error) {
+      worker.terminate();
+      worker = null;
+      throw error;
+    }
+  };
 }
