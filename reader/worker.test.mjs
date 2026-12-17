@@ -35,3 +35,41 @@ test("no opportunity query when both deadline sections are off or the profile is
   assert.equal(await opportunityQueryVector({ store, settings: { opportunityProfile: profile }, readerSettings: off, tag: "m", embedQueries }), null);
   assert.equal(await opportunityQueryVector({ store, settings: {}, readerSettings: on, tag: "m", embedQueries }), null);
 });
+
+test("personal papers are processed while funding is still in flight, then calls use the same pipeline", async () => {
+  const { runReaderBrew } = await import("./worker.mjs");
+  const store = openStore(memoryAdapter());
+  await store.setProfile({ keywords: ["Soft matter"] });
+  await store.setSettings({ opportunityProfile: profile });
+  const order = [];
+  const searchByProvider = async () => {
+    order.push("fetch calls");
+    await new Promise(resolve => setImmediate(resolve));
+    order.push("received calls");
+    return { items: ["call"], stats: [] };
+  };
+  const deps = {
+    store, settingsFields: () => ({}), readerCacheKey: () => "test",
+    loadFeed: async ({ normalize }) => {
+      // The real Brew must request unit-length rows for public comparisons.
+      assert.deepEqual(normalize([3, 4]), new Float32Array([0.6, 0.8]));
+      return { feed: { items: [], source_specs: [{ fetch: "browser" }] }, setPersonal() {} };
+    },
+    loadEmbedder: async () => ({
+      embedPassages: async () => [new Float32Array([1])],
+    }), buildReader: async () => ({ settings: on }),
+    funding: { searchByProvider, runFundingSearches: searchByProvider },
+    searches: {
+      isPersonalSource: () => true, runPersonalSearches: async () => ({ items: ["paper"], stats: [] }),
+      personalCoverageError: () => null, mergePersonal: feed => feed,
+      personalRecords: async ([item], { embedPassages }) => {
+        order.push(item);
+        await embedPassages([item]);
+        return [];
+      },
+    },
+  };
+  const progress = stage => { if (stage === "dedupe") throw new Error("finished ingest"); };
+  await assert.rejects(runReaderBrew({ now: Date.UTC(2026, 11, 15) }, progress, deps), /finished ingest/);
+  assert.deepEqual(order, ["fetch calls", "paper", "received calls", "call"]);
+});

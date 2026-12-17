@@ -127,6 +127,32 @@ test("request bodies are written as Python's json.dumps writes them", () => {
     "{\"rows\": 25, \"keyword\": \"caf\\u00e9 \\u2028\\\"x\\\"\", \"oppStatuses\": \"a|b\"}");
 });
 
+test("browser funding overlaps independent hosts, keeping each host's search order and all outputs", async () => {
+  const { searchByProvider } = await import("./funding-sources.mjs");
+  for (const scenario of golden.scenarios) {
+    const http = recorded(golden.http[scenario.http]);
+    const pending = new Map();
+    let peak = 0;
+    const result = await searchByProvider({ profile: scenario.profile, specs: golden.specs, now, sleep: http.sleep,
+      sections: scenario.sections, regions: scenario.regions, fetch: async (url, init) => {
+        const host = new URL(url).host;
+        const active = pending.get(host) || 0;
+        assert.ok(active < (url.endsWith("/fetchOpportunity") ? 3 : 1));
+        pending.set(host, active + 1);
+        peak = Math.max(peak, pending.size);
+        try { return await http.fetch(url, init); } finally {
+          if (pending.get(host) === 1) pending.delete(host);
+          else pending.set(host, pending.get(host) - 1);
+        }
+      } });
+    assert.deepEqual(result.stats, scenario.expected.stats);
+    assert.deepEqual(rows(result.items), scenario.expected.items);
+    const byHost = (events) => Object.groupBy(events.filter(e => e.request), e => new URL(e.request.url).host);
+    assert.deepEqual(byHost(http.events), byHost(scenario.expected.events));
+    if (Object.keys(byHost(http.events)).length > 1) assert.ok(peak > 1);
+  }
+});
+
 test("a grant found by topic and by award shares its verified detail only within this brew", async () => {
   const specs = golden.specs.filter(spec => spec.kind === "grants_gov");
   let reads = 0;

@@ -309,13 +309,14 @@ export async function runReaderBrew(input, progress, deps) {
       : personal ? "Searching PubMed and OpenAlex for your topics…" : "Checking funding and event sources…", 0.35);
   }
   const sleep = deps.sleep ? { sleep: deps.sleep } : {};
-  const [found, funding] = await Promise.all([
-    personal ? searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
-    fundingSpecs.length ? deps.funding.runFundingSearches({ profile, specs: fundingSpecs, now, fetch: searchFetch(deps.fetch),
+  // Compare personal papers while Grants.gov is still fetching details.
+  // Keep the two embedding calls serial: they share the model and vector cache.
+  const pendingFunding = fundingSpecs.length ? deps.funding.searchByProvider({ profile, specs: fundingSpecs, now, fetch: searchFetch(deps.fetch),
       sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
       .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
-        ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null,
-  ]);
+        ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null;
+  const found = personal ? await searches.runPersonalSearches({ profile, specs, days, now,
+    fetch: searchFetch(deps.fetch), ...sleep }) : null;
   check();
   if (found) {
     personalStats = found.stats;
@@ -331,6 +332,8 @@ export async function runReaderBrew(input, progress, deps) {
     }
     check();
   }
+  const funding = await pendingFunding;
+  check();
   if (funding) {
     deadlineStats = funding.stats;
     if (funding.items.length) {

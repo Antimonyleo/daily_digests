@@ -994,6 +994,24 @@ export function routeCalls(spec, found, { eventsOn = true } = {}) {
 
 const ADAPTERS = { grants_gov: fetchGrantsGov, nih_guide: fetchNihGuide, eu_funding: fetchEuFunding };
 
+// Each adapter has a distinct host. Keep searches on one host in order, then
+// restore configuration order for stable tie-breaking, including partial reads.
+export async function searchByProvider(options) {
+  const specs = fundingSpecs(options.specs, options);
+  const groups = new Map();
+  for (const spec of specs) {
+    if (!groups.has(spec.kind)) groups.set(spec.kind, []);
+    groups.get(spec.kind).push(spec);
+  }
+  const results = await Promise.all([...groups.values()].map(group =>
+    runFundingSearches({ ...options, specs: group })));
+  const order = new Map(specs.map((s, i) => [s.name, i]));
+  return {
+    items: results.flatMap(r => r.items).sort((a, b) => order.get(a.spec) - order.get(b.spec)),
+    stats: results.flatMap(r => r.stats).sort((a, b) => order.get(a.source) - order.get(b.source)),
+  };
+}
+
 // Runs the funding sources one after another (the brew fetches one upstream's
 // sources in sequence). `fetch(url, init)` must return a Response-like
 // {status, text()}; `sleep(ms)` waits. `sections` says which of Funding
