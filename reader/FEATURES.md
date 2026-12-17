@@ -1,7 +1,7 @@
 # Reader acceptance checklist (phase 1 and phase 2)
 
-This checklist covers the plain-JS website reader (`reader/index.html` + `app.mjs`). It replaces the
-Pyodide shell (`browser/`) and the server-rendered pages (`templates/`). Every entry names
+This checklist covers the plain-JS website reader (`reader/index.html` + `app.mjs`). It runs at `/reader/` alongside the
+Pyodide site (`browser/`) and the desktop app (`templates/`). Every entry names
 where the feature lives in the old code and the wording that tests pin, and carries one of
 these marks:
 
@@ -106,7 +106,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Empty states: `No digest has been brewed today.` + `Use the brew button to fetch fresh sources and watch progress live.` + `Open latest saved digest · {date}`; `A digest was brewed for {today|id}, but no matching items were found.` + `Adjust section sizes or profile terms in Settings, then brew again.` (D:585-595)
 - [x] Sections as `<details class="section-block">`, first one open, with titles Research / Industry / AI Tools & Methods / Clinical & Regulatory / World. Sections switched off in Settings are hidden today but shown in archives. (display.py:67-86)
 - [x] `Copy section for AI` (visible items only). (D:603)
-- [~] Footer: `Your reading history and ratings are saved locally.` is shown. `{N} sources were unavailable in the latest check.` + `See source coverage` is shown when `sourceCheck` reports failures.
+- [x] The footer links to `See source coverage` for unavailable or limited sources and earlier copies. It opens the details with affected sources first. The scrollable list is keyboard accessible.
 - [x] Name prompt `First name`, `What should DailyDigest call you?`, `Save`. (D:823-832)
 - [x] Keyboard: j/k, 1–4, s, ignored in inputs and with modifier keys. (D:1300-1319)
 - [x] Done-rating pending set persists per digest in sessionStorage. (D:1076-1096)
@@ -115,7 +115,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Summary `About this digest · {Extractive (local, no AI)|…} · personalization and diagnostics`.
 - [x] `Your feedback`: `Rate a paper to help shape future digests.` / learning message; `{u} useful of {r} rated picks in this digest · {n} unrated.`; link `Review useful research picks per digest`; `What the feedback means` with the keyboard and usefulness paragraphs. (`usefulnessLine` and `learningMessage` tests)
 - [~] `Your interests · N configured`, listing per-interest selected counts. Per-search status (`Searched: q`, provider notices, `Not selected: …`) needs searches.mjs results.
-- [~] `Latest source check`: counts, details, footnote, `Checked {time} · Oldest public feed update: …` and the 24-hour line. Not yet: the researchers' identity checks and per-source newest dates (the feed's source table has no dates).
+- [~] `Latest source check` shows returned item counts, empty searches, limited results, unavailable sources, earlier copies, the number of unique OpenAlex author matches and collection times. The 24-hour warning uses the oldest available collection time. Older feeds fall back to the build time. Per-name explanations and the newest publication date for each source remain absent.
 - [~] Personalization pills `Relevant` / `Not for me` / `Ratings toward preference ranking {n} of 30 needed` and `#ranking-message`. Not yet: `Check calibration` (needs a calibration port).
 - [x] `Today’s source mix`, top 6. (`sourceMix` test)
 - [x] `Not shown today` (published-journal audit), from digest.mjs `notShown`.
@@ -215,10 +215,10 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Two real tabs: the Web Locks handoff driven over the real store on the published build.
 
 ## Deliberate wording changes (not regressions)
-- `Data & compute` (menu item, dialog, Compute section, `Compute options`, the run-page compute notice) is dropped: the brew no longer runs a model.
+- The old `Data & compute` selector is absent. Reader runs the comparison model locally on CPU and reuses published paper vectors. Personal searches and ranking run in the browser.
 - The first-visit `About the first visit` (`up to about 160 MB`) and `Loading the app` stage are dropped, and the `20 minutes or more` brew notes are replaced by `Brewing runs in this browser. Keep this tab open until it finishes.`
 - `Companion` → `desktop app` in the API-key note.
-- `Research only · add funding, events and more` → `Research only · add industry, AI and more` (funding and events are phase 2).
+- The section summary names the enabled sections. Funding and Events are optional.
 - The two-step `… · saving browser copy…` → `Saved in this browser` statuses become a single final status.
 - New: `Offline · your saved reading is here`, and the offline brew error.
 
@@ -239,7 +239,7 @@ Checked in the demo (`?demo`: fictional calls and events stand in for the feed's
 ### Card facts (D:620-650, W:1063-1082, O:394-454)
 - [x] `.opportunity-facts` with `data-opportunity-kind` event / call / funding.
 - [x] Funding and calls: `Closes:` and the deadline as a date (`Dec 24, 2026`), or the stated text (`Recurring call; see the official page for this round`, `See the announcement for due dates (expires …)`, `Not stated`); `Amount:` (`$a–$b`, `Up to …`, `From …`, `Amount not stated`) and the status unless Open, Recurring or Unknown.
-- [x] Events: `Date:` (`Feb 14–16, 2027`, else `Not stated`) · `Where:` location · format; `Deadline:` when dated.
+- [x] Events: `Date:` (`Feb 14–16, 2027`, else `Not stated`) · `Where:` location · format. Dated events show each supplied deadline in order, with its type when known. Dates shared by several routes get one countdown.
 - [x] Eligibility: `Potentially eligible` only for an affirmative assessment; anything else reads `check the official call` / `check the official page` with `data-needs-verification`; the specific note after ` · `.
 - [x] `Official call` / `Official page` link (new tab, `safeUrl`) and `(Verified official source)` / `(Verify source)`.
 - [x] `Add to calendar`: an `.ics` file made in this browser (ics.mjs `calendarFile`); an item with no date says `This item states no date to add to a calendar.`

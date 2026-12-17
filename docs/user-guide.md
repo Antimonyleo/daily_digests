@@ -12,6 +12,21 @@ Safari, Firefox, and physical phones are not yet verified for full brewing. A ho
 
 The free [desktop app](desktop-app.md) adds morning digests and Claude Code or Codex summaries, and the website can connect to it.
 
+## Try Reader
+
+[Reader](https://antimonyleo.github.io/daily_digests/reader/) runs alongside the [original website](https://antimonyleo.github.io/daily_digests/). It opens without loading Python. The first Brew downloads a local comparison model and can take longer than later brews. Keep the tab open.
+
+1. In the original website, save a backup under **More → Backup & transfer**. Finish any brew before copying your desk.
+2. Open Reader in the same browser profile. Choose **Bring it over** to copy your topics, ratings, saved papers and digests locally. **Not now** lets you start separately.
+3. Check **Saved** and **Settings**. The two desks keep independent copies. A new rating in one stays there. If Reader already has a desk, importing replaces it after confirmation and keeps a local recovery copy.
+4. Back up the desk you use. In Reader, choose **More → Backup & transfer → Download backup**. Where supported, you can link a file and turn on automatic copies. Keep a copy outside your browser before clearing site data.
+
+**Funding and events.** In **Settings → Digest sections**, enable either section and enter your career stage, institution type, country and applicant role. Matching runs locally. Topic searches contact PubMed and OpenAlex. OpenAlex also receives the names you follow. US funding searches send topics to Grants.gov and the NIH Guide. Verify dates and eligibility on the official page before applying. An event can have separate submission and registration deadlines. **Interested** tracks the next stated date. **Mark known** hides the opportunity from future digests.
+
+**Source coverage.** If a source has a problem, choose **See source coverage** below the digest. Limited results can mean a search failed, a detail was unreadable or a page limit was reached. An earlier copy means the service used data from a previous refresh. Reader skips a dated public copy once it is more than 48 hours old. A source that returned no items did answer. If research coverage is too low, the brew stops and the previous digest stays available.
+
+**Optional summaries.** Reader starts with local extracts. To use Claude Code or Codex, [connect Reader from the desktop app](desktop-app.md#connect-reader) and select a method. For scheduled morning digests or one-click Zotero saving, use the desktop app.
+
 ## Install the local app
 
 ### Mac or Linux: one line

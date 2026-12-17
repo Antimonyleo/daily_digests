@@ -16,6 +16,8 @@ A private research reading desk: discover relevant papers and news, save what ma
 | [Hosted website](https://antimonyleo.github.io/daily_digests/) | Getting started without installing software; use current desktop Chrome |
 | [Desktop app](docs/user-guide.md#install-the-local-app) | Morning digests with DailyDigest closed, and Claude Code or Codex summaries; the website can connect to it |
 
+You can also [try Reader](https://antimonyleo.github.io/daily_digests/reader/), a lighter browser version. It keeps a separate reading desk. [Copy your existing desk into Reader](docs/user-guide.md#try-reader) to try it with your topics and saved papers.
+
 The website downloads its runtime on first use. Keep its tab open while brewing. Browser data belongs to that browser profile; **More → Backup & transfer** protects it before you move or clear storage. Full brewing on Safari, Firefox, and physical phones is not yet verified.
 
 ## Documentation

@@ -9,7 +9,7 @@ You don’t need it to read, brew, rate or save on the website.
 | Brew, read, rate, save | Yes | Yes |
 | Summaries written by your signed-in Claude Code or Codex | No | Yes, and the website can use it too once connected |
 | A digest ready every morning with DailyDigest closed | No | Yes (Settings → Morning digest) |
-| A copy of your reading desk in a folder after every brew | No (download a backup instead) | Yes (Settings → Backups) |
+| Back up to a folder | Link a backup file in a supported browser, or download a copy | Settings → Backups keeps the latest 10 copies |
 | Add a paper to Zotero | Download an RIS file and open it | One click, with Zotero open (More → Save to Zotero) |
 
 Install it with one line; see [Install the local app](user-guide.md#install-the-local-app).
@@ -29,6 +29,14 @@ may ask to allow **local network access** for the site; allow it, or the
 connection fails with “Failed to fetch”.
 
 **More → Desktop app** on the website shows the connection. **Disconnect** forgets it.
+
+## Connect Reader
+
+If you use [Reader](https://antimonyleo.github.io/daily_digests/reader/), choose **Settings → Website → Connect Reader** in the desktop app. **Connect the website** opens the original site. If the Reader button is missing, update the desktop app first.
+
+In Reader, go to **Settings → Summaries**, select a method labelled **via desktop app** and save. Pairing alone leaves local summaries enabled. Keep the app open while brewing. Only the selected articles and a short profile are sent for summaries. Reader can reuse a successful summary for the same article, profile and method. Check **About this digest** for the method used and any fallback to local extracts.
+
+Connecting does not synchronize your reading desks. Use **More → Desktop app → Disconnect** in Reader to remove the connection.
 
 ## Bring the website’s reading desk to the app
 
