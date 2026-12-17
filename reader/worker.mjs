@@ -194,11 +194,11 @@ export function searchFetch(fetchImpl) {
   };
 }
 
-// "Latest source check": each feed source, then each personal search.
-export function sourceCheck(feed, personalStats = []) {
+// "Latest source check": feed sources and all searches actually run in this browser.
+export function sourceCheck(feed, personalStats = [], deadlineStats = null) {
   const rows = Object.entries(feed.sources || {}).map(([source, s]) => ({ source, status: s.ok ? "ok" : "failed",
     items: s.items ?? 0, newest: s.newest ?? null, error: s.error ?? null }));
-  for (const s of personalStats) rows.push({ source: s.source, status: s.ok ? "ok" : "failed", items: s.items ?? 0, newest: null,
+  for (const s of [...personalStats, ...(deadlineStats || [])]) rows.push({ source: s.source, status: s.ok ? "ok" : "failed", items: s.items ?? 0, newest: null,
     error: s.error ?? null, personal: true });
   return rows;
 }
@@ -390,7 +390,7 @@ export async function runReaderBrew(input, progress, deps) {
   const strip = (item) => { const { vec, text: _t, id, reasonPenalty, vector, ...rest } = item; return rest; }; // eslint-disable-line no-unused-vars
   await store.setValue(DIGEST_EXTRAS(digestId), {
     summarizer: summarizerLine(summarized.provenance, llm),
-    sourceCheck: sourceCheck(feed, personalStats),
+    sourceCheck: sourceCheck(feed, personalStats, deadlineStats),
     feedGeneratedAt: feed.generated_at ?? null,
     // The overflow shelf: each paper's whole record and vector, so rating or
     // pinning one keeps it like any shown paper.

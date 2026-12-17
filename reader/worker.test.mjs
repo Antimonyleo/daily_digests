@@ -73,3 +73,17 @@ test("personal papers are processed while funding is still in flight, then calls
   await assert.rejects(runReaderBrew({ now: Date.UTC(2026, 11, 15) }, progress, deps), /finished ingest/);
   assert.deepEqual(order, ["fetch calls", "paper", "received calls", "call"]);
 });
+
+test("source check distinguishes unavailable funding from a successful empty search", async () => {
+  const { sourceCheck } = await import("./worker.mjs");
+  const rows = sourceCheck({ sources: { Journal: { ok: true, items: 3 } } },
+    [{ source: "PubMed", ok: true, items: 1 }], [
+      { source: "NIH Guide", ok: false, items: 0, error: "Network error" },
+      { source: "Grants.gov", ok: true, items: 0 },
+    ]);
+  assert.deepEqual(rows.map(({ source, status, items }) => [source, status, items]), [
+    ["Journal", "ok", 3], ["PubMed", "ok", 1], ["NIH Guide", "failed", 0], ["Grants.gov", "ok", 0],
+  ]);
+  assert.equal(rows[2].error, "Network error");
+  assert.deepEqual(sourceCheck({}, [], null), []);
+});
