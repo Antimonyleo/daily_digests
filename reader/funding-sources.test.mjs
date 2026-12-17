@@ -239,3 +239,22 @@ test("Grants.gov excludes a stale forecast without a current round but keeps ext
   const { items } = await runFundingSearches({ specs: [spec], now: Date.parse("2026-12-17T12:00Z"), fetch });
   assert.deepEqual(items.map(i => i.external_id), ids.slice(1));
 });
+
+test("Grants.gov skips completed rounds with multiple old dates, preserving rolling and extended calls", async () => {
+  const spec = { ...golden.specs.find(s => s.kind === "grants_gov"), profile_driven: false, query: "climate" };
+  const dates = "Letters due July 26, 2011. Full applications due October 3, 2011 or November 2, 2011.";
+  const rows = {
+    past: {}, extended: { responseDate: "Jan 15, 2027" },
+    rolling: { responseDateDesc: dates + " Now accepting rolling applications." },
+    later: { responseDateDesc: dates + " Reopened until 2027-02-10." },
+    recent: { lastUpdatedDate: "Dec 10, 2026" }, unclear: { responseDateDesc: "Contact the program office." },
+  };
+  const fetch = async (url, init) => {
+    const id = JSON.parse(init.body).opportunityId;
+    if (!id) return Response.json({ data: { oppHits: Object.keys(rows).map(id => ({ id, title: "Example FY 2012" })) } });
+    return Response.json({ data: { opportunityNumber: id, synopsis: {
+      postingDate: "Jul 06, 2011", responseDateDesc: dates, ...rows[id] } } });
+  };
+  const { items } = await runFundingSearches({ specs: [spec], now: Date.parse("2026-12-17T12:00Z"), fetch });
+  assert.deepEqual(items.map(i => i.external_id), Object.keys(rows).slice(1));
+});

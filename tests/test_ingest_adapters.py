@@ -1327,3 +1327,29 @@ def test_load_profile_raises_readable_error_on_missing_bio(tmp_path):
 
     with pytest.raises(ValueError, match="invalid"):
         config_mod.load_profile(str(bad_profile))
+
+
+def test_grants_gov_completed_round_with_several_historical_due_dates(monkeypatch):
+    from dailydigest.ingest import grants_gov
+
+    monkeypatch.setattr(grants_gov, "_today", lambda: date(2026, 12, 17))
+    dates = "Letters due July 26, 2011. Full applications due October 3, 2011 or November 2, 2011."
+    rows = {
+        "past": {},
+        "extended": {"responseDate": "Jan 15, 2027"},
+        "rolling": {"responseDateDesc": dates + " Now accepting rolling applications."},
+        "later": {"responseDateDesc": dates + " Reopened until 2027-02-10."},
+        "recent": {"lastUpdatedDate": "Dec 10, 2026"},
+        "unclear": {"responseDateDesc": "Contact the program office."},
+    }
+
+    def post(url, payload):
+        if url == grants_gov.GrantsGovSource.SEARCH_URL:
+            return {"data": {"oppHits": [{"id": k, "title": "Example FY 2012"} for k in rows]}}
+        key = payload["opportunityId"]
+        return {"data": {"opportunityNumber": key, "synopsis": {
+            "postingDate": "Jul 06, 2011", "responseDateDesc": dates, **rows[key]}}}
+
+    monkeypatch.setattr(grants_gov, "_post_json", post)
+    spec = _spec(name="Grants.gov", kind="grants_gov", section="opportunities", query="climate")
+    assert [item.external_id for item in grants_gov.GrantsGovSource().fetch(spec)] == list(rows)[1:]

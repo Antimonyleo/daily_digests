@@ -500,6 +500,16 @@ export function statedDate(value, currentYear) {
   return first !== null && first === second ? first : null;
 }
 
+// Match grants_gov._past_round without turning a list of dates into one deadline.
+function pastRound(title, synopsis, year) {
+  const text = plainText(synopsis.responseDateDesc);
+  const updated = statedDate(synopsis.lastUpdatedDate || synopsis.postingDate, year);
+  if (!updated || +updated.slice(0, 4) >= year || !/\b20[0-9]{2}\b/.test(title)) return false;
+  if (/rolling|ongoing|any\s*time|each year|annually|until further notice|superseded|extended|reopen/i.test(text)) return false;
+  const dates = text.match(/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2}, 20[0-9]{2}\b/gi);
+  return dates?.length >= 2 && (title + " " + text).match(/\b20[0-9]{2}\b/g).every(y => +y < year);
+}
+
 // ---- Requests: tenacity's rule (ingest/_retry.py) --------------------------------
 
 // Up to three attempts; a timeout, network error, 408, 429 or 5xx waits 2 s and
@@ -684,8 +694,8 @@ async function fetchGrantsGov(ctx, spec, profile) {
     }
     if (deadline !== null && !(today <= deadline && deadline <= horizon)) continue;
     // Match grants_gov.py: stale undated drafts can remain in the search index.
-    const forecast = casefold(pyStr(or(hit.oppStatus, "posted"))) === "forecasted";
-    if (deadline === null && forecast && !truthy(detail.synopsis)) {
+    const status = casefold(pyStr(or(hit.oppStatus, "posted")));
+    if (deadline === null && status === "forecasted" && !truthy(detail.synopsis)) {
       const fiscal = String(synopsis.fiscalYear || "");
       const updated = date(synopsis.lastUpdatedDate);
       if (/^20[0-9]{2}$/.test(fiscal) && +fiscal < year && updated && +updated.slice(0, 4) < year
@@ -694,6 +704,7 @@ async function fetchGrantsGov(ctx, spec, profile) {
     const number = pyStrip(pyStr(or(detail.opportunityNumber, hit.number, hit.id)));
     const title = pyStrip(text(or(detail.opportunityTitle, hit.title, "")));
     if (!number || !title) continue;
+    if (deadline === null && status === "posted" && pastRound(title, synopsis, year)) continue;
     const agencyDetails = or(synopsis.agencyDetails, detail.agencyDetails, {});
     const agency = pyStrip(pyStr(or(get(agencyDetails, "agencyName"), synopsis.agencyName, hit.agencyName, hit.agency,
       "Grants.gov")));
@@ -710,7 +721,7 @@ async function fetchGrantsGov(ctx, spec, profile) {
       published_at: dayMs(date(or(synopsis.postingDate, synopsis.postingDateStr, hit.openDate))),
       metadata: {
         opportunity_type: slug(instruments.length ? instruments[0] : "grant", "grant"),
-        status: forecast ? "forthcoming" : "open",
+        status: status === "forecasted" ? "forthcoming" : "open",
         official: true,
         verified_at: pyIso(ctx.now),
         funder: agency,

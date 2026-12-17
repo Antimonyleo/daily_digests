@@ -72,6 +72,19 @@ def _date(value: object) -> date | None:
     return first if first == second else None
 
 
+def _past_round(title: str, synopsis: dict, year: int) -> bool:
+    """A dated competition can stay 'posted' after all its written rounds closed."""
+    text = _plain_text(synopsis.get("responseDateDesc"))
+    updated = _date(synopsis.get("lastUpdatedDate") or synopsis.get("postingDate"))
+    if not updated or updated.year >= year or not re.search(r"\b20[0-9]{2}\b", title):
+        return False
+    if re.search(r"rolling|ongoing|any\s*time|each year|annually|until further notice|superseded|extended|reopen", text, re.I):
+        return False
+    dates = re.findall(r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2}, (20[0-9]{2})\b",
+                       text, flags=re.I)
+    return len(dates) >= 2 and all(int(y) < year for y in re.findall(r"\b20[0-9]{2}\b", title + " " + text))
+
+
 def _datetime(value: object) -> datetime | None:
     parsed = _date(value)
     if parsed is None:
@@ -210,6 +223,8 @@ class GrantsGovSource:
             ).strip()
             title = str(detail.get("opportunityTitle") or hit.get("title") or "").strip()
             if not number or not title:
+                continue
+            if deadline is None and raw_status == "posted" and _past_round(title, synopsis, today.year):
                 continue
             agency_details = synopsis.get("agencyDetails") or detail.get("agencyDetails") or {}
             agency = str(
