@@ -68,7 +68,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Two real tabs driven on the published build: the second tab shows `DailyDigest is open in another tab`, `Use this tab instead` moves the desk and the first tab shows `Reading desk moved to another tab`.
 
 ### Backup reminder, storage, restore
-- [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Text `Keep a copy of your reading desk before switching browsers or profiles. Download a backup or link a backup file.` plus `Backup & transfer` / `Later`. (`backupReminderDue` test; app:1598-1602)
+- [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Shows the previous export date if known and offers file linking only when supported. Failed backup creation leaves the reminder and change count intact.
 - [x] No reminder right after the first brew (first-open clock).
 - [x] Backup & transfer dialog: `Back to reading`, note `… DailyDigest has no account sync.`, `Download backup`, `Restore backup`, `No backup export recorded on this device.` / last-export line, `More about storage`, `Include saved API keys and credentials in backup`. (idx:115-180)
 - [x] Restore confirmation `Replace this browser's interests, ratings, saved papers and reading history with this backup? Changes from different browsers are not merged.`; progress `Checking and restoring your backup… Keep this tab open.`; failure `Backup import failed: …`; size limit `Backup exceeds the 128 MB restore limit.`

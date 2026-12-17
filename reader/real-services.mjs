@@ -413,7 +413,7 @@ export async function checkApiConnection({ backend, baseUrl, apiKey, model }, { 
   return { ok: true, message: "API connection verified with a small test reply. Settings have not been saved." };
 }
 
-const UNREACHABLE = "Could not reach the desktop app. Check that it is running on this computer and that its link is current. If Chrome asks for local-network access, allow it in this site’s permissions, then try again.";
+const UNREACHABLE = "Could not reach the desktop app. Open Connect Reader again on this computer and allow local network access if asked. If your browser blocks the link, try Chrome, Edge or Firefox, or keep using local summaries here.";
 async function desktopCall(fetchImpl, { endpoint, token }, path, { method = "GET", body = null, timeout = 20000, signal } = {}) {
   if (signal?.aborted) throw new SummaryCancelled("Summaries stopped.");
   const controller = new AbortController();
@@ -938,9 +938,10 @@ export async function createRealServices(deps = {}) {
 
     async exportBackup({ includeCredentials = false } = {}) {
       const backup = await backupModule();
-      await setMeta({ lastExportAt: now(), changesSince: 0 });
       const out = await backup.exportBackup(store, { includeCredentials, now: now() });
-      return { filename: out.filename, blob: new Blob([out.text ?? out.bytes], { type: out.type }) };
+      const blob = new Blob([out.text ?? out.bytes], { type: out.type });
+      await setMeta({ lastExportAt: now(), changesSince: 0 });
+      return { filename: out.filename, blob };
     },
 
     async restoreBackup(file) {

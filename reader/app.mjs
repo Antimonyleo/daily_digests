@@ -2204,11 +2204,16 @@ function showReleaseNotice(release) {
   $("#release-dismiss").addEventListener("click", async () => { box.hidden = true; await app.services.markReleaseSeen(release.version); }, { once: true });
 }
 
+export function backupReminderText(lastExportAt, canLinkFile) {
+  const reminder = lastExportAt
+    ? `Your last backup export started on ${new Date(lastExportAt).toLocaleDateString()}.`
+    : "Keep a copy of your reading desk before switching browsers or profiles.";
+  return reminder + (canLinkFile ? " Download a backup or link a backup file." : " Download a backup.");
+}
+
 function showBackupReminder(backup) {
   if (!backup?.remind) return;
-  $("#backup-reminder-text").textContent = backup.lastExportAt
-    ? "Your last backup export started over a week ago. Keep a recent copy outside this browser."
-    : "Keep a copy of your reading desk before switching browsers or profiles. Download a backup or link a backup file.";
+  $("#backup-reminder-text").textContent = backupReminderText(backup.lastExportAt, typeof globalThis.showSaveFilePicker === "function");
   $("#backup-reminder").hidden = false;
 }
 

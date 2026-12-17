@@ -535,3 +535,20 @@ test("a warm desktop Brew only retries missing summaries until the provider or p
   await s.brew();
   assert.deepEqual(requests[3], requests[0]);
 });
+
+test("a failed backup export keeps the previous export time and unsaved change count", async () => {
+  const { services: s } = await services({ backup: { exportBackup: async () => { throw new Error("Export failed"); } } });
+  await s.start();
+  await s.saveProfile(fictional());
+  const before = (await s.start()).backup;
+  assert.ok(before.changesSince > 0);
+  await assert.rejects(s.exportBackup(), /Export failed/);
+  assert.deepEqual((await s.start()).backup, before);
+});
+
+test("a browser blocking desktop pairing leaves the desk disconnected and offers a local option", async () => {
+  const { services: s } = await services({ fetch: offline });
+  await assert.rejects(s.companionConnect({ address: "http://127.0.0.1:8765/link", key: "k".repeat(40) }),
+    (e) => e.kind === "offline" && /Firefox/.test(e.message) && /local summaries/.test(e.message));
+  assert.equal((await s.companionStatus()).connected, false);
+});

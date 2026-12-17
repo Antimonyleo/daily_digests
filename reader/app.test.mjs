@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import {
   esc, safeUrl, greetingPhrase, recordVisit, createRatingQueue, parseRoute, routeHash, dateLabel, digestOptionLabel,
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
-  backupReminderDue, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
+  backupReminderDue, backupReminderText, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
   daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
   emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
@@ -588,4 +588,12 @@ test("event cards show the earlier submission and on-site dates alongside the fi
   assert.doesNotMatch(html, /bogus/i);
   assert.equal(view.tracked.iso, "2027-02-02");
   assert.equal(view.deadlineIso, "2027-05-05");
+});
+
+test("backup reminders describe available actions even after a three-day interval", () => {
+  const last = Date.UTC(2026, 11, 16);
+  assert.doesNotMatch(backupReminderText(last, false), /week|link/i);
+  assert.match(backupReminderText(last, false), /download/i);
+  assert.doesNotMatch(backupReminderText(null, false), /link/i);
+  assert.match(backupReminderText(null, true), /link a backup file/i);
 });
