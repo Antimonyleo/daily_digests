@@ -16,7 +16,7 @@
 # format: GRC, MRS, ACS, Faraday Discussions, AIChE and Cell Press symposia are listed as in_person;
 #   none of the sources read here state a virtual option, but this was not checked page by page.
 # deadline: set only where an upcoming (not past) abstract/application date was stated. GRC
-#   application deadlines live on each conference page and were not fetched.
+#   application deadlines come from individual conference pages when available.
 
 # ---------------------------------------------------------------- Gordon Research Conferences (2027)
 - id: grc-2027-rna-nanotechnology
@@ -45,7 +45,10 @@
   topics: "Peptide Materials: Design, Synthesis, Structure, and Applications."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'January 17 - 22, 2027', SiteName 'Staybridge Suites Oxnard - River Ridge', SiteCity 'Oxnard' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/peptide-materials-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists January 17 - 22, 2027 and the application deadline of December 20, 2026."
+  deadline: 2026-12-20
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-rna-editing
   title: "RNA Editing (Gordon Research Conference)"
@@ -73,7 +76,10 @@
   topics: "Glycobiology: Revealing Functional Glycan Diversity in Biology."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'March 14 - 19, 2027', SiteName 'Four Points Sheraton / Holiday Inn Express', SiteCity 'Ventura' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/glycobiology-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists March 14 - 19, 2027 and the application deadline of February 14, 2027."
+  deadline: 2027-02-14
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-self-assembly-and-supramolecular-chemistry
   title: "Self-Assembly and Supramolecular Chemistry (Gordon Research Conference)"
@@ -87,7 +93,10 @@
   topics: "Self-Assembly and Supramolecular Chemistry: Programming Dynamic Function Using Molecular Self-Organization."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'May 9 - 14, 2027', SiteName 'Les Diablerets Conference Center', SiteCity 'Les Diablerets' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/self-assembly-and-supramolecular-chemistry-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists May 9 - 14, 2027 and the application deadline of April 11, 2027."
+  deadline: 2027-04-11
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-label-free-single-molecule-sensing
   title: "Label-Free Single Molecule Sensing (Gordon Research Conference)"
@@ -101,7 +110,10 @@
   topics: "Label-Free Single Molecule Sensing: Label-Free Approaches to Observe Single Biomolecules for Biophysics and Biotechnology."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 6 - 11, 2027', SiteName 'Stonehill College', SiteCity 'Easton' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/label-free-single-molecule-sensing-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 6 - 11, 2027 and the application deadline of May 9, 2027."
+  deadline: 2027-05-09
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-physics-and-chemistry-of-microfluidics
   title: "Physics and Chemistry of Microfluidics (Gordon Research Conference)"
@@ -129,7 +141,10 @@
   topics: "Plasmonically Powered Processes: Connecting Structures, Dynamics, and Functions."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 6 - 11, 2027', SiteName 'Ventura Beach Marriott', SiteCity 'Ventura' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/plasmonically-powered-processes-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 6 - 11, 2027 and the application deadline of May 9, 2027."
+  deadline: 2027-05-09
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-polymers
   title: "Polymers (Gordon Research Conference)"
@@ -143,7 +158,10 @@
   topics: "Polymers: Accelerating Polymer Discovery: Synthesis, Structure, and Function."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 6 - 11, 2027', SiteName 'Mount Holyoke College', SiteCity 'South Hadley' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/polymers-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 6 - 11, 2027 and the application deadline of May 9, 2027."
+  deadline: 2027-05-09
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-bioorganic-chemistry
   title: "Bioorganic Chemistry (Gordon Research Conference)"
@@ -157,7 +175,10 @@
   topics: "Bioorganic Chemistry: Chemical Biology Translating Discovery at the Bench and Into the Clinic."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 13 - 18, 2027', SiteName 'Proctor Academy', SiteCity 'Andover' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/bioorganic-chemistry-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 13 - 18, 2027 and the application deadline of May 16, 2027."
+  deadline: 2027-05-16
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-cancer-nanotechnology
   title: "Cancer Nanotechnology (Gordon Research Conference)"
@@ -171,7 +192,10 @@
   topics: "Cancer Nanotechnology: Delivering Across the Nanoscale Continuum."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 20 - 25, 2027', SiteName 'Waterville Valley', SiteCity 'Waterville Valley' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/cancer-nanotechnology-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 20 - 25, 2027 and the application deadline of May 23, 2027."
+  deadline: 2027-05-23
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-crystal-growth-and-assembly
   title: "Crystal Growth and Assembly (Gordon Research Conference)"
@@ -185,7 +209,10 @@
   topics: "Crystal Growth and Assembly: Future Directions in Predictive Synthesis of Ordered Materials."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 20 - 25, 2027', SiteName 'Southern New Hampshire University', SiteCity 'Manchester' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/crystal-growth-and-assembly-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 20 - 25, 2027 and the application deadline of May 23, 2027."
+  deadline: 2027-05-23
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-preclinical-form-and-formulation-for-drug-discovery
   title: "Preclinical Form and Formulation for Drug Discovery (Gordon Research Conference)"
@@ -199,7 +226,10 @@
   topics: "Preclinical Form and Formulation for Drug Discovery: Formulation at Interfaces of Discovery: AI-Native Design, Barrier Biology, and Emerging Modalities."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 20 - 25, 2027', SiteName 'Bates College', SiteCity 'Lewiston' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/preclinical-form-and-formulation-for-drug-discovery-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 20 - 25, 2027 and the application deadline of May 23, 2027."
+  deadline: 2027-05-23
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-nucleic-acids
   title: "Nucleic Acids (Gordon Research Conference)"
@@ -213,7 +243,10 @@
   topics: "Nucleic Acids: DNA and RNA: Chemistry, Structure, Mechanism and Function."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 27 - July 2, 2027', SiteName 'Jordan Hotel at Sunday River', SiteCity 'Newry' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/nucleic-acids-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 27 - July 2, 2027 and the application deadline of May 30, 2027."
+  deadline: 2027-05-30
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-nucleosides-nucleotides-and-oligonucleotides
   title: "Nucleosides, Nucleotides and Oligonucleotides (Gordon Research Conference)"
@@ -227,7 +260,10 @@
   topics: "Nucleosides, Nucleotides and Oligonucleotides: Designing Nucleic Acids and Components: Bridging Chemistry, Biology, and Therapeutics."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'June 27 - July 2, 2027', SiteName 'Salve Regina University', SiteCity 'Newport' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/nucleosides-nucleotides-and-oligonucleotides-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists June 27 - July 2, 2027 and the application deadline of May 30, 2027."
+  deadline: 2027-05-30
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-artificial-molecular-switches-and-motors
   title: "Artificial Molecular Switches and Motors (Gordon Research Conference)"
@@ -241,7 +277,10 @@
   topics: "Artificial Molecular Switches and Motors: Leveraging Molecular Switches Towards Cooperative Phenomena."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'July 11 - 16, 2027', SiteName 'Colby-Sawyer College', SiteCity 'New London' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/artificial-molecular-switches-and-motors-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists July 11 - 16, 2027 and the application deadline of June 13, 2027."
+  deadline: 2027-06-13
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-synthetic-biology
   title: "Synthetic Biology (Gordon Research Conference)"
@@ -269,7 +308,10 @@
   topics: "Protein Engineering: Integrating Design and Empirical Approaches for Protein Engineering."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'July 25 - 30, 2027', SiteName 'Bates College', SiteCity 'Lewiston' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/protein-engineering-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists July 25 - 30, 2027 and the application deadline of June 27, 2027."
+  deadline: 2027-06-27
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-biomaterials-and-tissue-engineering
   title: "Biomaterials and Tissue Engineering (Gordon Research Conference)"
@@ -283,7 +325,10 @@
   topics: "Biomaterials and Tissue Engineering: Bridging the Gap Between the Bench and Commercialization."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'August 1 - 6, 2027', SiteName 'Ventura Beach Marriott', SiteCity 'Ventura' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/biomaterials-and-tissue-engineering-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists August 1 - 6, 2027 and the application deadline of July 4, 2027."
+  deadline: 2027-07-04
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-medicinal-chemistry
   title: "Medicinal Chemistry (Gordon Research Conference)"
@@ -297,7 +342,10 @@
   topics: "Medicinal Chemistry: Shaping the Future of Therapeutic Discovery Through Technology, Strategy and Innovation."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'August 1 - 6, 2027', SiteName 'Colby-Sawyer College', SiteCity 'New London' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/medicinal-chemistry-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists August 1 - 6, 2027 and the application deadline of July 4, 2027."
+  deadline: 2027-07-04
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-molecular-and-cellular-biology-of-lipids
   title: "Molecular and Cellular Biology of Lipids (Gordon Research Conference)"
@@ -311,7 +359,10 @@
   topics: "Molecular and Cellular Biology of Lipids: Lipids Under Stress Across Synthesis, Signaling, and Organelles."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'August 1 - 6, 2027', SiteName 'Waterville Valley', SiteCity 'Waterville Valley' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/molecular-and-cellular-biology-of-lipids-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists August 1 - 6, 2027 and the application deadline of July 4, 2027."
+  deadline: 2027-07-04
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-nanoporous-materials-and-their-applications
   title: "Nanoporous Materials and Their Applications (Gordon Research Conference)"
@@ -325,7 +376,10 @@
   topics: "Nanoporous Materials and Their Applications: Porous Materials: Redefining Limits through Advanced Synthesis and Characterization."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'August 1 - 6, 2027', SiteName 'Proctor Academy', SiteCity 'Andover' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/nanoporous-materials-and-their-applications-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists August 1 - 6, 2027 and the application deadline of July 4, 2027."
+  deadline: 2027-07-04
+  deadline_type: application
+  verified_on: 2026-12-17
 
 - id: grc-2027-high-throughput-chemistry-and-chemical-biology
   title: "High Throughput Chemistry and Chemical Biology (Gordon Research Conference)"
@@ -353,7 +407,10 @@
   topics: "Soft Condensed Matter Physics: Emergent Function in Soft and Living Matter: Classical Foundations, Learning, Adaptation, and Control."
   evidence_kind: page
   evidence: "grc.org search data for the conference listing: DateDisplay 'August 15 - 20, 2027', SiteName 'Colby-Sawyer College', SiteCity 'New London' — https://www.grc.org/MeetingSearch.ashx (feeds https://www.grc.org/conferences.aspx; page https://www.grc.org/soft-condensed-matter-physics-conference/2027/)"
-  verified_on: 2026-10-28
+  deadline_evidence: "GRC conference page lists August 15 - 20, 2027 and the application deadline of July 18, 2027."
+  deadline: 2027-07-18
+  deadline_type: application
+  verified_on: 2026-12-17
 
 # ---------------------------------------------------------------- Materials Research Society
 # mrs.org returns 403 (Cloudflare) to curl and WebFetch. Dates from search results on mrs.org.
