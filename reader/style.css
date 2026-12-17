@@ -1616,6 +1616,12 @@ html:is([data-page="settings"]) .settings-refined .interest-title { font-size: 1
 html:is([data-page="settings"]) .settings-refined .section-option { grid-template-columns: minmax(0, 1fr) 76px; }
 html:is([data-page="settings"]) .settings-refined .settings-actions .brew { flex: 1; }
 }
+@media (max-width: 360px) {
+html[data-page="settings"] .lede { margin-bottom: 12px; }
+html[data-page="settings"] .settings-refined .topic-step { margin-bottom: 10px; }
+html[data-page="settings"] .settings-refined .settings-actions { padding-top: 10px; }
+}
+html[data-page="settings"] .settings-provider-choice select { min-width: 0; }
 /* ---- from the rendered brew page ---- */
 html:is([data-page="brew"]) .wrap { max-width: 820px; padding-top: 44px; }
 html:is([data-page="brew"]) .brew-card {

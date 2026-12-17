@@ -2,6 +2,8 @@
 <html lang="en" data-theme="light" data-page="startup">
 <head>
   <meta charset="utf-8">
+  <!-- Browser API providers can use custom HTTP(S) endpoints, including a local server. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http:; connect-src 'self' https: http:">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#256f52">
@@ -9,16 +11,7 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="../browser/app-icon.svg" type="image/svg+xml">
-  <script>
-    // Theme before first paint (same keys as the old site).
-    (() => {
-      const pick = (k) => { try { return localStorage.getItem(`dailydigest-${k}`) || ""; } catch (_) { return ""; } };
-      const theme = pick("theme");
-      document.documentElement.dataset.theme = theme === "dark" || theme === "light" ? theme
-        : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-      document.documentElement.dataset.display = pick("display") === "compact" ? "compact" : "comfortable";
-    })();
-  </script>
+  <script src="./theme.mjs"></script>
 </head>
 <body>
   <a class="skip-link" href="#page-content">Skip to content</a>

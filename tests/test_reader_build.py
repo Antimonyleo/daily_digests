@@ -272,3 +272,14 @@ def test_a_failed_reader_build_does_not_block_the_current_site(tmp_path, capsys)
     report = browser_build.publish_reader(tmp_path, MODEL_PATH, RUNTIME_PATH, "2026.12.1", NOTES)
     assert "missing" in report["error"] and not (tmp_path / "reader").exists()
     assert "Reader not published" in capsys.readouterr().err
+
+
+def test_reader_limits_scripts_and_keeps_theme_before_first_paint(site):
+    root, report = site
+    html = (root / "reader/index.html").read_text()
+    policy = html.index('http-equiv="Content-Security-Policy"')
+    assert policy < html.index('<script')
+    assert "script-src 'self' 'wasm-unsafe-eval';" in html
+    assert "worker-src 'self';" in html and "object-src 'none';" in html
+    assert '<script>' not in html
+    assert html.index(f'src="./theme.mjs?v={report["release"]}"') < html.index('<body')

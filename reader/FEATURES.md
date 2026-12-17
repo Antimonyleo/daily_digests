@@ -26,6 +26,9 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 ## Shell (browser/index.html, browser/app.mjs)
 
+- [x] A page CSP limits scripts and worker entry points to this origin. Local Wasm runs the model and SQLite. The page allows HTTP(S) connections for public sources, the desktop link and custom provider endpoints. This does not enforce a destination list inside workers.
+- [x] With one topic, Brew fits the initial viewport at 320 × 568 and 390 × 844 and can be reached by keyboard in Chrome.
+
 - [x] Single bar with a status line (`Opening your reading desk…`, then `Saved in this browser profile`). Live region `#announcements`. (idx:15-32)
 - [x] `Guide` button with the first-run accent until the guide has been closed once. (guide.mjs:18-34)
 - [x] `More` menu, with the note `Saved in this browser profile. Other browsers and devices keep separate copies.` Items: `Backup & transfer`, `Restore backup`, `Desktop app`. Arrow keys, Escape and outside click work; focus returns to More. (idx:21-30, app:597-622)
@@ -86,8 +89,9 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 
 ### Desktop app (idx:115-188, desktop-app.html)
 - [x] Section `Desktop app`, link `What it adds, and how to install it` to ../browser/desktop-app.html, status `Not connected.`
-- [~] Connected state with `Bring this reading desk to the app` / `Disconnect` and their confirm and status texts. Real services: `GET {link}/health` and `PUT {link}/state` with backup.mjs `exportForApp`, the key kept as a credential (left out of backups). Status reads `Connected.` only: summaries through the desktop app (`Summaries can use …`) are not wired in the reader, so it does not offer them.
-- [x] `#connect=` link parsing and key handling (app:97-107): validated by services.mjs `parseConnectLink`, removed from the address bar, kept in sessionStorage until it connects; `bring=1` opens the push confirmation. Health check and `PUT /state` tested with a fake app; not driven against a running desktop app.
+- [x] Connected state with `Bring this reading desk to the app` / `Disconnect`. The app advertises available methods through `GET /link/health`. `PUT /link/state` uses backup.mjs `exportForApp`. The link key stays out of backups.
+- [x] In the app, Website → Connect Reader opens `/reader/#connect=…`. The original Website link still opens the root. services.mjs `parseConnectLink` accepts loopback addresses. The fragment is removed from the address bar and held in sessionStorage until connected. `bring=1` opens the push confirmation.
+- [x] Settings → Summaries offers the connected app’s supported methods. Pairing or importing an old CLI preference leaves the local default in place. An explicit desktop choice sends the picks and a short profile to `POST /link/summarize` without the browser API key. On a repeat Brew, the reader reuses confirmed summaries when the app reports the same provider identity and the selected method, short profile and article data match. Missing or unconfirmed results use local extracts and can be retried. The digest shows the method and fallback count. Chrome exercised the app routes with a simulated provider. State upload uses a test double.
 
 ## Digest page (D, W:2095-2277)
 
@@ -193,7 +197,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Example picker `Use an example` → `Field` with the 5 fields and `Load example` (first use only); `Example loaded. Make it your own, then save when you’re ready.`
 - [x] `?` help (`Research topic help`) with both paragraphs, plus the storage note with `Backup & transfer` / `Quick guide`.
 - [x] `Digest sections`: live value (`Research only · add industry, AI and more`), Research `Always included`, 4 news switches with their aria-labels, descriptions and maximum counts (count disabled while off), the maximums hint, and `Verify article types online` with the browser hint.
-- [x] `Summaries`: `Method` select with the 5 options; ` (Desktop app only)` for CLI methods even when connected; `What does an AI provider receive?`; Base URL, `Provider API key` (saved key shown as `***`), `Remove the saved API key`, model placeholders, provider hints, `Test API connection` with its note and `Testing this API connection…` / server message / `Connection test unavailable. …`; the browser API-key note.
+- [x] `Summaries`: `Method` select with local, browser API and desktop options. Claude Code and Codex require a linked app advertising the method. Desktop API choices appear separately from browser API settings. Browser options include `What does an AI provider receive?`; Base URL, `Provider API key` (saved key shown as `***`), `Remove the saved API key`, model placeholders, provider hints, `Test API connection` with its note and `Testing this API connection…` / server message / `Connection test unavailable. …`; the browser API-key note.
 - [x] `Researchers to follow`, `Examples & background` (`Paper titles, descriptions, or DOIs`, `Background interests`, help) and `About you` (goal, `First name`, topics-to-see-less chips with `Remove <topic>`); every live value and tooltip.
 - [x] Server validation wording in the demo: `Add at least one research interest.`, `Add at most 10 research interests.`, `Use whole-number percentages totaling 100% for your research interests.`, `{X} items must be between 1 and 30.`, `API backend requires a base URL.` / `… an API key.` / `… a model name.`
 - [x] Time zone detected on first use and kept afterwards (`timeZone`, no visible control).
