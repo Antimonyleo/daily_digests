@@ -49,7 +49,8 @@ test("personal papers are processed while funding is still in flight, then calls
     return { items: ["call"], stats: [] };
   };
   const deps = {
-    store, settingsFields: () => ({}), readerCacheKey: () => "test",
+    store, readerCacheKey: () => "test",
+    settingsFields: () => ({ include_opportunities: true, include_events: true, top_opportunities: 5, top_events: 5 }),
     loadFeed: async ({ normalize }) => {
       // The real Brew must request unit-length rows for public comparisons.
       assert.deepEqual(normalize([3, 4]), new Float32Array([0.6, 0.8]));
@@ -57,10 +58,10 @@ test("personal papers are processed while funding is still in flight, then calls
     },
     loadEmbedder: async () => ({
       embedPassages: async () => [new Float32Array([1])],
-    }), buildReader: async () => ({ settings: on }),
+    }), buildReader: async () => { order.push("topics"); return { settings: on }; },
     funding: { searchByProvider, runFundingSearches: searchByProvider },
     searches: {
-      isPersonalSource: () => true, runPersonalSearches: async () => ({ items: ["paper"], stats: [] }),
+      isPersonalSource: () => true, runPersonalSearches: async () => { order.push("fetch papers"); return { items: ["paper"], stats: [] }; },
       personalCoverageError: () => null, mergePersonal: feed => feed,
       personalRecords: async ([item], { embedPassages }) => {
         order.push(item);
@@ -71,7 +72,7 @@ test("personal papers are processed while funding is still in flight, then calls
   };
   const progress = stage => { if (stage === "dedupe") throw new Error("finished ingest"); };
   await assert.rejects(runReaderBrew({ now: Date.UTC(2026, 11, 15) }, progress, deps), /finished ingest/);
-  assert.deepEqual(order, ["fetch calls", "paper", "received calls", "call"]);
+  assert.deepEqual(order, ["fetch calls", "fetch papers", "topics", "paper", "received calls", "call"]);
 });
 
 test("source check distinguishes unavailable funding from a successful empty search", async () => {

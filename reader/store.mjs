@@ -572,6 +572,20 @@ export function openStore(adapter) {
       });
     },
 
+    // Render a digest or the saved list without copying unrelated history,
+    // vector caches, secrets or recovery backups out of IndexedDB.
+    readingData(keys) {
+      const marks = ["votes", "reasons", "saved", "interested", "known", "carryover"];
+      return tx(["items", "kv", ...marks], "readonly", async t => {
+        const data = Object.fromEntries(await Promise.all(marks.map(async name => [name, await t.scan(name)])));
+        const wanted = keys ?? data.saved.map(row => row.key);
+        const [profile, settings, ...items] = await Promise.all([
+          t.get("kv", "profile"), t.get("kv", "settings"), ...wanted.map(key => t.get("items", key)),
+        ]);
+        return { ...data, profile: profile?.value || {}, settings: settings?.value || {}, items: items.filter(Boolean) };
+      });
+    },
+
     // ---- Whole-store copies (backup.mjs) ----
     // Every store, without recovery copies (withRecovery: true includes them).
     async dump({ withRecovery = false } = {}) {

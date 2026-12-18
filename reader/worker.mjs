@@ -14,7 +14,7 @@
 //   "demo" (runBrew): the fictional golden fixture, recorded by the page.
 import { brewDigest, catchUpWindow, poolDays, sectionOn, versionLinkView } from "./digest.mjs";
 import { fundingRegions, loadOpportunityProfile, opportunityContext } from "./opportunities.mjs";
-import { unitFloat32 } from "./embed.mjs";
+import { readerSettings, unitFloat32 } from "./embed.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { DIGEST_EXTRAS } from "./services.mjs";
 
@@ -290,17 +290,17 @@ export async function runReaderBrew(input, progress, deps) {
   const snake = deps.settingsFields(settings);
   const { resolved: examples } = await store.resolvePaperExamples((profile.seed_works || []).map(String), { feedItems: feed.items });
   const cacheKey = await deps.readerCacheKey(profile, { signature: READER_SIGNATURE, examples, settings: snake });
-  let reader = (await store.getValue(READER_CACHE, null));
-  if (reader?.key !== cacheKey) {
+  const cached = await store.getValue(READER_CACHE, null);
+  check();
+  const prepareTopics = async () => {
+    if (cached?.key === cacheKey) return cached.reader;
     progress("ingest", "Preparing your topics for comparison…", 0.25);
     const { embedQueries } = await model();
     deps.onEmbedding?.("topics");
     const built = await deps.buildReader(profile, { embedQueries, examples, settings: snake });
     await store.setValue(READER_CACHE, { key: cacheKey, reader: built });
-    reader = { key: cacheKey, reader: built };
-  }
-  reader = reader.reader;
-  check();
+    return built;
+  };
 
   // Personal searches (the reader's topics to PubMed and OpenAlex) and the
   // funding and event sources this browser fetches itself run side by side:
@@ -312,7 +312,8 @@ export async function runReaderBrew(input, progress, deps) {
   const embedPassages = async (texts) => (await keptPassageVectors(texts, { store, now,
     tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
     embed: async (missing) => (await model()).embedPassages(missing) })).vectors;
-  const merged = { ...SELECT_DEFAULTS, ...(reader.settings || {}) };
+  // Search eligibility depends on settings alone, so no need to wait for inference.
+  const merged = readerSettings(snake);
   const deadlineOn = { opportunities: sectionOn(merged, "opportunities"), events: sectionOn(merged, "events") };
   let opportunityProfile = null;
   if (deadlineOn.opportunities || deadlineOn.events) {
@@ -331,8 +332,10 @@ export async function runReaderBrew(input, progress, deps) {
       sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
       .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
         ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null;
-  const found = personal ? await searches.runPersonalSearches({ profile, specs, days, now,
-    fetch: searchFetch(deps.fetch), ...sleep }) : null;
+  const [found, reader] = await Promise.all([
+    personal ? searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
+    prepareTopics(),
+  ]);
   check();
   if (found) {
     personalStats = found.stats;
@@ -354,7 +357,7 @@ export async function runReaderBrew(input, progress, deps) {
     deadlineStats = funding.stats;
     if (funding.items.length) {
       progress("ingest", `Comparing ${funding.items.length} funding and event records…`, 0.5);
-      deps.onEmbedding?.("papers");
+      deps.onEmbedding?.("deadlines");
       const records = await searches.personalRecords(funding.items, { now, specs, embedPassages,
         recordFields: (row) => ({ ...deps.funding.deadlineRecordFields(row, specByName.get(row.spec)),
           ...(row.spec && row.spec !== row.source ? { spec: row.spec } : {}) }) });
@@ -488,8 +491,9 @@ if (inWorker) {
           loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => controller.signal.aborted,
             progress: (p) => {
               if (p?.phase !== "encoding" || !p.total) return;
-              progress("ingest", embedding === "topics" ? `Preparing your topics for comparison: ${p.completed} of ${p.total}…`
-                : `Comparing papers on this device: ${p.completed} of ${p.total}…`, null);
+              const label = embedding === "topics" ? "Preparing your topics" : embedding === "deadlines"
+                ? "Comparing funding and events" : "Comparing papers on this device";
+              progress("ingest", `${label}: ${p.completed} of ${p.total}…`, null);
             } }),
         });
       } else {

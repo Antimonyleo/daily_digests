@@ -635,17 +635,16 @@ export async function createRealServices(deps = {}) {
     };
   };
   // Map each stored digest's picks to page items in one read.
-  async function itemsFor(keys, picksByKey = new Map(), { todayId, cards = {} } = {}) {
-    const dump = await store.dump();
+  function itemsFor(dump, keys, picksByKey = new Map(), { todayId, cards = {} } = {}) {
     const items = new Map(dump.items.map((r) => [r.key, r.record]));
     const interested = new Set(dump.interested.map((m) => m.key));
     const known = new Set(dump.known.map((m) => m.key));
-    const display = displayFunction(dump.kv.find((e) => e.name === "settings")?.value, todayId);
+    const display = displayFunction(dump.settings, todayId);
     const displayOf = (record, section) => display(record.metadata, null, section);
     const votes = new Map(dump.votes.map((v) => [v.key, v]));
     const reasons = new Map(dump.reasons.map((r) => [r.key, r.reasons]));
     const saved = new Map(dump.saved.map((s) => [s.key, s.at]));
-    const profile = dump.kv.find((e) => e.name === "profile")?.value || {};
+    const profile = dump.profile;
     const tops = topPicks([...picksByKey.values()]);
     return keys.filter((key) => items.has(key)).map((key) => ({
       ...toDigestItem(text, items.get(key), { key, pick: picksByKey.get(key), vote: votes.get(key), reasons: reasons.get(key) || [],
@@ -779,13 +778,14 @@ export async function createRealServices(deps = {}) {
       if (!d) return null;
       const extras = await store.getValue(DIGEST_EXTRAS(id), {}) || {};
       const picks = new Map(d.picks.map((p) => [p.key, p]));
-      const items = await itemsFor(d.picks.map((p) => p.key), picks, { todayId: localDate(now(), tz(await store.getSettings())),
+      const keys = d.picks.map(p => p.key);
+      const dump = await store.readingData(keys);
+      const items = itemsFor(dump, keys, picks, { todayId: localDate(now(), tz(dump.settings)),
         cards: extras.cards || {} });
       // The reader opened it: its picks count toward topic coverage (store.mark_digest_viewed).
       if (d.picks.some((p) => !p.viewed)) store.markViewed(id).catch(() => {});
       let overflow;
       if (Array.isArray(extras.overflow)) {
-        const dump = await store.dump();
         const pinned = new Set(dump.carryover.map((c) => c.key));
         const votes = new Map(dump.votes.map((v) => [v.key, v]));
         overflow = extras.overflow.map((o) => ({ key: o.key, title: o.record?.title || "", url: text.safeUrl(o.record?.url),
@@ -835,10 +835,10 @@ export async function createRealServices(deps = {}) {
     },
 
     async listSaved({ query = "", offset = 0, limit = 50 } = {}) {
-      const dump = await store.dump();
+      const dump = await store.readingData();
       const savedAt = new Map(dump.saved.map((s) => [s.key, s.at]));
       const keys = [...savedAt.keys()].sort((a, b) => savedAt.get(b) - savedAt.get(a));
-      let items = await itemsFor(keys);
+      let items = itemsFor(dump, keys);
       const q = query.trim().toLowerCase();
       if (q) {
         const doi = text.normalizeDoi(q);

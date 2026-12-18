@@ -552,3 +552,23 @@ test("a browser blocking desktop pairing leaves the desk disconnected and offers
     (e) => e.kind === "offline" && /Firefox/.test(e.message) && /local summaries/.test(e.message));
   assert.equal((await s.companionStatus()).connected, false);
 });
+
+test("opening Digest and Saved never loads a backup, credentials or embedding caches", async () => {
+  const adapter = memoryAdapter();
+  const store = openStore(adapter);
+  const { services: s } = await services({ store });
+  await s.saveProfile(fictional());
+  const { digestId } = await s.brew({ mode: "full" });
+  const key = (await store.digest(digestId)).picks[0].key;
+  await s.setSaved(key, true);
+  const transaction = adapter.transaction.bind(adapter);
+  adapter.transaction = (names, mode, work) => {
+    assert.ok(!names.some(n => ["vectors", "secrets"].includes(n)));
+    return transaction(names, mode, t => work({ ...t, scan: name => {
+      assert.notEqual(name, "kv");
+      return t.scan(name);
+    } }));
+  };
+  assert.ok((await s.getDigest(digestId)).items[0].saved);
+  assert.equal((await s.listSaved()).items[0].key, key);
+});
