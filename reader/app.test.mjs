@@ -597,3 +597,38 @@ test("backup reminders describe available actions even after a three-day interva
   assert.doesNotMatch(backupReminderText(null, false), /link/i);
   assert.match(backupReminderText(null, true), /link a backup file/i);
 });
+
+test("portable interests use saved topics and omit identity, credentials and app preferences", async () => {
+  const { portableExport } = await import("./app.mjs");
+  const services = { getProfile: async () => ({
+    name: "private", bio: "private", summary: { apiKey: "private", baseUrl: "private" },
+    topics: [{ name: "液滴", aliases: "Droplets\nEmulsions", priority: 60, description: "Soft matter", extra: "private" }],
+    authors: "A. Reader\nB. Reader", seedWorks: "10.1234/example", contextKeywords: "Colloids", downweight: ["Ads"],
+  }) };
+  const json = await portableExport(services, "interests", "json");
+  const md = await portableExport(services, "interests", "md");
+  assert.doesNotMatch(json.text + md.text, /private/);
+  const data = JSON.parse(json.text);
+  assert.deepEqual(data.topics[0], { name: "液滴", priority: 60, aliases: ["Droplets", "Emulsions"], description: "Soft matter" });
+  for (const word of ["液滴", "60%", "Emulsions", "Soft matter", "Colloids", "10.1234/example", "B. Reader", "Ads"]) {
+    assert.ok(md.text.includes(word));
+  }
+  await assert.rejects(portableExport({ getProfile: async () => null }, "interests", "md"), /Save a research topic/);
+});
+
+test("portable saved reading covers every page and limits RIS to papers", async () => {
+  const { portableExport } = await import("./app.mjs");
+  const rows = Array.from({ length: 52 }, (_, i) => ({ section: i ? "research" : "events", key: String(i),
+    title: "Paper " + i, doi: "10.1234/" + i, url: "https://example.org/" + i, summary: "private", grade: 100 }));
+  const s = { listSaved: async ({ limit = 50 }) => ({ items: rows.slice(0, limit) }),
+    ris: async items => ({ text: items.map(it => it.title).join("|") }) };
+  const json = await portableExport(s, "saved", "json");
+  assert.equal(JSON.parse(json.text).length, 52);
+  assert.doesNotMatch(json.text, /private|grade/);
+  const ris = await portableExport(s, "saved", "ris");
+  assert.equal(ris.text.split("|").length, 51);
+  assert.doesNotMatch(ris.text, /Paper 0/);
+  assert.match(ris.text, /Paper 51/);
+  rows.splice(1);
+  await assert.rejects(portableExport(s, "saved", "ris"), /No saved research papers/);
+});

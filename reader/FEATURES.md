@@ -71,6 +71,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Shows the previous export date if known and offers file linking only when supported. Failed backup creation leaves the reminder and change count intact.
 - [x] No reminder right after the first brew (first-open clock).
 - [x] Backup & transfer dialog: `Back to reading`, note `… DailyDigest has no account sync.`, `Download backup`, `Restore backup`, `No backup export recorded on this device.` / last-export line, `More about storage`, `Include saved API keys and credentials in backup`. (idx:115-180)
+- [x] `Use in other apps` exports saved interests as Markdown or JSON, all bookmarked items as JSON and bookmarked research papers as RIS. `Saved → Export` opens the same controls. These downloads omit credentials and leave the backup reminder unchanged.
 - [x] Restore confirmation `Replace this browser's interests, ratings, saved papers and reading history with this backup? Changes from different browsers are not merged.`; progress `Checking and restoring your backup… Keep this tab open.`; failure `Backup import failed: …`; size limit `Backup exceeds the 128 MB restore limit.`
 - [x] Credentials notice after restore: `This portable backup excluded credentials. …`
 - [~] Wording for a newer-format or unsupported backup (`This backup comes from a newer version of DailyDigest. …` / `Unsupported DailyDigest backup format.`) belongs to backup.mjs `validateBackup`. The page shows whatever message the service throws.
@@ -90,7 +91,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ### Desktop app (idx:115-188, desktop-app.html)
 - [x] Section `Desktop app`, link `What it adds, and how to install it` to ../browser/desktop-app.html, status `Not connected.`
 - [x] Connected state with `Bring this reading desk to the app` / `Disconnect`. The app advertises available methods through `GET /link/health`. `PUT /link/state` uses backup.mjs `exportForApp`. The link key stays out of backups.
-- [x] In the app, Website → Connect Reader opens `/reader/#connect=…`. The original Website link still opens the root. services.mjs `parseConnectLink` accepts loopback addresses. The fragment is removed from the address bar and held in sessionStorage until connected. `bring=1` opens the push confirmation.
+- [x] In the app, Website → Connect Reader opens `/reader/#connect=…`. The original Website link still opens the root. services.mjs `parseConnectLink` accepts loopback addresses. The fragment is removed from the address bar and held in sessionStorage until the first connection attempt. `bring=1` opens the push confirmation.
 - [x] Settings → Summaries offers the connected app’s supported methods. Pairing or importing an old CLI preference leaves the local default in place. An explicit desktop choice sends the picks and a short profile to `POST /link/summarize` without the browser API key. On a repeat Brew, the reader reuses confirmed summaries when the app reports the same provider identity and the selected method, short profile and article data match. Missing or unconfirmed results use local extracts and can be retried. The digest shows the method and fallback count. Chrome exercised the app routes with a simulated provider. State upload uses a test double.
 
 ## Digest page (D, W:2095-2277)
@@ -178,10 +179,10 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ## Brew page (R, W:3521-3660)
 - [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the same deadline allowances as the toolbar, and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
 - [x] The header Brew starts at once through the one-time token `dailydigest-brew-start`; reloading does not brew again.
-- [x] Progress: `Brewing your cup of research`, whisper per stage (`Gathering the tea leaves from your sources…` … `Your cup is ready. Enjoy your reading.`), the lede, the `Brewing progress` bar (forward only), `Starting the kettle...`, the detail lines and the stage list (`Fetching from sources…` → `Fetched N items from N sources.` …) with ✓ markers.
+- [x] During `Brewing your digest`, the active task, local comparison counts and elapsed time appear together. The progress bar only moves forward. The digest opens as soon as it is ready.
 - [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The reader shows progress while `brewDigest` prepares the full list.
 - [x] Cancel: `Stop before publishing` → `Stop requested`; cancelled shows `Brew stopped before publication. Your saved digest is unchanged.`
-- [x] Errors: `This brew needs attention`, `Your latest saved digest is still available below.`, `Try again`.
+- [x] Errors show `This brew needs attention`, the failure message and `Try again`.
 - [x] Degraded coverage keeps the previous digest: the worker stops before recording on searches.mjs `personalCoverageError`, digest.mjs `coverage` (`Research source coverage is degraded: …`) or an empty slate, and the page shows the message with the saved digest.
 - [ ] Done page `Your digest is ready` (shown only on warnings). Not done: there are no preview or delivery steps that could fail; warnings show on the digest itself and a degraded brew shows the brew error and keeps the old digest.
 - [x] Offline: brew refuses with kind `offline`, and the status reads `Offline · your saved reading is here`.
@@ -233,7 +234,7 @@ Checked in the demo (`?demo`: fictional calls and events stand in for the feed's
 ### Sections and their notes (D:763-775, W:2163-2177, R:398-405)
 - [x] Section titles `Funding & Opportunities` and `Events & Calls`, in the contents strip and as section blocks.
 - [x] Today's digest shows an enabled section with no qualified items as an empty block (count 0) with the old notes: `No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.` / `No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.`
-- [~] Brew progress: ` No qualifying funding or events records today.` is appended to the `Fetching from sources…` stage when the brew reports `emptyDeadlineSections` (the worker sends it; not yet seen in a real brew).
+- [~] During a Brew, the worker’s `emptyDeadlineSections` notice appears under the progress bar. The digest also explains an empty deadline section.
 - [~] Degraded wording: `Funding source coverage is degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current digest. Check source health and retry.` (and `Events …`) comes from the brew as a `degraded` error; the brew page shows it as given and the saved digest stays. Needs the worker's funding sources to be seen in a real brew.
 
 ### Card facts (D:620-650, W:1063-1082, O:394-454)
@@ -293,6 +294,6 @@ Checked in the demo (`?demo`: fictional calls and events stand in for the feed's
 ## Added in the final UI round
 
 - [x] A reader page served cross-origin isolated by the previous website's service worker (its scope covers reader/) reloads once under the reader's own worker; otherwise the first brew failed with `The brewing worker stopped: unknown error` (worker script `ERR_BLOCKED_BY_RESPONSE`).
-- [x] As the old site: status `Saved in this profile`; `N of M` filter count; no empty tab strip, so the date picker sits left; `edition-previous` link; `save-state saved` on rated cards; no first-visit Guide cue once a desk exists.
+- [x] As the old site: status `Saved in this profile`; `N of M` filter count; the date picker beside the greeting and wrapping section links; `edition-previous` link; `save-state saved` on rated cards; no first-visit Guide cue once a desk exists.
 - [x] `Why this pick?` signals (`Strong topic match; Reliable source; Fresh development`) and the signal line `Topic terms found in the supplied text.`: digest.mjs returns the brew's `why_shown` and `topic_support`. Not ported: the `_reason_tags` fallback for a card with no interest match and no reasons, where the reader shows no signal line.
 

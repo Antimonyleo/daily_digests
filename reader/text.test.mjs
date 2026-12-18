@@ -269,3 +269,11 @@ test("NIH cards, tracked dates and calendar links use the current official recor
   assert.equal(cardText({ ...record, published_at: "2024-11-06" }).url, url);
   assert.equal(cardText({ ...record, metadata: { grants_gov_id: "not-an-id" } }).url, url);
 });
+
+test("RIS preserves PubMed family names before initials without flipping normal author lists", () => {
+  const pubmed = { title: "Sample", url: "https://pubmed.ncbi.nlm.nih.gov/123/", authors: "Arteaga A, de la Cruz GM, Li ABC" };
+  const file = ris(zoteroItem(pubmed));
+  assert.match(file, /AU  - Arteaga, A\r\nAU  - de la Cruz, GM\r\nAU  - Li, ABC/);
+  assert.match(ris(zoteroItem({ ...pubmed, authors: "Ada Lovelace" })), /AU  - Lovelace, Ada/);
+  assert.match(ris(zoteroItem({ ...pubmed, authors: "Jane Li", url: "https:\/\/example.org" })), /AU  - Li, Jane/);
+});

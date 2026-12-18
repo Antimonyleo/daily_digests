@@ -762,7 +762,14 @@ async function renderDigestPage(route) {
   $("#desk").innerHTML = `<main class="wrap" id="page-content" tabindex="-1">
   <a class="skip-link" href="#digest-content">Skip to recommendations</a>
   <div class="reading-progress${empty ? " empty" : ""}" id="reading-progress" role="progressbar" aria-label="Digest reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0% of digest read"><div class="reading-progress-fill" id="reading-progress-fill"></div><span class="reading-progress-leaf" id="reading-progress-leaf" aria-hidden="true"></span></div>
-  <header class="topbar"><div><h1 id="page-salutation">${esc(greet(app.profile?.name))}</h1></div>
+  <header class="topbar"><div class="edition-heading"><h1 id="page-salutation">${esc(greet(app.profile?.name))}</h1>
+      <div class="edition-nav">
+        ${previous ? `<a class="edition-previous" href="#/digest/${esc(previous.id)}" rel="prev" aria-label="Previous digest">Previous</a>` : ""}
+        <label class="sr-only" for="digest-date">Choose digest date</label>
+        <select id="digest-date" aria-label="Choose digest date">${options.map((d) => `<option value="${d.synthetic ? "/" : esc(d.id)}"${d.id === viewId ? " selected" : ""}>${esc(digestOptionLabel(d.id, todayId))}</option>`).join("")}</select>
+        <time class="digest-date sr-only" datetime="${esc(viewId)}">${esc(viewId)}</time>
+      </div>
+    </div>
     <div class="actions reading-toolbar">
       <form class="compact-brew-form" id="header-brew">
         <label class="compact-brew" for="reading-mode-select"><span class="sr-only">Digest size</span>
@@ -775,15 +782,7 @@ async function renderDigestPage(route) {
     </div></header>
   ${missingNotice ? `<p class="notice" role="status">${esc(missingNotice)}</p>` : ""}
   <section class="digest-card" id="digest-content" tabindex="-1">
-    <nav class="contents-nav" aria-label="In this digest">
-      ${sections.length > 1 ? `<div class="contents-links">${sections.map((s, i) => `<a href="#section-${s.key}" data-section-link="${s.key}"${i === 0 ? ' aria-current="true"' : ""}>${esc(s.title)} <span>${s.items.length}</span></a>`).join("")}</div>` : ""}
-      <div class="edition-nav">
-        ${previous ? `<a class="edition-previous" href="#/digest/${esc(previous.id)}" rel="prev" aria-label="Previous digest">Previous</a>` : ""}
-        <label class="sr-only" for="digest-date">Choose digest date</label>
-        <select id="digest-date" aria-label="Choose digest date">${options.map((d) => `<option value="${d.synthetic ? "/" : esc(d.id)}"${d.id === viewId ? " selected" : ""}>${esc(digestOptionLabel(d.id, todayId))}</option>`).join("")}</select>
-        <time class="digest-date sr-only" datetime="${esc(viewId)}">${esc(viewId)}</time>
-      </div>
-    </nav>
+    ${sections.length > 1 ? `<nav class="contents-links" aria-label="In this digest">${sections.map((s, i) => `<a href="#section-${s.key}" data-section-link="${s.key}"${i === 0 ? ' aria-current="true"' : ""}>${esc(({ opportunities: "Funding", events: "Events" })[s.key] || s.title)} <span>${s.items.length}</span></a>`).join("")}</nav>` : ""}
     ${empty ? "" : `<div class="reader-tools" aria-label="Digest filters">
       <label class="sr-only" for="digest-search">Search this digest</label><input id="digest-search" class="digest-search" type="search" placeholder="Search this digest" autocomplete="off">
       <div class="tool-group" role="group" aria-label="Filter recommendations">
@@ -1061,6 +1060,46 @@ async function downloadCalendar(key, status) {
   }
 }
 
+// Portable files use an explicit field list. Only a full backup can restore a desk.
+export async function portableExport(services, collection, format) {
+  const filename = `dailydigest-${collection}.${format}`;
+  const json = data => ({ filename, type: "application/json", text: JSON.stringify(data, null, 2) + "\n" });
+  if (collection === "saved") {
+    const { items } = await services.listSaved({ limit: Infinity });
+    if (format === "ris") {
+      const papers = items.filter(item => item.section === "research");
+      if (!papers.length) throw new Error("No saved research papers yet. Save a paper to export citations.");
+      const { text } = await services.ris(papers);
+      return { filename, type: "application/x-research-info-systems", text };
+    }
+    if (!items.length) throw new Error("Save an item before exporting your reading list.");
+    return json(items.map(({ section, title, authors, venue, publishedAt, doi, url, abstract, savedAt }) =>
+      ({ section, title, authors, venue, publishedAt, doi, url, abstract, savedAt })));
+  }
+
+  const profile = await services.getProfile();
+  if (!profile?.topics?.length) throw new Error("Save a research topic in Settings first.");
+  const lines = value => String(value || "").split("\n").map(s => s.trim()).filter(Boolean);
+  const topics = profile.topics.map(({ name, priority, description, aliases }) =>
+    ({ name, priority, description, aliases: lines(aliases) }));
+  const lists = { authors: lines(profile.authors), seedWorks: lines(profile.seedWorks),
+    contextKeywords: lines(profile.contextKeywords), downweight: profile.downweight || [] };
+  if (format === "json") return json({ topics, ...lists });
+
+  const parts = ["# Research interests"];
+  for (const topic of topics) {
+    parts.push(`## ${topic.name}${topic.priority == null ? "" : ` (${topic.priority}%)`}`);
+    if (topic.description) parts.push(topic.description);
+    if (topic.aliases.length) parts.push("Other names · " + topic.aliases.join(", "));
+  }
+  const headings = { authors: "Authors to follow", seedWorks: "Example papers",
+    contextKeywords: "Context keywords", downweight: "Topics to downweight" };
+  for (const [key, entries] of Object.entries(lists)) {
+    if (entries.length) parts.push("## " + headings[key], entries.map(s => "- " + s).join("\n"));
+  }
+  return { filename, type: "text/markdown;charset=utf-8", text: parts.join("\n\n") + "\n" };
+}
+
 function download(filename, blob) {
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement("a"), { href: url, download: filename });
@@ -1314,7 +1353,7 @@ async function renderSavedPage(route) {
   const count = `${total} saved item${total === 1 ? "" : "s"}${query ? ` matching “${query}”` : ""}`;
   $("#desk").innerHTML = `<main class="wrap" id="page-content" tabindex="-1">
   <header class="saved-header"><div><h1>Saved reading</h1></div>
-    <div class="saved-actions"><a class="btn" href="#/">Today’s digest</a><a class="btn" href="#/settings">Settings</a></div></header>
+    <div class="saved-actions"><button class="btn" type="button" id="saved-export">Export</button><a class="btn" href="#/">Today’s digest</a><a class="btn" href="#/settings">Settings</a></div></header>
   ${renderTracked(tracked)}
   <form class="search-card" id="saved-search" role="search"><input name="q" type="search" value="${esc(query)}" placeholder="Search by title, author, DOI, source, or text" aria-label="Search saved reading"><button class="btn primary" type="submit">Search</button></form>
   <p class="archive-meta" id="archive-count">${esc(count)}</p>
@@ -1327,6 +1366,10 @@ async function renderSavedPage(route) {
   const root = $("#page-content");
   const byKey = new Map(items.map((it) => [it.key, it]));
   let remaining = total;
+  $("#saved-export").addEventListener("click", async () => {
+    await openData("backup");
+    $('[data-export="saved"]').focus();
+  });
   $("#saved-search").addEventListener("submit", (e) => { e.preventDefault(); go(routeHash("saved", { params: { q: e.target.q.value.trim() } })); });
   wireCards(root, byKey, { saved: true });
   wireTracked(root);
@@ -1400,12 +1443,6 @@ async function renderStudyPage() {
 // Brew page
 // ============================================================================
 
-const WHISPERS = { ingest: "Gathering the tea leaves from your sources…", dedupe: "Picking out repeated leaves…",
-  rank: "Letting your interests steep…", summarize: "Preparing the highlights for your cup…", render: "Setting your reading desk…",
-  done: "Your cup is ready. Enjoy your reading." };
-const STAGE_TEXT = [["ingest", "Fetching from sources…"], ["dedupe", "Deduplicating…"], ["rank", "Ranking against your interests…"],
-  ["summarize", "Summarizing top picks…"], ["render", "Rendering digest…"], ["done", "Done!"]];
-
 // A Brew button starts the brew once: reloading the brew page does not brew again.
 function startBrewRoute(mode) {
   const token = Math.random().toString(36).slice(2);
@@ -1430,14 +1467,11 @@ async function renderBrewPage(route) {
   </section>
   <section id="progress-panel" hidden>
     <div class="cup" aria-hidden="true"><div class="steam s1"></div><div class="steam s2"></div><div class="steam s3"></div><div class="body"></div><div class="handle"></div></div>
-    <h1 id="brew-title">Brewing your cup of research</h1>
-    <p class="brew-whisper" id="brew-whisper">Putting the kettle on. Your interests make this blend yours.</p>
-    <p class="lede">We’ll gather the sources, steep them in your interests, and serve your best matches.</p>
-    <p class="serving-note">Your previous digest remains unchanged until the new one is saved.</p>
+    <h1 id="brew-title">Brewing your digest</h1>
+    <div class="brew-progress"><span id="detail" aria-live="polite">Starting…</span><span id="brew-time" role="timer">0:00</span></div>
     <div class="progress-shell" id="progress-shell" role="progressbar" aria-label="Brewing progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="6"><div class="progress-bar" id="progress-bar" style="width: 6%"></div></div>
-    <div class="detail" id="detail" aria-live="polite">Starting the kettle...</div>
-    <p class="serving-note">Stages show actual work; their duration varies with the source and model.</p>
-    <ul class="stages" id="stages" aria-live="polite">${STAGE_TEXT.map(([k, t]) => `<li data-stage="${k}"><span class="marker"></span><span class="text">${t}</span></li>`).join("")}</ul>
+    <p class="serving-note" id="brew-note">Keep this tab open. Your previous digest stays available until the new one is saved.</p>
+    <p id="brew-deadlines" hidden></p>
     <div class="err" id="err" role="alert" hidden></div>
     <button class="btn retry" id="retry-button" type="button" hidden>Try again</button>
     <button class="btn retry" id="cancel-button" type="button">Stop before publishing</button>
@@ -1463,28 +1497,34 @@ async function runBrew(mode) {
   $("#choice-panel").hidden = true; $("#progress-panel").hidden = false;
   const err = $("#err"); err.hidden = true; $("#retry-button").hidden = true;
   $("#cancel-button").hidden = false; $("#cancel-button").disabled = false; $("#cancel-button").textContent = "Stop before publishing";
-  $("#brew-title").textContent = "Brewing your cup of research";
-  $(".brew-card").dataset.state = "";
-  const order = STAGE_TEXT.map(([k]) => k);
-  const setStage = (stage) => {
-    const at = order.indexOf(stage);
-    $$("#stages li").forEach((li, i) => { li.dataset.state = i < at ? "done" : i === at ? "active" : ""; li.classList.toggle("done", i < at); li.classList.toggle("active", i === at); });
-    if (WHISPERS[stage]) $("#brew-whisper").textContent = WHISPERS[stage];
+  $("#brew-title").textContent = "Brewing your digest";
+  $("#progress-panel").dataset.state = "";
+  $("#brew-deadlines").hidden = true;
+  $("#brew-note").hidden = false;
+  const started = performance.now(), time = $("#brew-time");
+  const updateTime = () => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   };
+  updateTime();
+  const timer = setInterval(updateTime, 1000);
   let shown = 6;
   const onProgress = ({ stage, detail, fraction, emptyDeadlineSections: none }) => {
-    setStage(stage);
     const note = emptyDeadlineNote(none);
-    if (note) $('#stages li[data-stage="ingest"] .text').textContent = `${STAGE_TEXT[0][1]}${note}`;
+    if (note) {
+      $("#brew-deadlines").hidden = false;
+      $("#brew-deadlines").textContent = note;
+    }
     if (detail) $("#detail").textContent = detail;
     shown = Math.max(shown, Math.round((fraction ?? 0) * 100));
     $("#progress-bar").style.width = `${shown}%`; $("#progress-shell").setAttribute("aria-valuenow", String(shown));
-    setStatus(`Brewing · ${detail || stage}`);
+    if (stage === "done") setStatus("Digest ready");
   };
+  setStatus("Brewing…");
+  onProgress({ detail: "Starting…" });
   const controller = new AbortController();
   app.brewing = controller;
   app.updates?.refresh();
-  setStatus("Brewing…");
   try {
     if (navigator.onLine === false) throw Object.assign(new Error("You’re offline. Your saved digests are still here; brew again when you’re back online."), { kind: "offline" });
     if ((app.profile?.readingMode || "usual") !== mode) {
@@ -1493,15 +1533,15 @@ async function runBrew(mode) {
     const result = await app.services.brew({ mode, signal: controller.signal, onProgress });
     showFreshness(result.feedGeneratedAt);
     onProgress({ stage: "done", detail: "Ready", fraction: 1 });
-    $$("#stages li").forEach((li) => { li.dataset.state = "done"; li.classList.add("done"); });
     $("#cancel-button").hidden = true;
     app.brewing = null;
     app.updates?.refresh();
-    setTimeout(() => go(`#/digest/${result.digestId}`), 600);
+    go(`#/digest/${result.digestId}`);
   } catch (error) {
     app.brewing = null;
     app.updates?.refresh();
-    $(".brew-card").dataset.state = "paused";
+    $("#progress-panel").dataset.state = "paused";
+    $("#brew-note").hidden = true;
     $("#cancel-button").hidden = true;
     if (error.kind === "cancelled") {
       $("#brew-title").textContent = "Brew stopped";
@@ -1511,12 +1551,12 @@ async function runBrew(mode) {
       return;
     }
     $("#brew-title").textContent = "This brew needs attention";
-    $("#brew-whisper").textContent = "Your latest saved digest is still available below.";
+    $("#detail").textContent = "Brew interrupted";
     err.textContent = errorText(error); err.hidden = false;
     $("#retry-button").hidden = false;
     setStatus("Brew needs attention");
     storageTrouble(error);
-  }
+  } finally { clearInterval(timer); }
 }
 
 // ============================================================================
@@ -2013,9 +2053,16 @@ function closeGuide() {
 async function openData(section) {
   const dialog = $("#data-settings");
   await refreshDataDialog();
+  $("#portable-status").textContent = "";
   if (!dialog.open) dialog.showModal();
-  if (section === "companion") $("#companion-menu").open = true;
-  if (section === "backup") $("#export").focus();
+  if (section === "companion") {
+    $("#companion-menu").open = true;
+    $("#companion-menu summary").focus();
+  }
+  if (section === "backup") {
+    $("#export").focus();
+    dialog.scrollTop = 0;
+  }
 }
 async function refreshDataDialog() {
   const info = await app.services.start();
@@ -2173,12 +2220,14 @@ async function doRestore() {
   const progress = $("#restore-progress");
   progress.hidden = false; progress.textContent = "Checking and restoring your backup… Keep this tab open.";
   try {
-    const { summary } = await app.services.restoreBackup(file);
+    const { summary, credentialsIncluded } = await app.services.restoreBackup(file);
     progress.textContent = summary;
     app.info = await app.services.start(); app.profile = app.info.profile;
     $("#data-settings").open && $("#data-settings").close();
     if (!app.profile) history.replaceState(null, "", "#/welcome");
-    $("#transfer-message").textContent = `${summary} This portable backup excluded credentials. Check Settings and configure your chosen provider if credentials are missing.`;
+    $("#transfer-message").textContent = credentialsIncluded === false
+      ? `${summary} This portable backup excluded credentials. Check Settings to reconnect your summary provider.`
+      : summary;
     $("#transfer-notice").hidden = false;
     setTimeout(() => { progress.hidden = true; }, 4000);
     if ($("#startup").dataset.state === "error") { location.reload(); return; } // restored from the recovery tools
@@ -2390,6 +2439,18 @@ function wireShell() {
   $$("[data-guide-action]").forEach((b) => b.addEventListener("click", () => { closeGuide(); openData(b.dataset.guideAction); }));
   $("#close-data-settings").addEventListener("click", () => $("#data-settings").close());
   $("#data-settings").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  for (const button of $$("[data-export]")) button.addEventListener("click", async () => {
+    const status = $("#portable-status");
+    button.disabled = true;
+    status.textContent = "Preparing your file…";
+    try {
+      const { filename, type, text } = await portableExport(app.services, button.dataset.export, button.value);
+      download(filename, new Blob([text], { type }));
+      status.textContent = `Download started for ${filename}.`;
+    } catch (error) {
+      status.textContent = errorText(error);
+    } finally { button.disabled = false; }
+  });
   $("#export").addEventListener("click", async () => {
     const include = $("#include-credentials").checked;
     if (include && !confirm("Include saved API keys and credentials in this backup? Keep the downloaded file private.")) return;

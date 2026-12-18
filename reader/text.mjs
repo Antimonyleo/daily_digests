@@ -2034,8 +2034,15 @@ export function zoteroItem(record) {
   const names = parseAuthorNames(collapse(String(record.authors || "")));
   let creators;
   if (names && names.length) {
-    creators = names.map((name) => ({ firstName: name.includes(" ") ? name.slice(0, name.lastIndexOf(" ")) : "",
-      lastName: name.slice(name.lastIndexOf(" ") + 1), creatorType: "author" }));
+    // The PubMed adapter joins LastName and Initials in that order.
+    const pubmed = /^https?:\/\/pubmed\.ncbi\.nlm\.nih\.gov\//i.test(record.url);
+    creators = names.map(name => {
+      const at = name.lastIndexOf(" ");
+      const head = at < 0 ? "" : name.slice(0, at), tail = name.slice(at + 1);
+      return pubmed && head && /^[A-Z]{1,4}$/.test(tail)
+        ? { firstName: tail, lastName: head, creatorType: "author" }
+        : { firstName: head, lastName: tail, creatorType: "author" };
+    });
   } else if (pyStrip(record.authors || "")) {
     creators = [{ name: pslice(collapse(record.authors), 0, 500), creatorType: "author" }];
   } else creators = [];

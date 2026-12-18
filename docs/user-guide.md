@@ -27,6 +27,21 @@ The free [desktop app](desktop-app.md) adds morning digests and Claude Code or C
 
 **Optional summaries.** Reader starts with local extracts. To use Claude Code or Codex, [connect Reader from the desktop app](desktop-app.md#connect-reader) and select a method. For scheduled morning digests or one-click Zotero saving, use the desktop app.
 
+### Take your interests and reading list with you
+
+In Reader, save any edits in **Settings**. Open **More → Backup & transfer → Use in other apps** or **Saved → Export**.
+
+| What you want to do | Choose |
+| --- | --- |
+| Paste your interests into a notebook or another research tool | **Research interests → Markdown** |
+| Reuse topics, priorities, aliases, example papers and other preferences in software | **Research interests → JSON** |
+| Import citations into Zotero or another reference manager | **Saved reading → RIS** for all saved research papers |
+| Keep titles, authors, links and abstracts for all bookmarked items | **Saved reading → JSON** |
+
+These files use your saved data across all pages, even when a search is active. They leave out your name, bio, ratings, account credentials and reading history. Check personal text in your topic descriptions before sharing. Downloads happen in your browser.
+
+To move your entire DailyDigest desk, use **Download backup**, then **Restore backup** in the other browser. The JSON exports above are for other tools. Only a backup restores ratings, history and settings together.
+
 ## Install the local app
 
 ### Mac or Linux: one line

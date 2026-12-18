@@ -132,28 +132,49 @@
   </dialog>
 
   <dialog id="data-settings" class="shell" aria-labelledby="data-settings-title">
-    <button id="close-data-settings" type="button">Back to reading</button>
-    <h1 id="data-settings-title">Backup &amp; transfer</h1>
-    <p class="storage-location">Saved in this browser profile. Other profiles and browsers have separate data. DailyDigest has no account sync.</p>
+    <header class="transfer-head">
+      <h1 id="data-settings-title">Backup &amp; transfer</h1>
+      <button id="close-data-settings" type="button">Back to reading</button>
+    </header>
+    <p class="storage-location">Saved in this browser profile. DailyDigest has no account sync.</p>
     <div class="device-sections">
-      <details id="browser-data-menu" open>
-        <summary>Backup &amp; transfer</summary>
+      <section id="browser-data-menu" aria-labelledby="backup-heading">
+        <h2 id="backup-heading">Move to another browser or device</h2>
+        <p>A backup includes your interests, saved items, ratings and reading history. Restore replaces the destination desk. Back it up first and keep both files private.</p>
+        <button id="export" type="button">Download backup</button>
+        <label class="file-button">Restore backup<input id="import" type="file" accept="application/json,.json"></label>
+        <p id="backup-status">No backup export recorded on this device.</p>
+      </section>
+      <section id="portable" aria-labelledby="portable-heading">
+        <h2 id="portable-heading">Use in other apps</h2>
+        <div class="export-row">
+          <div><h3>Research interests</h3><p>Topics, priorities, other names, authors and example papers. Choose Markdown for notes.</p></div>
+          <div><button type="button" data-export="interests" value="md" aria-label="Research interests as Markdown">Markdown</button>
+            <button type="button" data-export="interests" value="json" aria-label="Research interests as JSON">JSON</button></div>
+        </div>
+        <div class="export-row">
+          <div><h3>Saved reading</h3><p>RIS for all saved papers in Zotero. JSON includes every saved item, across all pages.</p></div>
+          <div><button type="button" data-export="saved" value="ris" aria-label="Saved papers as RIS">RIS</button>
+            <button type="button" data-export="saved" value="json" aria-label="Saved reading as JSON">JSON</button></div>
+        </div>
+        <p class="export-help">These files exclude credentials. Use a backup to restore DailyDigest.</p>
+        <p id="portable-status" role="status"></p>
+      </section>
+      <details id="linked-backup-tools">
+        <summary id="linked-backup-title">A copy in your own folder</summary>
         <div class="data-tools">
-          <p>This browser profile saves your interests, ratings, saved papers and reading history. Download a backup before changing browsers, profiles or devices, or clearing browser data.</p>
-          <button id="export" type="button">Download backup</button>
-          <label class="file-button">Restore backup<input id="import" type="file" accept="application/json,.json"></label>
-          <p id="backup-status">No backup export recorded on this device.</p>
-          <p>To move devices: download here, open DailyDigest there, then restore that file. Download a backup of the destination first if it has anything you want to keep. Restoring replaces this reading desk; it does not merge changes. Keep the file private.</p>
-          <section id="linked-backup-tools" aria-labelledby="linked-backup-title">
-            <h2 id="linked-backup-title">A copy in your own folder</h2>
             <p>Choose a backup file in a folder you control. DailyDigest keeps working in browser storage and updates this extra copy only with your permission.</p>
             <p id="linked-backup-status" role="status">No backup file linked.</p>
             <button id="link-backup" type="button">Choose backup file</button><button id="reconnect-backup" type="button" hidden>Allow file access</button>
             <button id="write-linked-backup" type="button" hidden>Save copy now</button><button id="restore-linked-backup" type="button" hidden>Restore this copy</button><button id="forget-linked-backup" type="button" hidden>Disconnect file</button>
             <label id="automatic-backup-label" hidden><input id="automatic-backup" type="checkbox"> Update this copy automatically while this tab is open</label>
             <p id="linked-backup-help">Copies run about a minute after changes, when no brew is running. Credentials are excluded. Another browser must link the file separately and restore it. If that file changes elsewhere, automatic copying stops so it cannot overwrite those changes.</p>
-          </section>
-          <details><summary>More about storage</summary><p>Other sites under this github.io address share this browser’s storage. Give each person their own browser profile.</p>
+        </div>
+      </details>
+      <details>
+        <summary>More about storage</summary>
+        <div class="data-tools">
+            <p>Other sites under this github.io address share this browser’s storage. Give each person their own browser profile.</p>
             <p id="storage-status" role="status">Checking storage protection…</p>
             <p>Your browser decides where this data lives and may clear it when disk space runs low. Protecting storage makes that less likely; a downloaded backup is the only copy you fully control.</p>
             <p id="storage-usage"></p>
@@ -162,7 +183,6 @@
             <p id="retained-recovery-help" hidden>Recovery copies can include credentials. Keep the downloaded file private.</p>
             <label><input id="include-credentials" type="checkbox"> Include saved API keys and credentials in backup</label>
             <p>Without this, you set up any summary provider again after restoring on another device.</p>
-          </details>
         </div>
       </details>
       <details id="companion-menu">
