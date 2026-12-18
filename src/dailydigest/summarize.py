@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 
 import httpx
@@ -1197,55 +1198,63 @@ def _summarize_via_provider_with_provenance(
     provider_calls = 0
     started = time.monotonic()
     budget_hit = False
-    for i in range(0, len(items), _BATCH_SIZE):
+    cancel_options = {"should_cancel": should_cancel} if should_cancel is not None else {}
+
+    def generate(start: int, timeout: float) -> dict[int, str] | None:
         _check_cancel(should_cancel)
-        batch = items[i : i + _BATCH_SIZE]
-        remaining = budget - (time.monotonic() - started)
-        if remaining <= 0 or (not is_cli and failures >= max_failures):
-            if not budget_hit:
-                logger.warning(
-                    "%s summary budget/circuit breaker reached; using local summaries",
-                    backend,
-                )
-                budget_hit = True
-            break
-        # HTTPX timeouts bound network inactivity, not absolute wall time. This
-        # remaining budget also prevents starting another request after expiry.
-        request_timeout = min(_CLI_TIMEOUT if is_cli else _TIMEOUT, remaining)
+        batch = items[start : start + _BATCH_SIZE]
         try:
-            provider_calls += 1
-            cancel_options = {'should_cancel': should_cancel} if should_cancel is not None else {}
-            if backend == "anthropic":
-                generated = _call_anthropic(batch, settings=settings, timeout=request_timeout,
-                                            **cancel_options)
-            elif backend in {"claude_cli", "codex_cli"}:
-                generated = _call_cli(batch, backend, timeout=request_timeout, settings=settings,
-                                     **cancel_options)
+            if is_cli:
+                generated = _call_cli(batch, backend, timeout=timeout, settings=settings, **cancel_options)
             else:
-                generated = _call_llm(batch, settings=settings, timeout=request_timeout,
-                                     **cancel_options)
+                call = _call_anthropic if backend == "anthropic" else _call_llm
+                generated = call(batch, settings=settings, timeout=timeout, **cancel_options)
             _check_cancel(should_cancel)
-            rows_by_id = {int(row.id): row for row in batch if row.id is not None}
-            generated = {item_id: _finalize_provider_summary(rows_by_id[item_id], text)
-                         if item_id in rows_by_id else text
-                         for item_id, text in generated.items()}
-            out.update(generated)
-            provenance.update({item_id: backend for item_id in generated})
-            failures = 0 if generated else failures + 1
+            rows = {int(row.id): row for row in batch if row.id is not None}
+            return {key: _finalize_provider_summary(rows[key], text) if key in rows else text
+                    for key, text in generated.items()}
         except BrewCancelled:
             raise
         except Exception as e:  # noqa: BLE001
-            failures += 1
             logger.warning(
                 "LLM summarize failed for batch %d: %s: %s; falling back",
-                i, type(e).__name__, str(e)[:200],
+                start, type(e).__name__, str(e)[:200],
             )
-            for row in batch:
-                _check_cancel(should_cancel)
-                if row.id is not None:
-                    item_id = int(row.id)
-                    out.setdefault(item_id, _extractive(row))
-                    provenance.setdefault(item_id, "extractive_fallback")
+            return None
+
+    # Keep six papers per prompt. After a successful first call, overlap at most
+    # two Codex processes in the app. The terminal must own the child on its
+    # main thread for Ctrl+C, and Pyodide uses a serial bridge.
+    overlap_codex = backend == "codex_cli" and should_cancel is not None and sys.platform != "emscripten"
+    i = 0
+    while i < len(items):
+        _check_cancel(should_cancel)
+        remaining = budget - (time.monotonic() - started)
+        if remaining <= 0 or (not is_cli and failures >= max_failures):
+            logger.warning("%s summary budget/circuit breaker reached; using local summaries", backend)
+            budget_hit = True
+            break
+        timeout = min(_CLI_TIMEOUT if is_cli else _TIMEOUT, remaining)
+        if overlap_codex and i and not failures and i + _BATCH_SIZE < len(items):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                jobs = [pool.submit(generate, start, timeout) for start in (i, i + _BATCH_SIZE)]
+                results = [job.result() for job in jobs]
+        else:
+            results = [generate(i, timeout)]
+        for generated in results:
+            _check_cancel(should_cancel)
+            provider_calls += 1
+            failures = 0 if generated else failures + 1
+            if generated is None:
+                for row in items[i : i + _BATCH_SIZE]:
+                    _check_cancel(should_cancel)
+                    if row.id is not None:
+                        out[int(row.id)] = _extractive(row)
+                        provenance[int(row.id)] = "extractive_fallback"
+            else:
+                out.update(generated)
+                provenance.update({item_id: backend for item_id in generated})
+            i += _BATCH_SIZE
     for row in items:
         _check_cancel(should_cancel)
         if row.id is not None and not out.get(int(row.id)):

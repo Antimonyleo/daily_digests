@@ -198,3 +198,76 @@ def test_browser_direct_api_retains_cancellable_http_bridge_without_native_proce
         summarize._http_post('https://fixture.invalid/explicit-provider', headers={},
                              body={}, timeout=5, should_cancel=lambda: stopped[0])
     assert len(calls) == 1
+
+
+def test_codex_overlaps_two_batches_after_success_without_mixing_results(monkeypatch):
+    from threading import Barrier
+
+    together = Barrier(2, timeout=2)
+    calls = []
+
+    def generate(batch, backend, **kwargs):
+        ids = tuple(row.id for row in batch)
+        calls.append(ids)
+        if ids[0] in {7, 13}:
+            together.wait()
+        if ids[0] == 7:
+            raise RuntimeError('One unavailable batch')
+        return {i: f'Fixture summary {i}' for i in ids}
+
+    monkeypatch.setattr(summarize, '_call_cli', generate)
+    diagnostics = {}
+    output, provenance = summarize.summarize_items_with_provenance(
+        _items(19), settings=Settings(_env_file=None, llm_backend='codex_cli'),
+        diagnostics=diagnostics, should_cancel=lambda: False,
+    )
+    assert calls[0] == tuple(range(1, 7))
+    assert sorted(calls) == [tuple(range(i, min(i + 6, 20))) for i in (1, 7, 13, 19)]
+    assert list(output) == list(range(1, 20))
+    for i in range(1, 20):
+        if 7 <= i <= 12:
+            assert provenance[i] == 'extractive_fallback'
+        else:
+            assert output[i] == f'Fixture summary {i}'
+            assert provenance[i] == 'codex_cli'
+    assert diagnostics == dict(provider_calls=4, provider_stopped=False, fallback_items=6)
+
+
+def test_codex_cancel_during_pair_stops_both_before_next_batch(monkeypatch):
+    from threading import Barrier, Event
+
+    stopped = Event()
+    together = Barrier(2, action=stopped.set, timeout=2)
+    calls = []
+
+    def generate(batch, backend, *, should_cancel, **kwargs):
+        calls.append(batch[0].id)
+        if batch[0].id != 1:
+            together.wait()
+            summarize._check_cancel(should_cancel)
+        return {row.id: 'Fixture summary' for row in batch}
+
+    monkeypatch.setattr(summarize, '_call_cli', generate)
+    with pytest.raises(BrewCancelled):
+        summarize.summarize_items_with_provenance(
+            _items(25), settings=Settings(_env_file=None, llm_backend='codex_cli'),
+            should_cancel=stopped.is_set,
+        )
+    assert sorted(calls) == [1, 7, 13]
+
+
+def test_terminal_codex_keeps_ctrl_c_on_the_thread_owning_the_process(monkeypatch):
+    from threading import current_thread
+
+    owner = current_thread()
+    calls = []
+
+    def generate(batch, backend, **kwargs):
+        calls.append(current_thread())
+        return {row.id: 'Fixture summary' for row in batch}
+
+    monkeypatch.setattr(summarize, '_call_cli', generate)
+    summarize.summarize_items_with_provenance(
+        _items(18), settings=Settings(_env_file=None, llm_backend='codex_cli'),
+    )
+    assert calls == [owner] * 3
