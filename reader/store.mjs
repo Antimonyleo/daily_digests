@@ -304,6 +304,31 @@ export function openStore(adapter) {
       });
     },
     setKnown(item, on, options) { return store.setMark("known", item, on, options); },
+    async mergeSaved(entries, identity) {
+      return tx(["items", "saved", "kv"], "readwrite", async t => {
+        const saved = new Set((await t.scan("saved")).map(row => row.key));
+        const keys = new Map();
+        for (const { key, record } of await t.scan("items")) {
+          const id = identity(record);
+          if (!keys.has(id) || saved.has(key)) keys.set(id, key);
+        }
+        let added = 0;
+        for (const { item, at } of entries) {
+          const id = identity(item);
+          let key = keys.get(id);
+          if (saved.has(key)) continue;
+          if (!key) {
+            key = "import-" + crypto.randomUUID();
+            await keepItem(t, { ...item, key }, null, at);
+            keys.set(id, key);
+          }
+          await t.put("saved", { key, at });
+          saved.add(key);
+          added++;
+        }
+        return added;
+      });
+    },
     setSaved(item, on, options) { return store.setMark("saved", item, on, options); },
     setInterested(item, on, options) { return store.setMark("interested", item, on, options); },
 
@@ -367,7 +392,8 @@ export function openStore(adapter) {
       const have = new Set(s.vectors.map((v) => v.key));
       const cutoff = now - SHOWN_VECTOR_DAYS * DAY;
       const wanted = new Set([...s.votes.map((v) => v.key), ...s.carryover.map((c) => c.key),
-        ...s.saved.map((c) => c.key), ...s.shown.filter((x) => x.at >= cutoff).map((x) => x.key)]);
+        // Imported bookmarks use text search. A vote or pin requests a vector above.
+        ...s.saved.map((c) => c.key).filter(key => !key.startsWith("import-")), ...s.shown.filter((x) => x.at >= cutoff).map((x) => x.key)]);
       const items = new Map(s.items.map((it) => [it.key, it]));
       return [...wanted].filter((key) => !have.has(key) && items.has(key))
         .sort((a, b) => items.get(a).seq - items.get(b).seq)
@@ -527,7 +553,7 @@ export function openStore(adapter) {
           const row = await t.get("items", mark.key);
           if (row) out.push({ key: mark.key, at: mark.at ?? null, seq: row.seq, record: row.record });
         }
-        return out.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.seq - b.seq).map(({ seq, ...rest }) => rest);
+        return out.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.seq - b.seq).map(({ key, at, record }) => ({ key, at, record }));
       });
     },
 

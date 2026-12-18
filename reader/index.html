@@ -56,7 +56,9 @@
       <p id="startup-topics-hint">Start with two or three topics, one per line (up to ten). This draft stays in this tab. You can adjust priorities in Setup.</p>
       <button type="submit" id="startup-topics-continue">Continue with these topics</button>
       <p id="startup-topics-message" role="status"></p>
-      <p class="startup-restore">Used DailyDigest in another browser or at another address? That data stays there until you bring a backup over. <button type="button" id="startup-restore">Restore a backup instead</button></p>
+      <p class="startup-restore">Already use DailyDigest? Bring your data from another browser.<br>
+        <button type="button" id="startup-import">Import interests or saved items</button>
+        <button type="button" id="startup-restore">Restore a backup</button></p>
     </form>
     <ol id="startup-stages" aria-label="Opening steps"><li data-startup-stage="data">Opening your saved reading</li><li data-startup-stage="ready">Ready to read</li></ol>
     <div class="desk-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -146,7 +148,7 @@
         <p id="backup-status">No backup export recorded on this device.</p>
       </section>
       <section id="portable" aria-labelledby="portable-heading">
-        <h2 id="portable-heading">Use in other apps</h2>
+        <h2 id="portable-heading">Interests &amp; saved items</h2>
         <div class="export-row">
           <div><h3>Research interests</h3><p>Topics, priorities, other names, authors and example papers. Choose Markdown for notes.</p></div>
           <div><button type="button" data-export="interests" value="md" aria-label="Research interests as Markdown">Markdown</button>
@@ -157,7 +159,8 @@
           <div><button type="button" data-export="saved" value="ris" aria-label="Saved papers as RIS">RIS</button>
             <button type="button" data-export="saved" value="json" aria-label="Saved reading as JSON">JSON</button></div>
         </div>
-        <p class="export-help">These files exclude credentials. Use a backup to restore DailyDigest.</p>
+        <label class="file-button">Import JSON<input id="portable-import" type="file" accept="application/json,.json"></label>
+        <p class="export-help">Review interests in Settings or add saved items without duplicates. Use a backup for ratings and history.</p>
         <p id="portable-status" role="status"></p>
       </section>
       <details id="linked-backup-tools">

@@ -258,6 +258,7 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
       changed();
       return { saved };
     },
+    async importSaved() { throw serviceError("invalid", "Open the regular Reader to import saved items outside this demo."); },
     async listSaved({ query = "", offset = 0, limit = 50 } = {}) {
       const q = query.trim().toLowerCase();
       const rows = Object.values(state.saved).sort((a, b) => b.savedAt - a.savedAt)

@@ -834,6 +834,14 @@ export async function createRealServices(deps = {}) {
       return { saved: Boolean(saved) };
     },
 
+    async importSaved(rows) {
+      const { savedRecords, savedIdentity } = await import("./portable.mjs");
+      const entries = savedRecords(rows, text);
+      const added = await wrap(() => store.mergeSaved(entries, item => savedIdentity(item, text)));
+      if (added) await changed("saved");
+      return added;
+    },
+
     async listSaved({ query = "", offset = 0, limit = 50 } = {}) {
       const dump = await store.readingData();
       const savedAt = new Map(dump.saved.map((s) => [s.key, s.at]));

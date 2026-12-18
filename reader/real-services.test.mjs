@@ -47,9 +47,11 @@ function inProcessWorker(store, { feedTransform = (f) => f, fetch = offline } = 
   };
 }
 
+const withoutSources = ({ source_specs, ...feed }) => feed; // eslint-disable-line no-unused-vars
+
 async function services({ store = openStore(memoryAdapter()), clock = { t: NOW }, worker, fetch = offline, ...rest } = {}) {
   return { store, clock, services: checkServices(await createRealServices({ store, now: () => clock.t, fetch, release: null,
-    makeWorker: worker || inProcessWorker(store, { feedTransform: ({ source_specs, ...f }) => f }), // eslint-disable-line no-unused-vars
+    makeWorker: worker || inProcessWorker(store, { feedTransform: withoutSources }),
     info: { feed: "https://example.invalid/assets/", dev: false }, oldSiteUrl: "https://example.invalid/", storageManager: null, ...rest })) };
 }
 
@@ -349,7 +351,7 @@ test("funding and events cards carry the brew's facts, Interested and Mark known
   assert.equal(item.known, false);
   // Without the brew's facts (an older digest) the record's own facts stand, eligibility unverified.
   const older = toDigestItem(text, eventRecord(), { key: "evt-1", todayId: today,
-    displayOf: (record, section) => ({ kind: "event", deadline: record.metadata.deadline, event_dates: "2027-02-14–2027-02-16", location: "Lyon, France", format: "Hybrid" }) });
+    displayOf: record => ({ kind: "event", deadline: record.metadata.deadline, event_dates: "2027-02-14–2027-02-16", location: "Lyon, France", format: "Hybrid" }) });
   assert.equal(older.opportunity.kind, "event");
   assert.equal(older.opportunity.eligibility, "Eligibility needs verification");
   assert.equal(older.opportunity.eventDatesLabel, "Feb 14–16, 2027");
@@ -440,7 +442,7 @@ test("only an explicitly selected desktop method sends picks, with per-item fall
     return { ok: true, text: async () => JSON.stringify(result) };
   };
   const { services: s } = await services({ store, fetch, worker: inProcessWorker(store, {
-    fetch, feedTransform: ({ source_specs, ...feed }) => feed }) });
+    fetch, feedTransform: withoutSources }) });
   const select = (backend) => s.saveProfile({ ...fictional(), apiKey: "never-forward-this", summary: { backend } });
   await s.companionConnect({ address: "http://127.0.0.1:8765/link", key });
   await select("claude_cli"); // an imported legacy preference alone is not an opt-in
@@ -517,7 +519,7 @@ test("a warm desktop Brew only retries missing summaries until the provider or p
     return { ok: true, text: async () => JSON.stringify(result) };
   };
   const { services: s } = await services({ store, fetch, worker: inProcessWorker(store, {
-    fetch, feedTransform: ({ source_specs, ...feed }) => feed }) });
+    fetch, feedTransform: withoutSources }) });
   await s.companionConnect({ address: "http://localhost:8765/link", key: "k".repeat(32) });
   await s.saveProfile({ ...fictional(), summary: { backend: "desktop:codex_cli" } });
   const first = await s.brew();
@@ -571,4 +573,50 @@ test("opening Digest and Saved never loads a backup, credentials or embedding ca
   };
   assert.ok((await s.getDigest(digestId)).items[0].saved);
   assert.equal((await s.listSaved()).items[0].key, key);
+});
+
+test("portable interests round-trip only the fields the reader can review", async () => {
+  const { portableExport, parseInterests } = await import("./portable.mjs");
+  const profile = { ...fictional(), authors: "Ada\nEllis", contextKeywords: "Folding",
+    seedWorks: "A fictional paper", downweight: ["Politics"] };
+  const source = (await services()).services;
+  await source.saveProfile(profile);
+  const original = await portableExport(source, "interests", "json");
+  const data = JSON.parse(original.text);
+  const draft = parseInterests({ ...data, name: "Other", apiKey: "ignored", summary: { backend: "api" } });
+  const { services: dest, store } = await services();
+  const base = await dest.saveProfile({ ...fictional(), name: "Local", apiKey: "local-only" });
+  const saved = await dest.saveProfile({ ...base, ...draft });
+  assert.equal(saved.name, "Local");
+  assert.equal((await store.getSecrets())[API_KEY_SECRET], "local-only");
+  assert.deepEqual(saved.summary, base.summary);
+  assert.deepEqual(await portableExport(dest, "interests", "json"), original);
+  assert.throws(() => parseInterests({ ...data, topics: [data.topics[0]] }), /100%/);
+  assert.throws(() => parseInterests({ ...data, authors: [42] }));
+  assert.throws(() => parseInterests({ format: "dailydigest-reader-v1" }), /backup/i);
+});
+
+test("Saved JSON merges once, preserves existing votes and dates, and needs no bulk inference", async () => {
+  const { portableExport } = await import("./portable.mjs");
+  const { services: s, store } = await services();
+  await s.saveProfile(fictional());
+  const { digestId } = await s.brew({ mode: "usual" });
+  const paper = (await s.getDigest(digestId)).items.find(i => i.section === "research");
+  await s.setSaved(paper.key, true);
+  await s.rate(paper.key, 100);
+  const [row] = JSON.parse((await portableExport(s, "saved", "json")).text);
+  const added = { ...row, doi: "10.1234/new", url: "https://doi.org/10.1234/new", title: "New title", savedAt: NOW - 1 };
+  await assert.rejects(s.importSaved([added, { ...row, url: "javascript:bad" }]));
+  assert.equal((await s.listSaved()).total, 1);
+  assert.equal(await s.importSaved([{ ...row, savedAt: 1 }, added, added]), 1);
+  assert.equal(await s.importSaved([added]), 0);
+  assert.equal((await s.listSaved()).items[0].grade, 100);
+  assert.deepEqual(JSON.parse((await portableExport(s, "saved", "json")).text), [row, added]);
+  const key = (await s.listSaved()).items[1].key;
+  assert.ok(!(await store.missingVectors()).some(v => v.key === key));
+  await s.rate(key, 70);
+  assert.ok((await store.missingVectors()).some(v => v.key === key));
+  const dest = (await services()).services;
+  await dest.restoreBackup(await (await s.exportBackup()).blob.text());
+  assert.deepEqual(await dest.listSaved(), await s.listSaved());
 });

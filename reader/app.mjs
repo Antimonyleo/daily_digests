@@ -13,6 +13,8 @@
 // ============================================================================
 
 export { backupReminderDue, parseConnectLink } from "./services.mjs";
+import { parseInterests, portableExport } from "./portable.mjs";
+export { portableExport };
 import { DEADLINE_KEEP } from "./select.mjs";
 import { parseConnectLink, DESKTOP_METHODS } from "./services.mjs";
 import { guardReaderRelease, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
@@ -700,7 +702,7 @@ async function render() {
   lastHash = location.hash;
   const route = parseRoute(location.hash);
   app.route = route;
-  if (!app.profile && !["welcome", "settings"].includes(route.page)) { go("#/welcome", { replace: true }); return; }
+  if (!app.profile && !["welcome", "settings", "saved"].includes(route.page)) { go("#/welcome", { replace: true }); return; }
   $("#app-error").hidden = true;
   const desk = $("#desk");
   if (route.page === "welcome") { showStartup(); return; }
@@ -1073,46 +1075,6 @@ async function downloadCalendar(key, status) {
   } catch (error) {
     if (!storageTrouble(error)) { if (status) status.textContent = errorText(error); toast("Could not make the calendar file"); }
   }
-}
-
-// Portable files use an explicit field list. Only a full backup can restore a desk.
-export async function portableExport(services, collection, format) {
-  const filename = `dailydigest-${collection}.${format}`;
-  const json = data => ({ filename, type: "application/json", text: JSON.stringify(data, null, 2) + "\n" });
-  if (collection === "saved") {
-    const { items } = await services.listSaved({ limit: Infinity });
-    if (format === "ris") {
-      const papers = items.filter(item => item.section === "research");
-      if (!papers.length) throw new Error("No saved research papers yet. Save a paper to export citations.");
-      const { text } = await services.ris(papers);
-      return { filename, type: "application/x-research-info-systems", text };
-    }
-    if (!items.length) throw new Error("Save an item before exporting your reading list.");
-    return json(items.map(({ section, title, authors, venue, publishedAt, doi, url, abstract, savedAt }) =>
-      ({ section, title, authors, venue, publishedAt, doi, url, abstract, savedAt })));
-  }
-
-  const profile = await services.getProfile();
-  if (!profile?.topics?.length) throw new Error("Save a research topic in Settings first.");
-  const lines = value => String(value || "").split("\n").map(s => s.trim()).filter(Boolean);
-  const topics = profile.topics.map(({ name, priority, description, aliases }) =>
-    ({ name, priority, description, aliases: lines(aliases) }));
-  const lists = { authors: lines(profile.authors), seedWorks: lines(profile.seedWorks),
-    contextKeywords: lines(profile.contextKeywords), downweight: profile.downweight || [] };
-  if (format === "json") return json({ topics, ...lists });
-
-  const parts = ["# Research interests"];
-  for (const topic of topics) {
-    parts.push(`## ${topic.name}${topic.priority == null ? "" : ` (${topic.priority}%)`}`);
-    if (topic.description) parts.push(topic.description);
-    if (topic.aliases.length) parts.push("Other names · " + topic.aliases.join(", "));
-  }
-  const headings = { authors: "Authors to follow", seedWorks: "Example papers",
-    contextKeywords: "Context keywords", downweight: "Topics to downweight" };
-  for (const [key, entries] of Object.entries(lists)) {
-    if (entries.length) parts.push("## " + headings[key], entries.map(s => "- " + s).join("\n"));
-  }
-  return { filename, type: "text/markdown;charset=utf-8", text: parts.join("\n\n") + "\n" };
 }
 
 function download(filename, blob) {
@@ -1632,7 +1594,9 @@ const HELP_ICON = '<svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="10" c
 async function renderSettingsPage() {
   const saved = await app.services.getProfile();
   const firstUse = !saved;
-  const base = saved || (await import("./services.mjs")).defaultProfile();
+  const imported = app.importedInterests;
+  app.importedInterests = null;
+  const base = { ...(saved || (await import("./services.mjs")).defaultProfile()), ...imported };
   const draft = JSON.parse(sessionStorage.getItem("dailydigest-topic-draft") || "null");
   // Topic rows: name, weight, aliases, description.
   let rows = (base.topics || []).map((t) => ({ name: t.name, weight: t.priority, aliases: t.aliases || "", description: t.description || "" }));
@@ -1652,7 +1616,7 @@ async function renderSettingsPage() {
   desk.innerHTML = `<main class="wrap" id="page-content" tabindex="-1"><div class="card">
   ${firstUse ? "" : `<nav class="settings-nav" aria-label="Settings navigation"><a class="btn" href="#/">← Back to today’s digest</a></nav>`}
   <h1>${firstUse ? "Welcome to DailyDigest" : "DailyDigest settings"}</h1>
-  ${firstUse ? `<p class="lede">Add a topic and brew. You can change everything later.</p>` : ""}
+  ${imported ? `<p class="lede" role="status">Review your imported interests. Saving replaces your topics and research preferences. Your other settings, ratings and saved items stay here.</p>` : firstUse ? `<p class="lede">Add a topic and brew. You can change everything later.</p>` : ""}
   <div class="errors" id="settings-errors" role="alert" aria-live="assertive" tabindex="-1" hidden></div>
   <form id="settings-form" class="settings-refined" novalidate>
     <div class="step topic-step">
@@ -1673,7 +1637,7 @@ async function renderSettingsPage() {
         <aside id="browser-storage-note" class="browser-storage-note" aria-label="Your data in this browser"><p>Saved in this browser. Other browsers and profiles have separate data. <button type="button" class="btn" data-shell-action="backup">Backup &amp; transfer</button><button type="button" class="btn" data-shell-action="guide">Quick guide</button></p></aside></div>
       </details>
     </div>
-    ${firstUse ? `<div class="settings-actions"><p class="hint" id="settings-save-status" role="status" aria-live="polite"></p><button class="brew" type="submit" data-after="brew">Brew</button></div><h2 class="optional-settings-label">Optional settings</h2>` : ""}
+    ${firstUse && !imported ? `<div class="settings-actions"><p class="hint" id="settings-save-status" role="status" aria-live="polite"></p><button class="brew" type="submit" data-after="brew">Brew</button></div><h2 class="optional-settings-label">Optional settings</h2>` : ""}
     ${settingsRow("digest-sections", "Digest sections", sectionValue(), "Choose sections and maximum items. Research is always included.", `<div class="step">
       <p class="hint">Research is always included. Turn on any other sections you want.</p>
       <div class="section-options">
@@ -1726,7 +1690,7 @@ async function renderSettingsPage() {
       <label for="dw-text">Topics to see less often</label>
       <div class="chip-input" id="dw-input"><input type="text" id="dw-text" placeholder="e.g. cryptocurrency, stock market predictions" aria-describedby="downweight-hint"></div>
       <div class="hint" id="downweight-hint">Type a topic and press comma or Enter. Picks mentioning these topics appear less often. Examples are not saved automatically.</div>`)}
-    ${firstUse ? "" : `<div class="settings-actions"><p class="hint" id="settings-save-status" role="status" aria-live="polite"></p><button class="brew" type="submit" data-after="save">Save changes</button><button class="btn" type="button" id="cancel-settings">Reset changes</button></div>`}
+    ${firstUse && !imported ? "" : `<div class="settings-actions"><p class="hint" id="settings-save-status" role="status" aria-live="polite"></p><button class="brew" type="submit" data-after="save">${imported ? "Save interests" : "Save changes"}</button><button class="btn" type="button" id="cancel-settings">${imported ? "Cancel import" : "Reset changes"}</button></div>`}
   </form></div><div id="pip-slot"></div></main>`;
 
   const form = $("#settings-form");
@@ -1740,9 +1704,16 @@ async function renderSettingsPage() {
       <div class="interest-heading"><div><span class="interest-title" data-interest-title${r.editing ? " hidden" : ""}>${esc(r.name || "New topic")}</span>
         <label class="interest-name-field"${r.editing ? "" : " hidden"}>Topic<input data-interest-name aria-describedby="topic-spelling-note" aria-label="Research topic ${i + 1}" type="text" required maxlength="160" placeholder="e.g. battery materials" value="${esc(r.name)}"></label></div>
         <label class="interest-weight-label"><span class="sr-only">Priority percentage</span><span class="interest-weight-wrap"><input data-interest-weight type="number" min="1" max="${101 - rows.length}" step="1" required aria-label="Priority percentage ${i + 1}" value="${esc(r.weight)}"><span aria-hidden="true">%</span></span></label>
-        <button class="interest-edit-button" data-interest-edit type="button" aria-expanded="${!!r.editing}" aria-label="Edit research topic ${i + 1}" aria-controls="interest-edit-${i + 1}">Edit</button>
-        <button class="interest-remove-button" data-interest-remove type="button" aria-label="Remove research topic ${i + 1}"${r.editing ? "" : " hidden"}>Remove</button></div>
-      <div class="interest-edit-panel" id="interest-edit-${i + 1}"${r.editing ? "" : " hidden"}><details class="topic-aliases"${r.aliases ? " open" : ""}><summary>${r.description ? "More about this topic" : "Other names (optional)"}</summary><label><span class="sr-only">Other names, one per line</span><textarea data-interest-aliases rows="2" maxlength="500" aria-label="Other names ${i + 1}" placeholder="e.g. quantum error correction&#10;QEC">${esc(r.aliases)}</textarea></label><label class="saved-topic-focus"${r.description ? "" : " hidden"}>Saved focus<textarea data-interest-description maxlength="600">${esc(r.description || "")}</textarea></label></details></div>
+        <button class="interest-edit-button" data-interest-edit type="button" aria-expanded="${!!r.editing}" aria-label="${r.editing ? "Finish editing" : "Edit"} research topic ${i + 1}" aria-controls="interest-edit-${i + 1}">${r.editing ? "Done" : "Edit"}</button></div>
+      <div class="interest-edit-panel" id="interest-edit-${i + 1}"${r.editing ? "" : " hidden"}>
+        <details class="topic-aliases"${r.aliases || r.description ? " open" : ""}>
+          <summary>Other names &amp; focus (optional)</summary>
+          <label>Other names, one per line<textarea data-interest-aliases rows="2" maxlength="500" aria-label="Other names, one per line, topic ${i + 1}" placeholder="e.g. quantum error correction&#10;QEC">${esc(r.aliases)}</textarea></label>
+          <label>Topic focus<textarea data-interest-description rows="2" maxlength="600" placeholder="Which methods or questions matter to you?">${esc(r.description || "")}</textarea></label>
+          <p class="hint">Other names can expand searches. Focus guides matching on this device.</p>
+        </details>
+        <button class="interest-remove-button" data-interest-remove type="button" aria-label="Remove research topic ${i + 1}">Remove topic</button>
+      </div>
       <div class="interest-spelling" aria-busy="false"${r.spelling ? "" : " hidden"}><p class="hint" aria-live="polite">${esc(r.spelling?.text || "")}</p><div class="interest-actions"><button type="button" class="btn" data-spell-accept${r.spelling?.suggestion ? "" : " hidden"}>Use suggestion</button><button type="button" class="btn" data-spell-keep${r.spelling?.suggestion ? "" : " hidden"}>Keep wording</button><button type="button" class="btn" data-spell-retry${r.spelling?.retry ? "" : " hidden"}>Retry</button></div></div>
     </div>`).join("");
     const total = priorityTotal(rows.map((r) => r.weight));
@@ -1938,12 +1909,17 @@ async function renderSettingsPage() {
   }
   updateSummaries();
   form.addEventListener("input", (e) => { if (!e.target.closest("#interest-rows")) markDirty(); });
-  $("#cancel-settings")?.addEventListener("click", () => { app.settingsDirty = false; renderSettingsPage().then(() => { $("#settings-save-status").textContent = "Form reset."; }); });
+  $("#cancel-settings")?.addEventListener("click", async () => {
+    app.settingsDirty = false;
+    if (imported && firstUse) { go("#/welcome"); return; }
+    await renderSettingsPage();
+    $("#settings-save-status").textContent = "Form reset.";
+  });
   for (const b of $$("[data-shell-action]", form)) b.addEventListener("click", () => (b.dataset.shellAction === "guide" ? openGuide() : openData("backup")));
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const after = event.submitter?.dataset.after || (firstUse ? "brew" : "save");
+    const after = event.submitter?.dataset.after || (firstUse && !imported ? "brew" : "save");
     const errorsBox = $("#settings-errors");
     const fail = (messages, field) => {
       errorsBox.innerHTML = `<ul>${messages.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>`;
@@ -1991,7 +1967,7 @@ async function renderSettingsPage() {
       fail(error.errors?.map((e) => e.message) || [errorText(error)], error.errors?.[0]?.field);
     }
   });
-  if (draft && firstUse) markDirty();
+  if (imported || (draft && firstUse)) markDirty();
   addPip(localToday(Date.now(), app.profile?.timeZone));
 }
 
@@ -2201,6 +2177,33 @@ function showOldSiteOffer(oldSite) {
     } catch (error) { $("#old-site-status").textContent = errorText(error); }
     finally { $("#old-site-import").disabled = false; }
   };
+}
+
+async function importPortable(file) {
+  const status = $("#portable-status");
+  try {
+    if (app.brewing) throw new Error("Finish or stop the brew before importing.");
+    if (app.settingsDirty) throw new Error("Save or reset your Settings changes before importing.");
+    if (file.size > 128 * 1024 * 1024) throw new Error("Choose a JSON file under 128 MB.");
+    const data = JSON.parse(await file.text());
+    if (Array.isArray(data)) {
+      if (!data.length || !data[0]?.title) throw new Error("Choose a Saved reading JSON file.");
+      const sample = data.slice(0, 2).map(row => String(row?.title || "").slice(0, 90)).join("\n");
+      if (!confirm(`Add saved reading from ${file.name} (${data.length} items)? Existing items and ratings stay unchanged.\n\n${sample}`)) return;
+      const added = await app.services.importSaved(data);
+      $("#transfer-message").textContent = `Added ${added} of ${data.length} saved items.${added < data.length ? " Skipped duplicates." : ""}`;
+      $("#transfer-notice").hidden = false;
+      $("#data-settings").close();
+      go("#/saved");
+    } else {
+      app.importedInterests = parseInterests(data);
+      $("#data-settings").close();
+      go("#/settings");
+    }
+  } catch (error) {
+    status.textContent = error instanceof SyntaxError ? "Choose the JSON export, not a Markdown or RIS file." : errorText(error);
+    status.scrollIntoView({ block: "nearest" });
+  }
 }
 
 let pendingRestore = null;
@@ -2461,6 +2464,16 @@ function wireShell() {
     } catch (error) { showError(errorText(error)); }
   });
   $("#import").addEventListener("change", (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) confirmRestore(file); });
+  $("#portable-import").addEventListener("change", e => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (file) importPortable(file);
+  });
+  $("#startup-import").addEventListener("click", async () => {
+    await openData("backup");
+    $("#portable-import").focus();
+    $("#portable").scrollIntoView({ block: "center" });
+  });
   $("#startup-restore").addEventListener("click", () => $("#import").click());
   $("#restore-cancel").addEventListener("click", () => { pendingRestore = null; $("#restore-confirmation").close(); });
   $("#restore-proceed").addEventListener("click", doRestore);

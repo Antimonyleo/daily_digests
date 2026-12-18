@@ -92,6 +92,7 @@ export const SERVICE_CONTRACT = Object.freeze({
   rate: "(key, grade 100|70|40|10|null) -> {grade}",
   setReasons: "(key, reasons[]) -> {reasons}",
   setSaved: "(key, saved) -> {saved}",
+  importSaved: "(rows) -> number of newly saved items",
   listSaved: "({query, offset, limit}) -> {total, items: (DigestItem & {savedAt})[]}",
   feedbackStats: "-> {good, bad, signed, threshold, useful: [{digestId, useful, rated, shown}]}",
   // "Save for tomorrow" (the overflow shelf): pin one, or every overflow pick of a digest.
