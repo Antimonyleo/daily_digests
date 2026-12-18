@@ -38,7 +38,9 @@ In Reader, go to **Settings → Summaries**, select a method labelled **via desk
 
 Sign in to Claude Code or Codex on the computer running the app. The menu shows installed commands even when you’re signed out. Each command uses its own default model unless you configured a model for that method in the desktop app.
 
-Some browsers block connections from the website to a local app. If you see “Could not reach the desktop app”, try Chrome, Edge or Firefox on the same computer. You can also keep using local summaries in your current browser. Download a backup before switching browsers.
+DailyDigest sends Codex up to six new articles per request. After the first successful batch, the desktop app can run two batches at a time. An 18-article digest with no cached summaries uses three requests. If one batch fails, the other summaries remain available.
+
+Some browsers block connections from the website to a local app. If you see “Could not reach the desktop app”, open the desktop app’s Settings in Chrome, Edge or Firefox on the same computer and select **Connect Reader** again. A failed link is cleared so it won’t retry on every reload. You can also keep using local summaries in your current browser. Download a backup before switching browsers.
 
 Connecting does not synchronize your reading desks. Use **More → Desktop app → Disconnect** in Reader to remove the connection.
 

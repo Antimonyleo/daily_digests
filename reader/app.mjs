@@ -2275,7 +2275,7 @@ async function showTabWait() {
 // ============================================================================
 
 // Read the desktop app's key, then take it out of the address bar and history.
-// This tab keeps it until it connects, in case it first waits for another tab.
+// Keep the key only until this tab can try pairing, even if another tab owns the desk.
 const PENDING_CONNECT = `dailydigest:pending-connect:${globalThis.location?.pathname}`;
 function takeConnectLink() {
   let link = parseConnectLink(location.hash);
@@ -2288,9 +2288,10 @@ function takeConnectLink() {
 }
 
 async function connectDesktopApp(link) {
+  // A browser that blocks loopback requests would otherwise retry on every reload.
+  try { sessionStorage.removeItem(PENDING_CONNECT); } catch { /* storage unavailable */ }
   try {
     await app.services.companionConnect({ address: link.endpoint, key: link.token });
-    try { sessionStorage.removeItem(PENDING_CONNECT); } catch { /* already gone */ }
     await refreshCompanion();
     announce("Connected to the desktop app.");
     if (link.bring) { await openData("companion"); $("#companion-push").click(); }
