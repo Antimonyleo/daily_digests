@@ -337,6 +337,11 @@ export async function runReaderBrew(input, progress, deps) {
     prepareTopics(),
   ]);
   check();
+  async function mergeResults(items, recordFields) {
+    const records = await searches.personalRecords(items, { now, specs, embedPassages, recordFields });
+    loaded.setPersonal(records.filter(r => r.vector).map(r => [r.key, r.vector]));
+    brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+  }
   if (found) {
     personalStats = found.stats;
     personalItems = found.items;
@@ -345,9 +350,7 @@ export async function runReaderBrew(input, progress, deps) {
     if (found.items.length) {
       progress("ingest", `Comparing ${found.items.length} papers from your own searches…`, 0.45);
       deps.onEmbedding?.("papers");
-      const records = await searches.personalRecords(found.items, { now, specs, embedPassages });
-      loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
-      brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+      await mergeResults(found.items);
     }
     check();
   }
@@ -358,11 +361,10 @@ export async function runReaderBrew(input, progress, deps) {
     if (funding.items.length) {
       progress("ingest", `Comparing ${funding.items.length} funding and event records…`, 0.5);
       deps.onEmbedding?.("deadlines");
-      const records = await searches.personalRecords(funding.items, { now, specs, embedPassages,
-        recordFields: (row) => ({ ...deps.funding.deadlineRecordFields(row, specByName.get(row.spec)),
-          ...(row.spec && row.spec !== row.source ? { spec: row.spec } : {}) }) });
-      loaded.setPersonal(records.filter((r) => r.vector).map((r) => [r.key, r.vector]));
-      brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
+      await mergeResults(funding.items, row => ({
+        ...deps.funding.deadlineRecordFields(row, specByName.get(row.spec)),
+        ...(row.spec && row.spec !== row.source ? { spec: row.spec } : {}),
+      }));
     }
     check();
   }

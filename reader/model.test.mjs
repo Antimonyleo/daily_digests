@@ -29,6 +29,8 @@ test("blocked helper retries only its batches, and a primary failure stops the b
 
 test("long paper abstracts can run in parallel even below 48 records", async () => {
   const { largePassageBatch } = await import("./model.mjs");
+  assert.ok(largePassageBatch(Array(16).fill("a".repeat(1200))));
+  assert.ok(!largePassageBatch(Array(8).fill("a".repeat(2000))));
   assert.ok(largePassageBatch(Array(47).fill("a".repeat(1800))));
   assert.ok(largePassageBatch(Array(100).fill("A short EU call")));
   assert.ok(!largePassageBatch(["one topic", "another topic"]));
@@ -79,4 +81,44 @@ test("CPU model copies stay within the browser's reported memory and core limits
   assert.equal(count(12, 8), 2);
   assert.equal(count(8, 16), 3);
   assert.equal(count(12, 32), 5);
+});
+
+test("CPU inference leaves the Brew worker free even on a one-model device", async () => {
+  const { cpuEncoder } = await import("./model.mjs");
+  let models = 0;
+  const progress = [];
+  const encode = cpuEncoder(1, () => {
+    models++;
+    return async (texts, report) => { report({ phase: "encoding", completed: texts.length, total: texts.length }); return texts; };
+  }, () => assert.fail("Brew thread cannot run synchronous WASM during search"), p => progress.push(p.completed));
+  assert.deepEqual(await encode(["topic"]), ["topic"]);
+  const papers = Array.from({ length: 49 }, (_, i) => String(i));
+  assert.deepEqual(await encode(papers), papers);
+  assert.equal(models, 1);
+  assert.deepEqual(progress, [1, 49]);
+});
+
+test("a blocked primary worker falls back locally without retrying worker creation for each search", async () => {
+  const { cpuEncoder } = await import("./model.mjs");
+  let attempts = 0;
+  const encode = cpuEncoder(3, () => async () => { attempts++; throw new Error("worker blocked"); },
+    async texts => texts, () => {});
+  assert.deepEqual(await encode(["topic"]), ["topic"]);
+  const papers = Array.from({ length: 53 }, (_, i) => String(i));
+  assert.deepEqual(await encode(papers), papers);
+  assert.equal(attempts, 1);
+});
+
+test("a medium search starts only as many models as batches and reports the combined count", async () => {
+  const { cpuEncoder } = await import("./model.mjs");
+  const sizes = [], counts = [];
+  const encode = cpuEncoder(5, () => async (rows, report) => {
+    sizes.push(rows.length);
+    report({ completed: rows.length });
+    return rows;
+  }, () => assert.fail("unexpected fallback"), p => counts.push([p.completed, p.total]));
+  const texts = Array.from({ length: 13 }, (_, i) => String(i).padEnd(1300, "x"));
+  assert.deepEqual(await encode(texts), texts);
+  assert.deepEqual(sizes.sort(), [1, 4, 4, 4]);
+  assert.deepEqual(counts.at(-1), [13, 13]);
 });

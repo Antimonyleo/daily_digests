@@ -74,9 +74,8 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     capabilities.gpu = Boolean(adapter);
     if (adapter) env.backends.onnx.webgpu.adapter = adapter;
   }
-  let report = progress;
   const engine = compute.createEmbeddingEngine({
-    mode, capabilities, env: env.backends.onnx, progress: p => report(p), shouldCancel,
+    mode, capabilities, env: env.backends.onnx, progress, shouldCancel,
     loadTokenizer: (options) => AutoTokenizer.from_pretrained("bge-small", { local_files_only: true, ...options }),
     loadModel: async ({ exportKind, ...options }) => {
       if (exportKind !== "gpu") return AutoModel.from_pretrained("bge-small", { local_files_only: true, ...options });
@@ -87,34 +86,8 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     prepareBatch: tokenizer.prepareBertBatch,
     makeTensor: (data, dims) => new Tensor("int64", data, dims),
   });
-  const count = parallel && mode === "cpu" && typeof Worker !== "undefined" ? cpuWorkerCount(navigator) : 1;
-  if (count > 1) {
-    const encode = engine.embed;
-    // The parent worker lives for one Brew. Start helpers lazily, then reuse
-    // their model sessions across the paper and deadline comparisons.
-    const helpers = Array.from({ length: count - 1 }, () => createHelper(info));
-    engine.embed = async texts => {
-      if (!largePassageBatch(texts)) return encode(texts);
-      const completed = Array(count).fill(0);
-      const update = i => p => {
-        if (p.phase !== "encoding") return;
-        completed[i] = p.completed;
-        progress({ phase: "encoding", completed: completed.reduce((a, b) => a + b), total: texts.length });
-      };
-      report = update(0);
-      try {
-        // Synchronous WASM can block nested worker startup for several batches.
-        // Let one helper reach encoding (or fail) before using the parent CPU.
-        let start;
-        const ready = new Promise(resolve => { start = resolve; });
-        const remote = helpers.map((helper, i) => {
-          const reportPart = update(i + 1);
-          return part => helper(part, p => { start(); reportPart(p); }).finally(start);
-        });
-        const primary = async part => { await ready; return encode(part); };
-        return await parallelBatches(texts, [primary, ...remote]);
-      } finally { report = progress; }
-    };
+  if (parallel && mode === "cpu" && typeof Worker !== "undefined") {
+    engine.embed = cpuEncoder(cpuWorkerCount(navigator), () => createHelper(info), engine.embed, progress);
   }
   // Only the parent deduplicates. A private helper memo could remove rows
   // from a later batch and change quantized inference for its neighbours.
@@ -122,9 +95,33 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
   return Object.assign(createReaderEmbedder(cached), { engine: cached });
 }
 
+// WASM runs synchronously. Keep the Brew worker free to process network
+// responses and cancellation. Helpers load their model only on first use.
+export function cpuEncoder(count, create, fallback, progress) {
+  const helpers = Array.from({ length: count }, create);
+  let blocked = false;
+  return async texts => {
+    if (blocked) return fallback(texts);
+    const primary = async (part, report) => {
+      if (!blocked) {
+        try { return await helpers[0](part, report); }
+        catch { blocked = true; } // Nested workers unavailable in this browser.
+      }
+      return fallback(part);
+    };
+    if (count === 1 || !largePassageBatch(texts)) return primary(texts, progress);
+    const completed = Array(count).fill(0);
+    const encoders = helpers.slice(0, Math.ceil(texts.length / 4)).map((helper, i) => part => (i ? helper : primary)(part, p => {
+      completed[i] = p.completed;
+      progress({ phase: "encoding", completed: completed.reduce((a, b) => a + b), total: texts.length });
+    }));
+    return parallelBatches(texts, encoders);
+  };
+}
+
 // Each Worker owns a WASM model session. Three concurrent sessions can
 // exceed 2.5 GiB during startup, even when the CPU has plenty of cores.
-// Include the parent in the budget and keep unknown devices single-threaded.
+// Limit simultaneous model copies and keep unknown devices single-threaded.
 export function cpuWorkerCount({ hardwareConcurrency: cores, deviceMemory: memory }) {
   if (memory >= 16 && cores >= 12) return 5;
   if (memory >= 16 && cores >= 8) return 3;
@@ -134,7 +131,7 @@ export function cpuWorkerCount({ hardwareConcurrency: cores, deviceMemory: memor
 
 // Loading a second model costs more than it saves on short searches.
 export function largePassageBatch(texts) {
-  return texts.length >= 48 || (texts.length >= 24 && texts.reduce((n, t) => n + t.length, 0) >= 24000);
+  return texts.length >= 48 || (texts.length >= 12 && texts.reduce((n, t) => n + Math.min(t.length, 2048), 0) >= 12000);
 }
 
 // Quantized ONNX inference depends on batch companions. Match compute.mjs's
