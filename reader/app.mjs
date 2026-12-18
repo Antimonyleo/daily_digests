@@ -576,6 +576,21 @@ export function feedFreshness(generatedAt, now = Date.now()) {
   return { level: "fresh", hours, message: "" };
 }
 
+export function renderResearchTopics(rows, topics = []) {
+  const list = rows.map(({ name, matched, shown, topSources }) => {
+    const index = topics.findIndex(t => t.name === name);
+    const edit = index < 0 ? "" : `<a href="#/settings?focus=${index}" aria-label="Edit focus for ${esc(name)}">Edit focus</a>`;
+    const counts = matched ? `${esc(matched)} passed · ${esc(shown)} shown` : "No papers passed the filter";
+    const sources = Array.isArray(topSources) && topSources.filter(Array.isArray).map(([source, count]) => `${esc(source)} (${esc(count)})`).join(", ");
+    return `<li><div class="topic-heading"><strong>${esc(name)}</strong>${edit}</div>
+      ${counts}${sources ? `<span>Top sources · ${sources}</span>` : ""}</li>`;
+  });
+  return `<section class="source-coverage research-topics" aria-label="Research by topic">
+    <h3 class="about-heading">Research by topic</h3>
+    <p>Papers that passed the relevance filter, grouped by primary topic.</p>
+    <ul>${list.join("")}</ul></section>`;
+}
+
 export function renderRelatedResearch(rows = []) {
   const links = rows.filter((r) => r?.related?.title && safeUrl(r.related.url) !== "#");
   if (!links.length) return "";
@@ -739,7 +754,7 @@ async function render() {
   try {
     if (route.page === "digest") await renderDigestPage(route);
     else if (route.page === "saved") await renderSavedPage(route);
-    else if (route.page === "settings") await renderSettingsPage();
+    else if (route.page === "settings") await renderSettingsPage(route.params.focus);
     else if (route.page === "brew") await renderBrewPage(route);
     else if (route.page === "study") await renderStudyPage();
     else { desk.innerHTML = `<main class="wrap" id="page-content" tabindex="-1"><div class="card"><h1>Page not found</h1><p><a class="btn" href="#/">Today’s digest</a></p></div></main>`; }
@@ -858,9 +873,7 @@ async function renderDigestPage(route) {
         <a href="#/study">Review useful research picks per digest</a>
         <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Must read to Not for me, and <kbd>s</kbd> saves it.</p><p>A low rating on its own teaches DailyDigest to show fewer papers on similar topics. If the topic still fits and you’ve seen the paper before, choose “Not new to me” to record that reason.</p><p>Useful counts Must read and Relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
       </aside>
-      ${digest?.researchByTopic?.length ? `<section class="source-coverage" aria-label="Research by topic"><h3 class="about-heading">Research by topic</h3>
-        <p>Papers that passed the relevance filter, grouped by primary topic.</p>
-        <ul>${digest.researchByTopic.map((t) => `<li>${esc(t.name)} · ${t.matched ? `${esc(t.matched)} passed · ${esc(t.shown)} shown` : "No papers passed the filter"}</li>`).join("")}</ul></section>`
+      ${digest?.researchByTopic?.length ? renderResearchTopics(digest.researchByTopic, app.profile?.topics)
         : perTopic.length ? `<section class="source-coverage" aria-label="Your interests"><h3 class="about-heading">Your interests · ${perTopic.length} configured</h3><ul>${perTopic.map((t) => `<li>${esc(t.name)} · ${t.n} selected</li>`).join("")}</ul></section>` : ""}
       <section id="source-details" class="source-coverage" aria-label="Source coverage and freshness" tabindex="-1"><h3 class="about-heading">Latest source check</h3>
         ${digest?.sourceCheck?.length ? `<p>${coverage.responded} of ${digest.sourceCheck.length} sources responded${coverage.notice ? ` · ${coverage.notice}` : ""}.</p>
@@ -1645,7 +1658,25 @@ function settingsRow(id, title, value, tooltip, body, { open = false, cls = "set
 const helpFor = (html, title = "") => `<details class="settings-help"><summary${title ? ` title="${esc(title)}"` : ""}>Help &amp; details</summary>${html}</details>`;
 const HELP_ICON = '<svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"></circle><path d="M7.8 7.5a2.3 2.3 0 0 1 4.5.5c0 1.7-2.3 1.8-2.3 3.4M10 13.3v1"></path></svg>';
 
-async function renderSettingsPage() {
+// Editable starting points. No topic expansion or search terms are added on load.
+const SOFT_MATTER_EXAMPLES = [
+  ["Colloids and polymers", "colloids, gels, emulsions, polymer networks, rheology"],
+  ["Flow and jamming", "How do colloidal gels and concentrated suspensions flow, jam and yield under shear?"],
+  ["Liquid crystals", "Orientational order, defects and phase transitions in nematic liquid crystals."],
+  ["Active matter", "Collective motion and phase separation in active matter and self-propelled particles."],
+  ["Hydrogels and elastomers", "Mechanical properties and swelling of crosslinked polymer networks, elastomers and hydrogels."],
+  ["Biomolecular condensates", "Phase separation of biomolecules, coacervation and the material properties of protein condensates."],
+];
+
+export function focusExamples(row) {
+  if (row.name.trim().toLowerCase() !== "soft matter") return "";
+  return `<select data-focus-example aria-label="Try a Soft matter focus"${row.description ? " hidden" : ""}>
+    <option value="">Try a Soft matter example…</option>
+    ${SOFT_MATTER_EXAMPLES.map(([label, text]) => `<option value="${esc(text)}">${esc(label)}</option>`).join("")}
+  </select>`;
+}
+
+async function renderSettingsPage(focusIndex) {
   const saved = await app.services.getProfile();
   const firstUse = !saved;
   const imported = app.importedInterests;
@@ -1764,7 +1795,8 @@ async function renderSettingsPage() {
           <summary>Other names &amp; focus (optional)</summary>
           <label>Other names, one per line<textarea data-interest-aliases rows="2" maxlength="500" aria-label="Other names, one per line, topic ${i + 1}" placeholder="e.g. quantum error correction&#10;QEC">${esc(r.aliases)}</textarea></label>
           <label>Topic focus<textarea data-interest-description rows="2" maxlength="600" placeholder="Which methods or questions matter to you?">${esc(r.description || "")}</textarea></label>
-          <p class="hint">Other names can expand searches. Focus guides matching on this device.</p>
+          <div class="focus-examples">${focusExamples(r)}</div>
+          <p class="hint">Use a question or a few terms for local matching. Other names can go to PubMed, OpenAlex and enabled funding searches.</p>
         </details>
         <button class="interest-remove-button" data-interest-remove type="button" aria-label="Remove research topic ${i + 1}">Remove topic</button>
       </div>
@@ -1778,6 +1810,18 @@ async function renderSettingsPage() {
   }
   renderRows();
   const rowOf = (el) => Number(el.closest("[data-row]")?.dataset.row);
+  function editTopic(i, focus = false) {
+    const r = rows[i];
+    r.snapshot = { name: r.name, aliases: r.aliases, description: r.description };
+    r.editing = true;
+    renderRows({ row: i, sel: "[data-interest-name]" });
+    if (focus) {
+      const field = $(`[data-row="${i}"] [data-interest-description]`, rowsEl);
+      field.closest("details").open = true;
+      field.focus();
+      field.scrollIntoView({ block: "center" });
+    }
+  }
   const spellTimers = new Map(), spellCache = new Map();
   let lastSpellAt = 0;
   rows.forEach((r) => { r.checked = r.name.trim(); }); // loaded topics are never auto-checked
@@ -1806,10 +1850,16 @@ async function renderSettingsPage() {
     const i = rowOf(e.target); const r = rows[i];
     if (e.target.matches("[data-interest-name]")) {
       r.name = e.target.value; r.spelling = null; markDirty();
+      $(".focus-examples", e.target.closest("[data-row]")).innerHTML = focusExamples(r);
       clearTimeout(spellTimers.get(i));
       if (!e.isComposing) spellTimers.set(i, setTimeout(() => checkSpelling(i), 700));
     } else if (e.target.matches("[data-interest-aliases]")) { r.aliases = e.target.value; markDirty(); }
-    else if (e.target.matches("[data-interest-description]")) { r.description = e.target.value; markDirty(); }
+    else if (e.target.matches("[data-interest-description]")) {
+      r.description = e.target.value;
+      const example = $("[data-focus-example]", e.target.closest("[data-row]"));
+      if (example) example.hidden = !!r.description;
+      markDirty();
+    }
     else if (e.target.matches("[data-interest-weight]")) { r.weight = e.target.value === "" ? "" : Number(e.target.value); markDirty(); $("#interest-total").textContent = priorityTotal(rows.map((x) => x.weight)).text; }
   });
   rowsEl.addEventListener("compositionend", (e) => {
@@ -1819,6 +1869,16 @@ async function renderSettingsPage() {
     if (e.target.matches("[data-interest-name]")) { const i = rowOf(e.target); clearTimeout(spellTimers.get(i)); checkSpelling(i); }
   });
   rowsEl.addEventListener("change", (e) => {
+    if (e.target.matches("[data-focus-example]") && e.target.value) {
+      const field = $("[data-interest-description]", e.target.closest("[data-row]"));
+      if (!field.value) {
+        field.value = e.target.value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.focus();
+      }
+      e.target.value = "";
+      return;
+    }
     if (!e.target.matches("[data-interest-weight]")) return;
     const i = rowOf(e.target);
     const next = commitPriority(rows.map((r) => r.weight), i, Number(e.target.value));
@@ -1835,7 +1895,7 @@ async function renderSettingsPage() {
     const i = rowOf(e.target); const r = rows[i]; if (!r) return;
     if (e.target.closest("[data-interest-edit]")) {
       if (r.editing && r.name.trim()) { r.editing = false; renderRows({ row: i, sel: "[data-interest-edit]" }); }
-      else { r.snapshot = { name: r.name, aliases: r.aliases, description: r.description }; r.editing = true; renderRows({ row: i, sel: "[data-interest-name]" }); }
+      else editTopic(i);
     } else if (e.target.closest("[data-interest-remove]")) {
       removed = { row: rows[i], index: i, weights: rows.map((x) => x.weight) };
       rows.splice(i, 1);
@@ -2021,6 +2081,7 @@ async function renderSettingsPage() {
       fail(error.errors?.map((e) => e.message) || [errorText(error)], error.errors?.[0]?.field);
     }
   });
+  if (saved && !imported && /^\d$/.test(focusIndex) && rows[focusIndex]) editTopic(Number(focusIndex), true);
   if (imported || (draft && firstUse)) markDirty();
   addPip(localToday(Date.now(), app.profile?.timeZone));
 }

@@ -748,8 +748,8 @@ const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract
 // has a way in, so only look beyond the selection for the remaining topics.
 export function researchByTopic(facets, pickable, qualified, picks, { minTopicRelevance: floor, maxPreprintFrac }) {
   const names = Object.keys(facets || {});
-  if (names.length < 2 || !picks.length) return [];
-  const rows = new Map(names.map((name) => [name, { name, matched: 0, shown: 0 }]));
+  if (!names.length || !picks.length) return [];
+  const rows = new Map(names.map((name) => [name, { name, matched: 0, shown: 0, sources: new Map() }]));
   const covered = new Set(qualified.filter((c) => c.section === "research").map((c) => c.attribution.primary));
   for (const c of picks) {
     const row = rows.get(c.attribution.primary);
@@ -759,6 +759,8 @@ export function researchByTopic(facets, pickable, qualified, picks, { minTopicRe
     const row = rows.get(c.attribution.primary);
     if (!row || c.section !== "research") continue;
     row.matched++;
+    if (c.source) row.sources.set(c.source, (row.sources.get(c.source) || 0) + 1);
+    if (names.length === 1) continue;
     if (row.related || covered.has(row.name) || c.facts.low_impact || c.facts.bucket === "unknown_journal") continue;
     if (c.facts.preprint && maxPreprintFrac <= 0) continue;
     if (!(c.attribution.primaryScore >= floor && c.feature.topic - (c.feature.negative || 0) >= floor)) continue;
@@ -769,7 +771,10 @@ export function researchByTopic(facets, pickable, qualified, picks, { minTopicRe
       row.related = { title: c.item.title, url, source: c.source, preprint: !!c.facts.preprint, term: support.term };
     }
   }
-  return [...rows.values()];
+  return [...rows.values()].map(({ sources, ...row }) => ({
+    ...row, topSources: [...sources].sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([source, n]) => [displaySourceName(source), n]),
+  }));
 }
 
 // feed: {items, groups}; reader: {profileMatrix, staticRows, facets, negAxes,

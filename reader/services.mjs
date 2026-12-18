@@ -54,7 +54,7 @@
 //   items: DigestItem[], funnel: {window_days, recent, after_filters, after_quality_gate},
 //   sourceCheck: [{source, status: "ok"|"failed"|"stale", newest (ISO|null)}],
 //   feedGeneratedAt: ISO|null, overflow?: OverflowItem[], notShown?: object[],
-//   researchByTopic?: {name, matched, shown, related?: {title, url, source, preprint, term}}[]}
+//   researchByTopic?: {name, matched, shown, topSources?: [string, number][], related?: {title, url, source, preprint, term}}[]}
 // OverflowItem = {key, title, url, venue, section, grade, pinned: boolean}
 //
 // Errors: methods reject with an Error whose `.kind` is one of

@@ -989,6 +989,8 @@ html:is([data-page="digest"]) .learning-summary.source-coverage { padding: 8px 1
 html:is([data-page="digest"]) .source-coverage summary { cursor: pointer; color: var(--accent-strong); }
 html:is([data-page="digest"]) .source-coverage ul { margin: 10px 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
 html:is([data-page="digest"]) .source-coverage li { padding: 8px 0; border-top: 1px solid var(--border-soft); overflow-wrap: anywhere; }
+.research-topics .topic-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.research-topics li span { font-size: 13px; margin-top: 3px; }
 html:is([data-page="digest"]) .source-coverage li span { display: block; color: var(--muted); }
 html:is([data-page="digest"],[data-page="saved"]) .wrap { max-width: 1040px; padding: 24px 16px 80px; }
 html:is([data-page="digest"]) h1 { font-size: 30px; line-height: 1.15; letter-spacing: -.02em; font-weight: 650; }
@@ -1536,6 +1538,7 @@ html:is([data-page="settings"]) .settings-refined .interest-heading:has(.interes
 html:is([data-page="settings"]) .settings-refined #interest-editor.single-topic :is(.interest-list-head, .interest-weight-label, #priority-options, .priority-control) { display: none; }
 html:is([data-page="settings"]) .settings-refined #interest-editor.single-topic .interest-heading { grid-template-columns: minmax(0, 1fr) 48px; gap: 12px; }
 html:is([data-page="settings"]) .settings-refined #interest-editor.single-topic .interest-heading > button { grid-column: 2; }
+.focus-examples select { max-width: 100%; margin-top: 6px; }
 html:is([data-page="settings"]) .settings-refined .interest-edit-panel { padding: 4px 0 16px; }
 html:is([data-page="settings"]) .settings-refined .interest-edit-panel details { margin-top: 0; }
 html:is([data-page="settings"]) .settings-refined .interest-edit-panel summary { font-size: 14px; min-height: 36px; padding: 7px 0; }

@@ -102,7 +102,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Reading-progress bar `Digest reading progress`, `N% of digest read`. (D:505-508, 981-1013)
 - [x] Contents nav `In this digest`: section tabs `{Title} <span>{n}</span>` with aria-current; a tab opens and focuses its section. (D:539-552)
 - [x] Past digests: `Previous` (rel=prev, `Previous digest`) and select `Choose digest date` with `Mon D · Today` labels; a missing id shows `That digest is no longer saved. Showing today’s reading desk.` (D:544-548; browser drive)
-- [x] Reader editions with multiple interests show `Research by topic` under `About this digest`. Optional `Explore` links are separate from picks, filters, feedback and reading-mode overflow.
+- [x] Current editions show `Research by topic`, up to three leading sources by passed paper count, and `Edit focus` for current interests under `About this digest`. Soft matter examples fill an empty draft only on request. Optional `Explore` links are separate from picks, filters, feedback and reading-mode overflow.
 - [x] Search `Search this digest` (text plus every DOI form); chips `All` / `Top picks` / `Unrated`; `All topics` with primary topic counts beside search, `Sources` with `Published journals` / `Preprints` / `AI / CS`; `{shown} of {total}`; URL state q/topic/source/status; `No items match this view.` (D:553-574; `itemMatches` and `doiFromQuery` tests)
 - [x] Unrated keeps a rated card until `Done rating`. (D:1405; browser drive)
 - [x] Top picks: about 30% of each section by score, minimum 1, set by the real services as by the demo.
@@ -117,7 +117,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ### About this digest (D:838-958)
 - [x] Summary `About this digest · {Extractive (local, no AI)|…} · personalization and diagnostics`.
 - [x] `Your feedback`: `Rate a paper to help shape future digests.` / learning message; `{u} useful of {r} rated picks in this digest · {n} unrated.`; link `Review useful research picks per digest`; `What the feedback means` with the keyboard and usefulness paragraphs. (`usefulnessLine` and `learningMessage` tests)
-- [~] Older editions and single-topic editions keep `Your interests · N configured`. `All topics` lists selected counts across sections. Per-search status (`Searched: q`, provider notices, `Not selected: …`) needs searches.mjs results.
+- [~] Older editions without research counts keep `Your interests · N configured`. `All topics` lists selected counts across sections. Per-search status (`Searched: q`, provider notices, `Not selected: …`) needs searches.mjs results.
 - [~] `Latest source check` shows returned item counts, empty searches, limited results, unavailable sources, earlier copies, the number of unique OpenAlex author matches and collection times. The 24-hour warning uses the oldest available collection time. Older feeds fall back to the build time. Per-name explanations and the newest publication date for each source remain absent.
 - [~] Personalization pills `Relevant` / `Not for me` / `Ratings toward preference ranking {n} of 30 needed` and `#ranking-message`. Not yet: `Check calibration` (needs a calibration port).
 - [x] `Today’s source mix`, top 6. (`sourceMix` test)

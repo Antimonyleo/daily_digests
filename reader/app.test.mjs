@@ -8,7 +8,7 @@ import {
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
   backupReminderDue, backupReminderText, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
   daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
-  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, pipMarkup, opportunityProfileForm,
+  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, renderResearchTopics, focusExamples, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
 import { runBrew, loadDemoFeed, withSections } from "./worker.mjs";
 import { createDemoServices } from "./demo-services.mjs";
@@ -647,4 +647,26 @@ test("related research is optional, escaped and separate from the rated cards", 
   assert.match(html, /mRNA/);
   assert.doesNotMatch(html, /data-item-id|<script>/);
   assert.equal(renderRelatedResearch([{ name: "RNA", related: { ...related, url: "javascript:bad" } }]), "");
+});
+
+test("research topics link to the current editor without exposing the name in the route", () => {
+  const topics = [{ name: "A" }, { name: "Soft matter" }];
+  const html = renderResearchTopics([
+    { name: "Soft matter", matched: 4, shown: 0, topSources: [["A & B", 3], ["<script>", 1]] },
+    { name: "Old interest", matched: 0, shown: 0 },
+  ], topics);
+  assert.match(html, /A &amp; B \(3\)/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /href="#\/settings\?focus=1"/);
+  assert.equal(html.match(/href=/g).length, 1);
+  assert.match(html, /No papers passed/);
+  assert.doesNotMatch(renderResearchTopics([{ name: "A", matched: 1, shown: 1 }], topics), /Top sources/);
+});
+
+test("Soft matter examples require a choice and leave existing focus text alone", () => {
+  const row = { name: " Soft Matter ", description: "" };
+  assert.match(focusExamples(row), /<option value="">Try a Soft matter example/);
+  assert.match(focusExamples(row), /colloids, gels, emulsions, polymer networks, rheology/);
+  assert.match(focusExamples({ ...row, description: "My question" }), /<select [^>]+hidden>/);
+  assert.equal(focusExamples({ name: "Condensed matter" }), "");
 });

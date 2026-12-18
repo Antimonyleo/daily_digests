@@ -326,3 +326,14 @@ test("research by topic counts the edition and only suggests a supported match o
   assert.equal(researchByTopic(facets, [preprint], [selected], [selected], disabled)[3].related, undefined);
   assert.deepEqual(researchByTopic(facets, pool, [], [], SELECT_DEFAULTS), []);
 });
+
+test("topic counts show the biggest research sources after filtering, including for a single interest", () => {
+  const item = (source, section = "research") => ({ section, source, attribution: { primary: "Physics" } });
+  const paper = item("Journal A");
+  const pool = [paper, item("Journal B"), item("Journal B"), item("Journal C"), item("Journal D"), item("Meetings", "events")];
+  const [row] = researchByTopic({ Physics: {} }, pool, [paper], [paper], SELECT_DEFAULTS);
+  assert.equal(row.matched, 5);
+  assert.equal(row.shown, 1);
+  assert.deepEqual(row.topSources, [["Journal B", 2], ["Journal A", 1], ["Journal C", 1]]);
+  assert.equal(row.related, undefined);
+});
