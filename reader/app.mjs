@@ -381,8 +381,11 @@ const EMPTY_SECTION_NOTES = {
   opportunities: "No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.",
   events: "No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.",
 };
+function sectionToggle(title, count) {
+  return `<summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(title)}</span><span class="section-toggle-side"><span class="section-count">${count}</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary>`;
+}
 export function renderEmptySection(key) {
-  return `<details class="section-block empty-section" data-section="${key}"><summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(sectionTitle(key))}</span><span class="section-toggle-side"><span class="section-count">0</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary><div class="empty-section-note">${EMPTY_SECTION_NOTES[key]}</div></details>`;
+  return `<details class="section-block empty-section" data-section="${key}">${sectionToggle(sectionTitle(key), 0)}<div class="empty-section-note">${EMPTY_SECTION_NOTES[key]}</div></details>`;
 }
 // The brew's ingest step names enabled deadline sections with no records today (run.html.j2).
 export function emptyDeadlineNote(sections = []) {
@@ -466,11 +469,15 @@ function articleFigure(item) {
 </details>`;
 }
 
+function shortAuthors(authors) {
+  const names = String(authors || "").split(/;\s*/).filter(Boolean);
+  return names.length > 2 ? `${names[0]} et al.` : names.join(" and ");
+}
+
 export function renderItem(item, { todayId } = {}) {
   const research = item.section === "research";
   const date = item.publishedAt ? item.publishedAt.slice(0, 10) : "";
-  const authorsShort = String(item.authors || "").split(/;\s*/).filter(Boolean);
-  const byline = item.byline || (authorsShort.length > 2 ? `${authorsShort[0]} et al.` : authorsShort.join(" and "));
+  const byline = item.byline || shortAuthors(item.authors);
   const s = item.summary || {};
   const typeLabel = item.typeLabel ? `<span class="type-label">${esc(item.typeLabel)}</span>` : "";
   const pub = item.publicationLabel && item.publicationLabel !== "Publication" ? `<span class="publication-label">${esc(item.publicationLabel)}</span>` : "";
@@ -507,8 +514,8 @@ export function renderItem(item, { todayId } = {}) {
   const deadlineSection = DEADLINE_SECTIONS.has(item.section);
   return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}"${deadlineSection ? ` data-known="${!!item.known}" data-interested="${!!item.interested}"` : ""}>
     <div class="item-main">
-      <div class="item-head"><div class="item-heading">${typeLabel}${kicker}
-        <a class="title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a></div></div>
+      <div class="item-heading">${typeLabel}${kicker}
+        <a class="title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a></div>
       <div class="item-copy">
         <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || showDate ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && showDate ? " | " : ""}${showDate ? `${listing ? "Posted " : ""}<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div>
         ${versionLinks(item)}${opportunityFacts(item)}${noTopic}</div>
@@ -591,11 +598,11 @@ export function renderSavedCard(item) {
     item.publishedAt ? `Published <time datetime="${esc(item.publishedAt.slice(0, 10))}">${esc(dateLabel(item.publishedAt))}</time>` : "",
     item.savedAt ? `Saved ${esc(new Date(item.savedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }))}` : ""]
     .filter(Boolean).join(" · ");
-  const authors = String(item.authors || "").split(/;\s*/).filter(Boolean);
+  const authors = shortAuthors(item.authors);
   return `<article class="saved-card" data-item-id="${esc(item.key)}" data-current-grade="${item.grade ?? ""}" data-saved-state="saved">
     <div class="saved-content">
       <a class="saved-title" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a>
-      ${authors.length ? `<div class="saved-meta authors">${esc(authors.length > 2 ? `${authors[0]} et al.` : authors.join(" and "))}</div>` : ""}
+      ${authors ? `<div class="saved-meta authors">${esc(authors)}</div>` : ""}
       <div class="saved-meta">${meta}</div>
       ${s.keyFinding ? `<div class="summary-primary"><div class="summary-label">Key finding</div><div class="summary-text">${esc(s.keyFinding)}</div></div>` : ""}
       ${s.keyFinding && s.whyRead ? `<div class="reading-context-field" data-summary-label="Why read"><div class="summary-label">Why read</div><div class="summary-text">${esc(s.whyRead)}</div></div>` : ""}
@@ -803,8 +810,8 @@ async function renderDigestPage(route) {
     ${renderComingDeadlines(coming)}
     ${emptyState}
     ${sections.map((s, i) => `<details class="section-block" id="section-${s.key}" data-section="${s.key}"${i === 0 ? " open" : ""}>
-      <summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(s.title)}</span><span class="section-toggle-side"><span class="section-count">${s.items.length}</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary>
-      <div class="section-tools"><button class="copy-for-ai btn" type="button" data-ai-scope="section" title="Copy the items shown in this section as one prompt for an AI assistant">Copy section for AI</button><span class="sr-only" role="status"></span></div>
+      ${sectionToggle(s.title, s.items.length)}
+      <div class="section-tools"><button class="copy-for-ai btn" type="button" data-ai-scope="section" aria-label="Copy for AI · ${esc(s.title)}" title="Copy the visible items in this section as one prompt">Copy for AI</button><span class="sr-only" role="status"></span></div>
       ${s.items.map((it) => renderItem(it, { todayId })).join("")}
     </details>`).join("")}
     ${emptyDeadline.map(renderEmptySection).join("")}
@@ -927,7 +934,8 @@ function wireDigestPage(route) {
       block.hidden = !!active && !visible;
       if (active && visible) block.open = true;
       const link = $(`[data-section-link="${block.dataset.section}"] span`, root);
-      if (link) link.textContent = active ? visible : $$(".item", block).length;
+      $(".section-count", block).textContent = visible;
+      if (link) link.textContent = visible;
     }
     const total = byKey.size;
     // The old page's filter runs on load too, so it always reads "N of M".
@@ -1032,20 +1040,27 @@ function report(button, message, label) {
   button.resetTimer = setTimeout(() => { button.textContent = button.dataset.label; }, 2500);
 }
 async function copyText(button, text, message, kind) {
-  const holder = button.parentElement;
+  const menu = button.closest(".item-more");
+  const anchor = menu || button;
+  const holder = anchor.parentElement;
+  if (menu) menu.open = false;
+  const feedback = (msg, label) => {
+    if (kind === "prompt") report(button, msg, label);
+    else button.closest(".item, .saved-card").querySelector(".copy-status").textContent = msg;
+  };
   try {
     await navigator.clipboard.writeText(text);
     holder.querySelector(".copy-fallback")?.remove();
-    report(button, message, "Copied");
+    feedback(message, "Copied");
   } catch {
     let fallback = holder.querySelector(".copy-fallback");
     if (!fallback) {
       fallback = document.createElement("textarea"); fallback.className = "copy-fallback"; fallback.readOnly = true;
       fallback.setAttribute("aria-label", kind === "prompt" ? "Prompt to copy" : "Summary to copy");
-      button.after(fallback);
+      anchor.after(fallback);
     }
     fallback.value = text; fallback.focus(); fallback.select();
-    report(button, kind === "prompt" ? "Select and copy the prompt below" : "Select and copy the summary", "Copy below");
+    feedback(kind === "prompt" ? "Select and copy the prompt below" : "Select and copy the summary", "Copy below");
   }
 }
 
@@ -1252,24 +1267,7 @@ function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = 
     if (aiItem) { await copyText(aiItem, await app.services.copyForAI([item], { scope: "item" }), "Prompt copied; paste it into your AI assistant", "prompt"); return; }
     const copy = target.closest(".copy-summary");
     if (copy) {
-      const text = await app.services.copySummary(item);
-      const status = card.querySelector(".copy-status");
-      try {
-        await navigator.clipboard.writeText(text);
-        card.querySelector(".copy-fallback")?.remove();
-        status.textContent = "Summary copied";
-        const menu = copy.closest(".item-more"); if (menu) menu.open = false;
-      } catch {
-        let fallback = card.querySelector(".copy-fallback");
-        if (!fallback) {
-          fallback = document.createElement("textarea"); fallback.className = "copy-fallback"; fallback.readOnly = true;
-          fallback.setAttribute("aria-label", "Summary to copy");
-          const menu = copy.closest(".item-more");
-          if (menu) { menu.open = false; menu.after(fallback); } else copy.after(fallback);
-        }
-        fallback.value = text; fallback.focus(); fallback.select();
-        status.textContent = "Select and copy the summary";
-      }
+      await copyText(copy, await app.services.copySummary(item), "Summary copied", "summary");
       return;
     }
     if (target.closest(".ris-download")) {
