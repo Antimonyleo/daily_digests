@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import {
   brewDigest, catchUpWindow, localDate, fetchedItems, arxivResults, collapseCopies, hideWithCopies,
   hidePreviouslyShown, isSemanticVote, gradeWeight, authorMatch, learnedProfileRow, coverageError,
-  versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport,
+  versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport, researchByTopic,
 } from "./digest.mjs";
 import { stem } from "./stem.mjs";
 import { brewObservations } from "./tea.mjs";
@@ -303,4 +303,26 @@ test("the learned row's weight ramps with topic ratings (append_learned_profile)
   const gamma = 6 / 60;
   assert.ok(Math.abs(norm(learnedProfileRow(votes(6), () => vec, 7)) - gamma * 7 / (1 - gamma)) < 1e-5);
   assert.ok(Math.abs(norm(learnedProfileRow(votes(30), () => vec, 7)) - 0.25 * 7 / 0.75) < 1e-5);
+});
+
+test("research by topic counts the edition and only suggests a supported match outside the full selection", () => {
+  const paper = (topic, title, overrides = {}) => ({
+    section: "research", source: "Journal", item: { title, url: "https://example.org/p" },
+    facts: { bucket: "published_journal" }, attribution: { primary: topic, primaryScore: 0.72 },
+    feature: { topic: 0.7 }, ...overrides,
+  });
+  const facets = { Physics: {}, Chemistry: {}, Energy: { aliases: ["solar cells"] }, Biology: {} };
+  const selected = paper("Physics", "Physics"), overflow = paper("Chemistry", "Chemistry");
+  const pool = [selected, overflow, paper("Energy", "A window coating"), paper("Energy", "Energy", { facts: { low_impact: true } }),
+    paper("Energy", "Energy", { feature: { topic: 0.7, negative: 0.1 } }),
+    paper("Energy", "New solar cells"), paper("Energy", "Other solar cells"), paper("Biology", "Biology", { section: "events" })];
+  const rows = researchByTopic(facets, pool, [selected, overflow], [selected], SELECT_DEFAULTS);
+  assert.deepEqual(rows.map(({ name, matched, shown }) => [name, matched, shown]),
+    [["Physics", 1, 1], ["Chemistry", 1, 0], ["Energy", 5, 0], ["Biology", 0, 0]]);
+  assert.deepEqual(rows.filter((r) => r.related).map((r) => r.related.title), ["New solar cells"]);
+  assert.equal(rows[2].related.term, "solar cells");
+  const preprint = paper("Biology", "Biology", { facts: { preprint: true } });
+  const disabled = { minTopicRelevance: 0.65, maxPreprintFrac: 0 };
+  assert.equal(researchByTopic(facets, [preprint], [selected], [selected], disabled)[3].related, undefined);
+  assert.deepEqual(researchByTopic(facets, pool, [], [], SELECT_DEFAULTS), []);
 });

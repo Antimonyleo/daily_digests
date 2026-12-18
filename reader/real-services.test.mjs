@@ -255,6 +255,8 @@ test("digest extras and the old site import offer", async () => {
   const { digestId } = await s.brew({ mode: "minimal" });
   const extras = await store.getValue(DIGEST_EXTRAS(digestId));
   assert.equal(extras.feedGeneratedAt, golden.feed.generated_at);
+  assert.ok(Array.isArray(extras.researchByTopic));
+  assert.deepEqual((await s.getDigest(digestId)).researchByTopic, extras.researchByTopic);
   assert.equal(typeof extras.summarizer, "string");
 });
 

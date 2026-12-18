@@ -8,7 +8,7 @@ import {
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
   backupReminderDue, backupReminderText, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
   daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
-  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, pipMarkup, opportunityProfileForm,
+  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
 import { runBrew, loadDemoFeed, withSections } from "./worker.mjs";
 import { createDemoServices } from "./demo-services.mjs";
@@ -635,4 +635,16 @@ test("portable saved reading covers every page and limits RIS to papers", async 
   assert.match(ris.text, /Paper 51/);
   rows.splice(1);
   await assert.rejects(portableExport(s, "saved", "ris"), /No saved research papers/);
+});
+
+test("related research is optional, escaped and separate from the rated cards", () => {
+  assert.equal(renderRelatedResearch([{ name: "RNA" }]), "");
+  const related = { url: "https://example.org/p", term: "mRNA", title: "<script>", source: "A & B", preprint: true };
+  const html = renderRelatedResearch([{ name: "RNA & DNA", related }]);
+  assert.match(html, /RNA &amp; DNA/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /Preprint/);
+  assert.match(html, /mRNA/);
+  assert.doesNotMatch(html, /data-item-id|<script>/);
+  assert.equal(renderRelatedResearch([{ name: "RNA", related: { ...related, url: "javascript:bad" } }]), "");
 });

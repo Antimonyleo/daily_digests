@@ -861,6 +861,10 @@ html:is([data-page="digest"]) .overflow-shelf summary {
     display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
     padding: 9px 0; cursor: pointer; font-weight: 760; color: var(--text);
   }
+#related-research { overflow-wrap: anywhere; }
+#related-research summary::after { content: "+"; }
+#related-research[open] summary::after { content: "−"; }
+#related-research a { font-size: 15px; font-weight: 650; }
 html:is([data-page="digest"]) .overflow-hint { color: var(--muted); font-size: 12px; font-weight: 500; }
 html:is([data-page="digest"]) .overflow-note { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 4px 0 10px; }
 html:is([data-page="digest"]) .overflow-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 7px; }

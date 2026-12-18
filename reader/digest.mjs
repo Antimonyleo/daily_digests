@@ -744,6 +744,34 @@ export function opportunityRelevance(scored, byId, query, { negAxes = [], negWei
 
 const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract.trim()}` : it.title.trim());
 
+// Describe the original selection. A topic already on the reading-mode shelf
+// has a way in, so only look beyond the selection for the remaining topics.
+export function researchByTopic(facets, pickable, qualified, picks, { minTopicRelevance: floor, maxPreprintFrac }) {
+  const names = Object.keys(facets || {});
+  if (names.length < 2 || !picks.length) return [];
+  const rows = new Map(names.map((name) => [name, { name, matched: 0, shown: 0 }]));
+  const covered = new Set(qualified.filter((c) => c.section === "research").map((c) => c.attribution.primary));
+  for (const c of picks) {
+    const row = rows.get(c.attribution.primary);
+    if (row && c.section === "research") row.shown++;
+  }
+  for (const c of pickable) {
+    const row = rows.get(c.attribution.primary);
+    if (!row || c.section !== "research") continue;
+    row.matched++;
+    if (row.related || covered.has(row.name) || c.facts.low_impact || c.facts.bucket === "unknown_journal") continue;
+    if (c.facts.preprint && maxPreprintFrac <= 0) continue;
+    if (!(c.attribution.primaryScore >= floor && c.feature.topic - (c.feature.negative || 0) >= floor)) continue;
+    const url = safeUrl(c.item.url);
+    if (url === "#" || !c.item.title) continue;
+    const support = topicSupport(c.item, row.name, facets[row.name]?.aliases);
+    if (support.status === "text_supported") {
+      row.related = { title: c.item.title, url, source: c.source, preprint: !!c.facts.preprint, term: support.term };
+    }
+  }
+  return [...rows.values()];
+}
+
 // feed: {items, groups}; reader: {profileMatrix, staticRows, facets, negAxes,
 // negWeights, downweight, authors, settings}; history: {votes, known, shown,
 // carryover, facetHistory}; vectorOf(key, record) -> Float32Array | null;
@@ -877,6 +905,7 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const emptyDeadlineSections = deadlineOn
     ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }).empty : [];
   return { picks, overflow, notShown, coverage, emptyDeadlineSections, appOnlySources: appOnlySources(feed, settings),
+    researchByTopic: researchByTopic(readerProfile?.canonical_facets, pickable, qualified, picks, settings),
     funnel, consumedPins: [...evaluated],
     candidates: items.map((it) => it.key),
     scored: ranked.map((r) => ({ key: r.item.key, score: r.score, topic: r.topic, negative: r.negative,

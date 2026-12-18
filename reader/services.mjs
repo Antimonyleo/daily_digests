@@ -53,7 +53,8 @@
 // Digest = {id: "YYYY-MM-DD", brewedAt (ms), mode, summarizer: string,
 //   items: DigestItem[], funnel: {window_days, recent, after_filters, after_quality_gate},
 //   sourceCheck: [{source, status: "ok"|"failed"|"stale", newest (ISO|null)}],
-//   feedGeneratedAt: ISO|null, overflow?: OverflowItem[], notShown?: {shown, considered, top: [{title, source, score}]}}
+//   feedGeneratedAt: ISO|null, overflow?: OverflowItem[], notShown?: object[],
+//   researchByTopic?: {name, matched, shown, related?: {title, url, source, preprint, term}}[]}
 // OverflowItem = {key, title, url, venue, section, grade, pinned: boolean}
 //
 // Errors: methods reject with an Error whose `.kind` is one of
@@ -226,7 +227,7 @@ export function parseConnectLink(hash) {
 }
 
 // The store's kv entry for what a digest page shows besides its picks:
-// {summarizer, sourceCheck, feedGeneratedAt, overflow?, notShown?} (worker.mjs writes it).
+// {summarizer, sourceCheck, feedGeneratedAt, overflow?, notShown?, researchByTopic?} (worker.mjs writes it).
 export const DIGEST_EXTRAS = (id) => `digest:${id}`;
 
 // Hooks for modules other agents own (linked backup, recovery tools, PWA and

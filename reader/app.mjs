@@ -576,6 +576,20 @@ export function feedFreshness(generatedAt, now = Date.now()) {
   return { level: "fresh", hours, message: "" };
 }
 
+export function renderRelatedResearch(rows = []) {
+  const links = rows.filter((r) => r?.related?.title && safeUrl(r.related.url) !== "#");
+  if (!links.length) return "";
+  const label = links.length === 1 ? links[0].name : `${links.length} more topics`;
+  return `<details class="overflow-shelf" id="related-research">
+    <summary>Explore ${esc(label)}</summary>
+    <p class="overflow-note">Beyond this edition’s picks · Topic words appear in the title or abstract.</p>
+    <ul class="overflow-list">${links.map(({ name, related: r }) => `<li>
+      <a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener">${esc(r.title)}</a>
+      <span class="overflow-meta">${[r.preprint && "Preprint", r.source, name, r.term !== name && r.term].filter(Boolean).map(esc).join(" · ")}</span>
+    </li>`).join("")}</ul>
+  </details>`;
+}
+
 // "N more qualified picks didn't fit today's reading mode" (digest_web.html.j2 overflow shelf).
 export function renderOverflow(overflow = []) {
   if (!overflow.length) return "";
@@ -831,6 +845,7 @@ async function renderDigestPage(route) {
     ${emptyDeadline.map(renderEmptySection).join("")}
     <p class="empty filter-empty" id="filter-empty" hidden>No items match this view.</p>
     ${renderOverflow(digest?.overflow || [])}
+    ${renderRelatedResearch(digest?.researchByTopic)}
     <div class="footer">${coverage.notice ? `Latest source check · ${coverage.notice}. <a href="#source-details" id="see-coverage">See source coverage</a> ` : ""}Your reading history and ratings are saved locally.</div>
   </section>
   ${app.profile?.name ? "" : `<form class="name-prompt" id="name-prompt"><label for="name-prompt-input">First name</label> <input id="name-prompt-input" type="text" autocomplete="given-name" placeholder="What should DailyDigest call you?"> <button class="btn" type="submit">Save</button></form>`}
@@ -843,7 +858,10 @@ async function renderDigestPage(route) {
         <a href="#/study">Review useful research picks per digest</a>
         <details><summary>What the feedback means</summary><p>Keyboard: <kbd>j</kbd> and <kbd>k</kbd> move between items, <kbd>1</kbd>–<kbd>4</kbd> rate the current item from Must read to Not for me, and <kbd>s</kbd> saves it.</p><p>A low rating on its own teaches DailyDigest to show fewer papers on similar topics. If the topic still fits and you’ve seen the paper before, choose “Not new to me” to record that reason.</p><p>Useful counts Must read and Relevant ratings. Rating doesn’t reorder the digest you’re reading, and an unrated paper counts as unknown, not as a miss.</p></details>
       </aside>
-      ${perTopic.length ? `<section class="source-coverage" aria-label="Your interests"><h3 class="about-heading">Your interests · ${perTopic.length} configured</h3><ul>${perTopic.map((t) => `<li>${esc(t.name)} · ${t.n} selected</li>`).join("")}</ul></section>` : ""}
+      ${digest?.researchByTopic?.length ? `<section class="source-coverage" aria-label="Research by topic"><h3 class="about-heading">Research by topic</h3>
+        <p>Papers that passed the relevance filter, grouped by primary topic.</p>
+        <ul>${digest.researchByTopic.map((t) => `<li>${esc(t.name)} · ${t.matched ? `${esc(t.matched)} passed · ${esc(t.shown)} shown` : "No papers passed the filter"}</li>`).join("")}</ul></section>`
+        : perTopic.length ? `<section class="source-coverage" aria-label="Your interests"><h3 class="about-heading">Your interests · ${perTopic.length} configured</h3><ul>${perTopic.map((t) => `<li>${esc(t.name)} · ${t.n} selected</li>`).join("")}</ul></section>` : ""}
       <section id="source-details" class="source-coverage" aria-label="Source coverage and freshness" tabindex="-1"><h3 class="about-heading">Latest source check</h3>
         ${digest?.sourceCheck?.length ? `<p>${coverage.responded} of ${digest.sourceCheck.length} sources responded${coverage.notice ? ` · ${coverage.notice}` : ""}.</p>
           <p class="source-check-time">Checked <time datetime="${esc(new Date(digest.brewedAt).toISOString())}">${esc(new Date(digest.brewedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>${digest.feedGeneratedAt ? ` · Oldest public feed update: ${esc(new Date(digest.feedGeneratedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}` : ""}</p>
@@ -951,6 +969,8 @@ function wireDigestPage(route) {
       $(".section-count", block).textContent = visible;
       if (link) link.textContent = visible;
     }
+    const related = $("#related-research", root);
+    if (related) related.hidden = !!active;
     const total = byKey.size;
     // The old page's filter runs on load too, so it always reads "N of M".
     if ($("#filter-count")) $("#filter-count").textContent = `${active ? shown : total} of ${total}`;

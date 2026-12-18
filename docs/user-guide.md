@@ -54,6 +54,10 @@ To refine a broad interest, open **Settings → Edit → Other names & focus**. 
 
 **All topics** next to search shows how many picks in this edition have each primary topic. Some items have no primary topic. Combine a topic with **Sources** or search, then choose **All** to clear the filters.
 
+With several interests, open **About this digest → Research by topic** to compare papers that passed the relevance filter with those shown. These counts cover research only. Each paper counts toward its primary topic.
+
+If a topic is missing from the full research selection, **Explore** may appear below the unfiltered sections. Expand it for one additional link per missing topic with a match in the title or abstract. The match can be a passing mention. These links stay outside the picks and ratings. A paper trimmed only for reading mode still appears with the other qualified picks.
+
 ## Install the local app
 
 ### Mac or Linux: one line

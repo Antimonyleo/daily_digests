@@ -28,7 +28,7 @@ Use the existing local ranking, feedback and source checks.
    fresh browser and a populated one, including duplicates and cancellation.
    Keep full restore separate for history, ratings and settings.
 
-## What to measure next
+## Measurement approach
 
 Use the same recorded responses for computing time and a separate live run
 for network time. For first visits without an earlier edition, compare
@@ -57,7 +57,7 @@ six deadline items in this example. A topic match says nothing about
 eligibility. The three browser engines also exercised import, cancellation,
 merge, re-export and filtering. The full backup was restored separately.
 
-### A research question worth pursuing
+### Effect of describing a broad interest
 
 A single broad interest can receive few papers even with equal priorities.
 We counted the primary assignment of each research candidate before and
@@ -81,9 +81,106 @@ establish better recommendations.
 
 **Decision.** Make Topic focus editable in Settings and leave it blank by
 default. Keep ranking, thresholds, source queries and section sizes unchanged
-for unchanged profiles. A useful next comparison is to replay a week of
-snapshots for several broad and narrow pairs of interests. Review the best
-omitted papers alongside selected ones without showing their rank. If readers
-consistently prefer omitted matches, try an opt-in way to explore those
-papers using the existing scored pool. Count relevant discoveries, displaced
-good papers and added waiting time before changing defaults.
+for unchanged profiles.
+
+## Equal priorities and coverage across days
+
+We replayed 20 fictional two-topic profiles, then combined the two sets of
+ten into ten four-topic profiles to check the final rule. Each topic had
+the same priority, with no descriptions, votes or personal searches. We
+used the local query model, public paper vectors and Usual mode. Each
+profile kept its own history of viewed editions within each sequence.
+
+- December 8–14 used reconstructed daily windows from the December 15
+  snapshot and its retained papers. We excluded future publication and
+  window dates. This cannot establish when the collector first found a paper.
+- December 15, 17 and 18 used three separate releases at their snapshot
+  times, including catch-up after the gap. These dates overlap the same
+  literature. The counts are descriptive and include repeated papers.
+- The research-only replay isolates ranking. It does not measure personal
+  API recall. Thirteen empty runs remain empty in these counts.
+
+| Profiles and input | Runs | All topics in picks | All topics reachable with Explore |
+| --- | ---: | ---: | ---: |
+| Two topics, reconstructed | 140 | 109 | 113 |
+| Two topics, snapshots | 60 | 49 | 52 |
+| Four topics, reconstructed | 70 | 22 | 38 |
+| Four topics, snapshots | 30 | 8 | 17 |
+
+### Where the difference comes from
+
+Across ten dates, Soft matter received 14,263 primary assignments and
+Quantum materials 8,173. Only 16 and 388 respectively cleared the relevance
+filter. The picks split 5 and 116. Assignments mean closest topic, even
+if neither topic is a good fit. Among the two-topic runs, 55 of 400
+topic opportunities had no paper shown.
+
+- In 17 cases even the best individual match fell short of 0.65.
+- In 26 more, an individual match reached 0.65 but no paper cleared
+  the combined threshold. With two equally weighted topic vectors the
+  score is 85% of the stronger match plus 15% of the weaker match.
+  Equal priorities give the same priority bonus. There is also a small
+  history adjustment. Neither guarantees equal scores or counts.
+- In 12 cases papers passed the filter but missed the selection. On
+  December 10 all 12 Health economics matches came from medRxiv. Three
+  higher-ranked cardiovascular papers already filled its source limit.
+
+For four topics, 39 of the 100 missing topic opportunities had no paper
+through the filter. The other 61 were lost later. This makes the remaining
+scored pool especially useful for readers with several interests.
+
+### Changes tested
+
+Holding each day's incoming history fixed, replacing the combined cutoff
+with the strongest individual match took two-topic coverage from 158 to
+164 runs out of 200 and displaced 133 picks. Adding 0.03 to candidates
+for missing topics after the usual filter reached 170 but displaced 24.
+Neither result warrants changing the main list. In the first ten profiles,
+a shuffled review of titles and abstracts with ranks and variants hidden
+flagged two of eight incoming positions as off-topic for Solar cells.
+The papers concerned smart windows and bioplastic production. This was
+an assistant review, with no independent reader ratings.
+
+**Decision.** Keep the original scores and picks. When a topic has no
+paper even in reading-mode overflow, offer at most one additional link
+from the existing filtered pool, in its existing order. Require both the
+primary and combined match to clear the floor and the existing topic
+word check to find support in the title or abstract. Exclude low-impact
+and unknown journals and respect disabled preprints. The link has no
+effect on ratings, viewed history, summaries or future selection.
+It can recur. The 45 link appearances represented 28 distinct papers.
+A mention may be background context. Only reader feedback can establish
+whether the extra papers are useful.
+
+All 300 comparisons preserved the complete scored results and ordered
+picks, including all 2,952 research positions. Explore needs no extra
+requests or model passes. Multi-topic editions retain local counts under
+**About this digest → Research by topic**. Older editions retain their
+previous view. Keep the next quality check small. Compare useful ratings
+for selected and omitted papers with readers before changing ranking.
+
+### Performance check
+
+Alternating between the previous release and this build, five fresh
+Chrome sessions per version replayed the same US requests with 50 ms of
+added delay per Grants.gov detail response. Each session ran a cold Brew
+and a warm refresh. All 20 runs matched the 18 original cards in order,
+including Funding and Events. Every run used 125 recorded requests.
+
+| Median elapsed time | Previous | With Explore |
+| --- | ---: | ---: |
+| Cold Brew | 27.82 s | 27.96 s |
+| Warm Brew | 4.09 s | 3.92 s |
+| Open the saved edition during refresh | 225 ms | 214 ms |
+
+The cold comparison phase, including overlapping source work, still took
+about 25 seconds. Cold p90 was 29.57 and 28.47 seconds, warm p90 was
+4.17 and 4.13 seconds. With five runs the nearest-rank p90 is the slowest
+sample. Treat total cold time as essentially unchanged.
+
+In ten separate paired Node runs on the December 18 feed with 4,871
+records, normalizing rows in a single copy reduced median in-memory load
+time from 234 to 180 ms. Skipping unused normalization when there are no
+negative interests reduced median local digest computation from 188 to
+136 ms including Explore. Each vector, score and ordered pick matched.
+These changes leave model inference and the number of passages untouched.

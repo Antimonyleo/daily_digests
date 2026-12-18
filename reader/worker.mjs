@@ -434,6 +434,7 @@ export async function runReaderBrew(input, progress, deps) {
       return { key, record: strip({ ...item, key }), vec: vec ? Array.from(vec) : null };
     }) : undefined,
     notShown: out.notShown ?? null,
+    researchByTopic: out.researchByTopic,
     // What each card shows beyond its record: other versions, an open copy, the
     // slot it filled, why it was picked and where its topic's words appear.
     cards: Object.fromEntries(picks.map((p) => [p.id ?? p.item.key, {
