@@ -157,6 +157,9 @@ export function doiFromQuery(query) {
 
 const PUBLISHED = new Set(["published_journal", "published_database"]);
 const PREPRINTS = new Set(["arxiv_cs", "arxiv_other", "bio_med_preprint", "preprint_other"]);
+// A pick may match an interest semantically without quoting it on the card.
+const primaryTopic = item => item.interest || item.topic || "";
+
 export function itemMatches(item, { q = "", topic = "", source = "", status = "" } = {}, { doneKeys = new Set() } = {}) {
   if (q) {
     const doi = doiFromQuery(q);
@@ -166,7 +169,7 @@ export function itemMatches(item, { q = "", topic = "", source = "", status = ""
       if (!q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
     }
   }
-  if (topic && item.topic !== topic) return false;
+  if (topic && primaryTopic(item) !== topic) return false;
   const sources = source ? source.split(",") : [];
   if (sources.length && !sources.some((s) => (s === "published" && PUBLISHED.has(item.sourceBucket))
     || (s === "preprints" && PREPRINTS.has(item.sourceBucket)) || (s === "ai-cs" && item.sourceBucket === "arxiv_cs"))) return false;
@@ -497,7 +500,7 @@ export function renderItem(item, { todayId } = {}) {
     : item.plainSummary ? `<div class="summary">${marked(item.findingSegments, item.plainSummary, "finding-term")}</div>` : "";
   const commentaries = item.relatedCommentaries?.length ? `<ul class="related-commentaries" aria-label="Commentary on ${esc(item.title)}">${item.relatedCommentaries.map((c) =>
     `<li><span class="publication-label">${esc(c.publicationLabel)}</span> · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a></li>`).join("")}</ul>` : "";
-  const interest = item.interest ?? item.topic;
+  const interest = primaryTopic(item);
   const noTopic = (research && !item.topic && !item.abstract ? `<p class="topic-support">Title only; fit needs checking</p>` : "")
     + (item.reasonLine && !interest ? `<div class="reason-line">${esc(item.reasonLine)}</div>` : "");
   const abstract = item.abstract
@@ -702,6 +705,8 @@ async function render() {
   lastHash = location.hash;
   const route = parseRoute(location.hash);
   app.route = route;
+  if (app.brewing) $("#brew-activity").hidden = route.page === "brew";
+  else if (route.page === "brew") $("#brew-activity").hidden = true;
   if (!app.profile && !["welcome", "settings", "saved"].includes(route.page)) { go("#/welcome", { replace: true }); return; }
   $("#app-error").hidden = true;
   const desk = $("#desk");
@@ -759,7 +764,11 @@ async function renderDigestPage(route) {
   const sections = SECTION_META.map(([key, title]) => ({ key, title, items: items.filter((it) => it.section === key) }))
     .concat([...new Set(items.map((it) => it.section))].filter((k) => !SECTION_TITLE.has(k)).map((key) => ({ key, title: sectionTitle(key), items: items.filter((it) => it.section === key) })))
     .filter((s) => s.items.length);
-  const topics = [...new Set(items.map((it) => it.topic).filter(Boolean))];
+  const topics = new Map((app.profile?.topics || []).map(t => [t.name, 0]));
+  for (const item of items) {
+    const topic = primaryTopic(item);
+    if (topic) topics.set(topic, (topics.get(topic) || 0) + 1);
+  }
   const coverage = sourceCoverage(digest?.sourceCheck || []);
   const empty = !items.length;
   const emptyState = empty ? (digest
@@ -767,7 +776,7 @@ async function renderDigestPage(route) {
     : `<div class="empty"><p>No digest has been brewed today.</p><p>Use the brew button to fetch fresh sources and watch progress live.</p>${latest && latest !== todayId ? `<p><button class="btn primary" type="button" data-open-digest="${esc(latest)}">Open latest saved digest · ${esc(dateLabel(latest, todayId))}</button></p>` : ""}</div>`) : "";
   const mix = sourceMix(items);
   const useful = usefulnessLine(items);
-  const perTopic = (app.profile?.topics || []).map((t) => ({ name: t.name, n: items.filter((it) => it.topic === t.name).length }));
+  const perTopic = (app.profile?.topics || []).map(({ name }) => ({ name, n: topics.get(name) }));
   $("#desk").innerHTML = `<main class="wrap" id="page-content" tabindex="-1">
   <a class="skip-link" href="#digest-content">Skip to recommendations</a>
   <div class="reading-progress${empty ? " empty" : ""}" id="reading-progress" role="progressbar" aria-label="Digest reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0% of digest read"><div class="reading-progress-fill" id="reading-progress-fill"></div><span class="reading-progress-leaf" id="reading-progress-leaf" aria-hidden="true"></span></div>
@@ -783,7 +792,7 @@ async function renderDigestPage(route) {
       <form class="compact-brew-form" id="header-brew">
         <label class="compact-brew" for="reading-mode-select"><span class="sr-only">Digest size</span>
           <select id="reading-mode-select" name="reading_mode" aria-label="Choose digest size" aria-describedby="reading-mode-hint">${modes.map((m) => `<option value="${m.value}" data-hint="${esc(m.hint)}"${m.value === mode ? " selected" : ""}>${m.label}</option>`).join("")}</select></label>
-        <button class="btn primary" type="submit">Brew</button>
+        <button class="btn primary" type="submit"${app.brewing ? " disabled" : ""}>Brew</button>
       </form>
       <span class="brew-size-hint" id="reading-mode-hint">${esc(modeHint)}</span>
       <a class="btn" href="#/saved">Saved</a>
@@ -793,15 +802,18 @@ async function renderDigestPage(route) {
   <section class="digest-card" id="digest-content" tabindex="-1">
     ${sections.length > 1 ? `<nav class="contents-links" aria-label="In this digest">${sections.map((s, i) => `<a href="#section-${s.key}" data-section-link="${s.key}"${i === 0 ? ' aria-current="true"' : ""}>${esc(({ opportunities: "Funding", events: "Events" })[s.key] || s.title)} <span>${s.items.length}</span></a>`).join("")}</nav>` : ""}
     ${empty ? "" : `<div class="reader-tools" aria-label="Digest filters">
-      <label class="sr-only" for="digest-search">Search this digest</label><input id="digest-search" class="digest-search" type="search" placeholder="Search this digest" autocomplete="off">
+      <div class="digest-lookup">
+        <label class="sr-only" for="digest-search">Search this digest</label><input id="digest-search" class="digest-search" type="search" placeholder="Search digest" autocomplete="off">
+        ${topics.size ? `<select id="topic-filter" aria-label="Filter by primary topic. Counts for this edition."><option value="">All topics</option>${[...topics].map(([name, n]) => `<option value="${esc(name)}"${n ? "" : " disabled"}>${esc(name)} · ${n}</option>`).join("")}</select>` : ""}
+      </div>
       <div class="tool-group" role="group" aria-label="Filter recommendations">
         <button class="filter-chip active" data-filter="all" type="button" aria-pressed="true">All</button>
         <button class="filter-chip" data-filter="priority" data-filter-group="status" data-filter-value="priority" type="button" aria-pressed="false" title="Show the strongest picks from every section">Top picks</button>
         <button class="filter-chip" data-filter="unreviewed" data-filter-group="status" data-filter-value="unreviewed" type="button" aria-pressed="false">Unrated</button>
       </div>
       <div class="reader-tools-side">
-        <details class="more-filters"><summary>Filters</summary>
-          <div class="filter-panel"><label for="topic-filter">Topic</label><select id="topic-filter"${topics.length ? "" : " disabled"}><option value="">${topics.length ? "All topics" : "Topics not recorded"}</option>${topics.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("")}</select>
+        <details class="more-filters"><summary>Sources</summary>
+          <div class="filter-panel">
           <div class="tool-group" role="group" aria-label="Filter by source type">
             <button class="filter-chip" data-filter="published" data-filter-group="source" data-filter-value="published" type="button" aria-pressed="false">Published journals</button>
             <button class="filter-chip" data-filter="preprints" data-filter-group="source" data-filter-value="preprints" type="button" aria-pressed="false">Preprints</button>
@@ -1405,12 +1417,17 @@ async function renderStudyPage() {
 
 // A Brew button starts the brew once: reloading the brew page does not brew again.
 function startBrewRoute(mode) {
+  if (app.brewing) { go("#/brew"); return; }
   const token = Math.random().toString(36).slice(2);
   sessionStorage.setItem("dailydigest-brew-start", token);
   go(routeHash("brew", { params: { mode, start: token } }));
 }
 
 async function renderBrewPage(route) {
+  if (app.brewing) {
+    $("#desk").replaceChildren(app.brewing.page);
+    return;
+  }
   const modes = readingModes(app.profile?.sections);
   const mode = modes.some((m) => m.value === route.params.mode) ? route.params.mode : (app.profile?.readingMode || "usual");
   const list = await app.services.listDigests();
@@ -1439,10 +1456,10 @@ async function renderBrewPage(route) {
   <p>${list.length ? `<a href="#/digest/${esc(list[0].id)}">Read latest saved digest</a>` : `<a href="#/settings">Settings</a>`}</p>
 </div></main>`;
   $("#brew-form").addEventListener("submit", (e) => { e.preventDefault(); runBrew(new FormData(e.target).get("reading_mode")); });
-  $("#retry-button").addEventListener("click", () => runBrew(mode));
+  $("#retry-button").addEventListener("click", () => runBrew(new FormData($("#brew-form")).get("reading_mode")));
   $("#cancel-button").addEventListener("click", () => {
     if (!app.brewing) return;
-    app.brewing.abort();
+    app.brewing.controller.abort();
     $("#cancel-button").textContent = "Stop requested"; $("#cancel-button").disabled = true;
   });
   const token = route.params.start;
@@ -1454,14 +1471,21 @@ async function renderBrewPage(route) {
 
 async function runBrew(mode) {
   if (app.brewing) return;
-  $("#choice-panel").hidden = true; $("#progress-panel").hidden = false;
-  const err = $("#err"); err.hidden = true; $("#retry-button").hidden = true;
-  $("#cancel-button").hidden = false; $("#cancel-button").disabled = false; $("#cancel-button").textContent = "Stop before publishing";
-  $("#brew-title").textContent = "Brewing your digest";
-  $("#progress-panel").dataset.state = "";
-  $("#brew-deadlines").hidden = true;
-  $("#brew-note").hidden = false;
-  const started = performance.now(), time = $("#brew-time");
+  // The reader may leave this page and return while the same worker is running.
+  const page = $("#page-content");
+  const find = selector => $(selector, page);
+  const activity = $("#brew-activity"), status = $("#brew-status"), action = $("#brew-action");
+  activity.hidden = true;
+  action.textContent = "View progress";
+  action.onclick = () => go("#/brew");
+  find("#choice-panel").hidden = true; find("#progress-panel").hidden = false;
+  const err = find("#err"); err.hidden = true; find("#retry-button").hidden = true;
+  find("#cancel-button").hidden = false; find("#cancel-button").disabled = false; find("#cancel-button").textContent = "Stop before publishing";
+  find("#brew-title").textContent = "Brewing your digest";
+  find("#progress-panel").dataset.state = "";
+  find("#brew-deadlines").hidden = true;
+  find("#brew-note").hidden = false;
+  const started = performance.now(), time = find("#brew-time");
   const updateTime = () => {
     const seconds = Math.floor((performance.now() - started) / 1000);
     time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -1472,18 +1496,18 @@ async function runBrew(mode) {
   const onProgress = ({ stage, detail, fraction, emptyDeadlineSections: none }) => {
     const note = emptyDeadlineNote(none);
     if (note) {
-      $("#brew-deadlines").hidden = false;
-      $("#brew-deadlines").textContent = note;
+      find("#brew-deadlines").hidden = false;
+      find("#brew-deadlines").textContent = note;
     }
-    if (detail) $("#detail").textContent = detail;
+    if (detail) status.textContent = find("#detail").textContent = detail;
     shown = Math.max(shown, Math.round((fraction ?? 0) * 100));
-    $("#progress-bar").style.width = `${shown}%`; $("#progress-shell").setAttribute("aria-valuenow", String(shown));
+    find("#progress-bar").style.width = `${shown}%`; find("#progress-shell").setAttribute("aria-valuenow", String(shown));
     if (stage === "done") setStatus("Digest ready");
   };
   setStatus("Brewing…");
   onProgress({ detail: "Starting…" });
   const controller = new AbortController();
-  app.brewing = controller;
+  app.brewing = { controller, page };
   app.updates?.refresh();
   try {
     if (navigator.onLine === false) throw Object.assign(new Error("You’re offline. Your saved digests are still here; brew again when you’re back online."), { kind: "offline" });
@@ -1493,30 +1517,40 @@ async function runBrew(mode) {
     const result = await app.services.brew({ mode, signal: controller.signal, onProgress });
     showFreshness(result.feedGeneratedAt);
     onProgress({ stage: "done", detail: "Ready", fraction: 1 });
-    $("#cancel-button").hidden = true;
-    app.brewing = null;
-    app.updates?.refresh();
-    go(`#/digest/${result.digestId}`);
-  } catch (error) {
-    app.brewing = null;
-    app.updates?.refresh();
-    $("#progress-panel").dataset.state = "paused";
-    $("#brew-note").hidden = true;
-    $("#cancel-button").hidden = true;
-    if (error.kind === "cancelled") {
-      $("#brew-title").textContent = "Brew stopped";
-      $("#detail").textContent = "Brew stopped before publication. Your saved digest is unchanged.";
-      $("#retry-button").hidden = false;
-      setStatus("Brew stopped");
-      return;
+    find("#cancel-button").hidden = true;
+    const target = `#/digest/${result.digestId}`;
+    if (app.route.page === "brew") go(target);
+    else {
+      status.textContent = "Your new digest is ready.";
+      action.textContent = "Open digest";
+      action.onclick = () => { activity.hidden = true; go(target); };
     }
-    $("#brew-title").textContent = "This brew needs attention";
-    $("#detail").textContent = "Brew interrupted";
-    err.textContent = errorText(error); err.hidden = false;
-    $("#retry-button").hidden = false;
-    setStatus("Brew needs attention");
+  } catch (error) {
+    const stopped = error.kind === "cancelled";
+    const title = stopped ? "Brew stopped" : "This brew needs attention";
+    const message = stopped ? "Brew stopped before publication. Your saved digest is unchanged." : errorText(error);
+    setStatus(title);
+    if (app.route.page !== "brew") {
+      status.textContent = message;
+      action.textContent = "Dismiss";
+      action.onclick = () => { activity.hidden = true; };
+    } else {
+      find("#progress-panel").dataset.state = "paused";
+      find("#brew-note").hidden = true;
+      find("#cancel-button").hidden = true;
+      find("#brew-title").textContent = title;
+      find("#detail").textContent = stopped ? message : "Brew interrupted";
+      if (!stopped) { err.textContent = message; err.hidden = false; }
+      find("#retry-button").hidden = false;
+    }
     storageTrouble(error);
-  } finally { clearInterval(timer); }
+  } finally {
+    clearInterval(timer);
+    app.brewing = null;
+    app.updates?.refresh();
+    const button = $("#header-brew button");
+    if (button) button.disabled = false;
+  }
 }
 
 // ============================================================================

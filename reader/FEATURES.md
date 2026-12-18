@@ -48,7 +48,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Draft validation: `Use up to ten topics, each at most 160 characters. Adjust percentages on the next page.` (app:675-677; `parseTopicDraft` test)
 - [x] The draft persists in sessionStorage and reaches Setup as topic rows. (app:661-671, 975-989; browser drive)
 - [x] `Ready. Continue to review your topics before saving.` (app:1404)
-- [x] `Restore a backup instead`. (idx:49)
+- [x] `Restore a backup`. (idx:49)
 - [x] Example dialog `Example digest` with `Back to my topics`; focus returns to the draft. (idx:63-66)
 - [x] Startup status `Warming up your reading desk. A fresh cup is on its way.` (idx:54)
 - [~] Startup stages list. `Loading the app` is dropped (no app download); `Opening your saved reading` / `Setting up your reading` and `Ready to read` remain. Pinned by shell-bar.test.mjs:28, which must be updated.
@@ -71,7 +71,8 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Reminder due after 7 days, or 3 when storage is unprotected and no file can be linked; `Later` snoozes 24 h. Shows the previous export date if known and offers file linking only when supported. Failed backup creation leaves the reminder and change count intact.
 - [x] No reminder right after the first brew (first-open clock).
 - [x] Backup & transfer dialog: `Back to reading`, note `… DailyDigest has no account sync.`, `Download backup`, `Restore backup`, `No backup export recorded on this device.` / last-export line, `More about storage`, `Include saved API keys and credentials in backup`. (idx:115-180)
-- [x] `Use in other apps` exports saved interests as Markdown or JSON, all bookmarked items as JSON and bookmarked research papers as RIS. `Saved → Export` opens the same controls. These downloads omit credentials and leave the backup reminder unchanged.
+- [x] `Interests & saved items` exports saved interests as Markdown or JSON, all bookmarked items as JSON and bookmarked research papers as RIS. `Saved → Export` opens the same controls. These downloads omit credentials and leave the backup reminder unchanged.
+- [x] `Import JSON` previews interests in Settings and merges confirmed Saved reading bookmarks without replacing local ratings. Also available on first use.
 - [x] Restore confirmation `Replace this browser's interests, ratings, saved papers and reading history with this backup? Changes from different browsers are not merged.`; progress `Checking and restoring your backup… Keep this tab open.`; failure `Backup import failed: …`; size limit `Backup exceeds the 128 MB restore limit.`
 - [x] Credentials notice after restore: `This portable backup excluded credentials. …`
 - [~] Wording for a newer-format or unsupported backup (`This backup comes from a newer version of DailyDigest. …` / `Unsupported DailyDigest backup format.`) belongs to backup.mjs `validateBackup`. The page shows whatever message the service throws.
@@ -101,7 +102,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Reading-progress bar `Digest reading progress`, `N% of digest read`. (D:505-508, 981-1013)
 - [x] Contents nav `In this digest`: section tabs `{Title} <span>{n}</span>` with aria-current; a tab opens and focuses its section. (D:539-552)
 - [x] Past digests: `Previous` (rel=prev, `Previous digest`) and select `Choose digest date` with `Mon D · Today` labels; a missing id shows `That digest is no longer saved. Showing today’s reading desk.` (D:544-548; browser drive)
-- [x] Search `Search this digest` (text plus every DOI form); chips `All` / `Top picks` / `Unrated`; `Filters` with `All topics` (`Topics not recorded` when empty), `Published journals` / `Preprints` / `AI / CS`; `{shown} of {total}`; URL state q/topic/source/status; `No items match this view.` (D:553-574; `itemMatches` and `doiFromQuery` tests)
+- [x] Search `Search this digest` (text plus every DOI form); chips `All` / `Top picks` / `Unrated`; `All topics` with primary topic counts beside search, `Sources` with `Published journals` / `Preprints` / `AI / CS`; `{shown} of {total}`; URL state q/topic/source/status; `No items match this view.` (D:553-574; `itemMatches` and `doiFromQuery` tests)
 - [x] Unrated keeps a rated card until `Done rating`. (D:1405; browser drive)
 - [x] Top picks: about 30% of each section by score, minimum 1, set by the real services as by the demo.
 - [x] Empty states: `No digest has been brewed today.` + `Use the brew button to fetch fresh sources and watch progress live.` + `Open latest saved digest · {date}`; `A digest was brewed for {today|id}, but no matching items were found.` + `Adjust section sizes or profile terms in Settings, then brew again.` (D:585-595)
@@ -177,7 +178,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] `Back to reading`, `Useful research picks per digest`, the explainer, the caption `Up to 14 recent digests · current ratings`, columns Digest/Useful/Rated/Unrated, the empty state and the footnote.
 
 ## Brew page (R, W:3521-3660)
-- [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the same deadline allowances as the toolbar, and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`.
+- [x] Choice panel: `Your daily reading ritual`, `Choose your digest size`, the lede, Full/Standard/Short cards with the same deadline allowances as the toolbar, and `Brew today’s digest`; bottom link `Read latest saved digest` or `Settings`. During Brew, `View progress` returns to the same worker. `Open digest` lets readers choose when to leave the previous edition.
 - [x] The header Brew starts at once through the one-time token `dailydigest-brew-start`; reloading does not brew again.
 - [x] During `Brewing your digest`, the active task, local comparison counts and elapsed time appear together. The progress bar only moves forward. The digest opens as soon as it is ready.
 - [ ] Provisional preview `Qualified papers taking shape` and the `Completed: {stage} · {s} s` line. The reader shows progress while `brewDigest` prepares the full list.
@@ -190,7 +191,7 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 ## Settings (T, W:3071-3353)
 - [x] First use: H1 `Welcome to DailyDigest`, lede `Add a research topic and brew. Everything else is optional and can be changed later.`, no back link, a single `Brew` whose bottom is ≤ 740 px at 390 and 320 (measured 693 and 714 with three topics), then `Optional settings`. Every optional section is off. (verify-settings-priorities.mjs:121-137; test_reader_ux.py:11-16)
 - [x] Returning: `← Back to today’s digest`, `DailyDigest settings`, `Save changes`, `Reset changes` → `Form reset.`, `Unsaved changes.`
-- [x] Topic rows: `New topic`, the `Topic` input (`e.g. battery materials`, maxlength 160), `Priority percentage N`, `Edit research topic N` / `Remove research topic N`, `Other names (optional)` (`More about this topic` and `Saved focus` when a description exists), Enter commits, Escape cancels.
+- [x] Topic rows: `New topic`, the `Topic` input (`e.g. battery materials`, maxlength 160), `Priority percentage N`, `Edit research topic N` / `Remove research topic N`, `Other names & focus (optional)` for aliases and local matching context, Enter commits, Escape cancels.
 - [x] `Topic removed. ` + `Undo`; `Add topic` (disabled at 10), `Distribute evenly`, `Normalize to 100%`, `Balance priorities` with its hint; single topic hides priorities; total text `Total: N% · X% left to assign` / `· X% over`.
 - [x] Priority maths: [90,10]+add → [89,10,1]; [50,50]+add → [34,33,33]; commit [50,25,25] → [53,20,27]; relative 3:1 → 75/25. (`commitPriority` / `weightsAfterAdd` tests)
 - [x] Invalid weight opens `Balance priorities` and focuses the field; `Settings need correction · changes have not been saved.`

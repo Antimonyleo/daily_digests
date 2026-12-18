@@ -29,7 +29,7 @@ The free [desktop app](desktop-app.md) adds morning digests and Claude Code or C
 
 ### Take your interests and reading list with you
 
-In Reader, save any edits in **Settings**. Open **More → Backup & transfer → Use in other apps** or **Saved → Export**.
+In Reader, save any edits in **Settings**. Open **More → Backup & transfer → Interests & saved items** or **Saved → Export**.
 
 | What you want to do | Choose |
 | --- | --- |
@@ -40,7 +40,19 @@ In Reader, save any edits in **Settings**. Open **More → Backup & transfer →
 
 These files use your saved data across all pages, even when a search is active. They leave out your name, bio, ratings, account credentials and reading history. Check personal text in your topic descriptions before sharing. Downloads happen in your browser.
 
-To move your entire DailyDigest desk, use **Download backup**, then **Restore backup** in the other browser. The JSON exports above are for other tools. Only a backup restores ratings, history and settings together.
+Choose **Import JSON** in the same panel to bring either Reader JSON export back. You can also start with **Import interests or saved items** on the welcome screen.
+
+- **Research interests** opens a draft in Settings. Review the topics, weights, aliases, authors, examples, context and downweighted topics. **Save interests** replaces these preferences and leaves your other settings and reading history in place. **Cancel import** discards the draft.
+- **Saved reading** asks for confirmation, then merges bookmarks and skips duplicates. Existing ratings stay in place. Markdown and RIS are for other apps.
+- To restore everything together, use **Download backup**, then **Restore backup**. This replaces the destination desk, including its settings, ratings and history. Credentials are excluded by default.
+
+### Read while Reader brews
+
+Keep the tab open. If you have a previous edition, choose **Read latest saved digest**. **View progress** takes you back to the running brew, where you can stop it. When the new digest is ready, choose **Open digest** whenever you want to switch.
+
+To refine a broad interest, open **Settings → Edit → Other names & focus**. Other names can expand searches. **Topic focus** lets you describe the methods or questions that matter to you for local matching. Priorities guide ranking and do not guarantee equal numbers of papers.
+
+**All topics** next to search shows how many picks in this edition have each primary topic. Some items have no primary topic. Combine a topic with **Sources** or search, then choose **All** to clear the filters.
 
 ## Install the local app
 

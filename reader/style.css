@@ -1006,15 +1006,17 @@ html:is([data-page="digest"]) .edition-nav { display: flex; align-items: center;
 html:is([data-page="digest"]) .edition-nav select { max-width: 155px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 14px; }
 html:is([data-page="digest"]) .edition-previous { color: var(--muted); font-size: 13px; }
 html:is([data-page="digest"]) .reader-tools { gap: 8px; padding: 8px 16px; }
-html:is([data-page="digest"]) .digest-search { flex: 1 1 260px; min-width: 140px; padding: 9px 12px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--card); color: var(--text); font: inherit; font-size: 16px; }
+.digest-lookup { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; }
+.digest-lookup #topic-filter { flex: 0 1 40%; text-overflow: ellipsis; }
+.digest-lookup :is(input, select) { flex: 1 1 60%; min-width: 0; min-height: 44px; padding: 9px 12px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--card); color: var(--text); font: inherit; font-size: 16px; }
 html:is([data-page="digest"]) .reader-tools-side { gap: 8px; }
 html:is([data-page="digest"]) .filter-chip, html:is([data-page="digest"]) .more-filters summary { font-size: 14px; font-weight: 500; padding: 8px 9px; border: 0; border-radius: 5px; background: transparent; }
 html:is([data-page="digest"]) .filter-chip.active { background: var(--accent-soft); color: var(--accent-strong); }
 html:is([data-page="digest"]) .filter-count { font-size: 13px; }
-html:is([data-page="digest"]) .filter-panel { position: fixed; z-index: 80; width: 280px; max-width: calc(100vw - 24px); max-height: min(380px, 65vh); overflow-y: auto; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); box-shadow: 0 12px 32px rgba(0,0,0,.14); }
-html:is([data-page="digest"]) .filter-panel label { display: block; color: var(--muted); font-size: 13px; margin-bottom: 5px; }
-html:is([data-page="digest"]) .filter-panel select { width: 100%; border: 1px solid var(--control-border); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; padding: 8px; }
-html:is([data-page="digest"]) .filter-panel .tool-group { justify-content: flex-start; margin-top: 10px; }
+html:is([data-page="digest"]) .filter-panel { position: absolute; z-index: 80; right: 0; width: 185px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0,0,0,.1); }
+html:is([data-page="digest"]) .filter-panel .tool-group { justify-content: flex-start; margin: 0; }
+#brew-activity:not([hidden]) { display: flex; align-items: center; justify-content: center; gap: 10px; }
+#brew-action { flex: none; }
 html:is([data-page="digest"]) .section-mark { display: none; }
 html:is([data-page="digest"]) .type-label { display: none; }
 html:is([data-page="digest"]) .match-topic, html:is([data-page="digest"]) .reason-line { font-size: 14px; margin-top: 4px; }
@@ -1126,7 +1128,7 @@ html[data-page="digest"] .contents-links span { margin-left: 1px; }
 html:is([data-page="digest"]) .edition-nav select { max-width: 132px; min-height: 40px; padding-inline: 4px; font-size: 14px; }
 html:is([data-page="digest"]) .edition-previous { display: none; }
 html:is([data-page="digest"]) .reader-tools { padding: 8px 12px; flex-direction: row; align-items: center; }
-html:is([data-page="digest"]) .digest-search { flex-basis: 100%; }
+.digest-lookup { flex: 1 1 100%; width: 100%; }
 html:is([data-page="digest"]) .reader-tools-side { margin-left: auto; gap: 4px; }
 html:is([data-page="digest"]) .item a.title-link { font-size: 19px; line-height: 1.32; }
 html:is([data-page="digest"]) .summary-primary { margin: 8px 0 4px; }
@@ -1142,6 +1144,8 @@ html:is([data-page="digest"]) .vote-row { grid-template-columns: 1fr 1fr; }
 html:is([data-page="digest"]) .opportunity-facts .opportunity-fact { white-space: normal; }
 }
 @media (max-width: 380px) {
+.digest-lookup :is(input, select) { padding-inline: 6px; }
+.digest-lookup #topic-filter { min-width: 110px; }
 html:is([data-page="digest"]) .reading-toolbar { display: grid; grid-template-columns: 1fr auto; }
 html:is([data-page="digest"]) .reading-toolbar .compact-brew-form { grid-column: 1 / -1; justify-self: start; margin-right: 0; }
 html:is([data-page="digest"]) .reading-toolbar > .btn { justify-self: end; }

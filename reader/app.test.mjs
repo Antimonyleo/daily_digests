@@ -87,6 +87,10 @@ test("filters: text, DOI, topic, source groups, top picks and unrated", () => {
   assert.ok(itemMatches(a, { q: "lipid" }) && !itemMatches(b, { q: "lipid" }));
   assert.ok(itemMatches(a, { q: "doi:10.1234/x" }) && !itemMatches(b, { q: "10.1234/x" }));
   assert.ok(!itemMatches(a, { topic: "DNA" }));
+  // A semantic match can appear under Why this pick? without a visible text match.
+  const event = { section: "events", topic: "", interest: "Soft matter" };
+  assert.ok(itemMatches(event, { topic: "Soft matter" }));
+  assert.ok(!itemMatches(event, { topic: "Quantum materials" }));
   assert.ok(itemMatches(b, { source: "ai-cs" }) && itemMatches(b, { source: "preprints" }) && !itemMatches(a, { source: "preprints" }));
   assert.ok(itemMatches(a, { source: "published,preprints" }));
   assert.ok(!itemMatches(b, { status: "priority" }));
