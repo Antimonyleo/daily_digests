@@ -60,3 +60,14 @@ test("neighbours of one grade give exactly that grade, as the Python brew does",
   const mixed = knnScores(cands, ex, 3);
   assert.ok(mixed.every((s) => s < 0.4 && s > -0.8));
 });
+
+test("an unused negative direction leaves preference scores and input vectors unchanged", () => {
+  const frozen = structuredClone(golden.items);
+  const options = { profile: golden.profile, exemplars: golden.exemplars, signedVotes: 40, now: Date.parse(golden.now) };
+  const base = scorePool(golden.items, options);
+  const neutral = scorePool(golden.items, { ...options, negAxes: [golden.profile[0]], negWeights: [0] });
+  for (const field of ["id", "topic", "confidence", "preference", "score"]) {
+    assert.deepEqual(base.map(c => c[field]), neutral.map(c => c[field]));
+  }
+  assert.deepEqual(golden.items, frozen);
+});

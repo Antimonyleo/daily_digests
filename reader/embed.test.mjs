@@ -101,3 +101,14 @@ test("the cache key changes only with what the reader object is built from", asy
   assert.notEqual(await key(base, { settings: { top_research: 5 } }), k);
   assert.notEqual(await key(base, { signature: "other model" }), k);
 });
+
+test("normalizing a shared row keeps the original bytes and float32 rounding", async () => {
+  const { unitFloat32 } = await import("./embed.mjs");
+  const matrix = new Float32Array([8, 0.075, -1.003, 7.25, 0]);
+  const original = matrix.slice();
+  const row = matrix.subarray(1, 4);
+  const norm = Math.fround(Math.sqrt(row.reduce((n, x) => n + x * x, 0)));
+  assert.deepEqual(unitFloat32(row), row.map(x => x / norm));
+  assert.deepEqual(unitFloat32([0, 0]), new Float32Array(2));
+  assert.deepEqual(matrix, original);
+});

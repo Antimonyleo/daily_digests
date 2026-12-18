@@ -33,11 +33,12 @@ export const READER_FORMAT = 1; // bump when this module changes what it builds
 
 // embed_texts' final step: float32 rows scaled to unit length (zero rows stay zero).
 export function unitFloat32(vector) {
-  const v = Float32Array.from(vector);
+  const v = new Float32Array(vector);
   let sum = 0;
-  for (const x of v) sum += x * x;
+  for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
   const norm = Math.fround(Math.sqrt(sum)) || 1;
-  return v.map((x) => x / norm);
+  for (let i = 0; i < v.length; i++) v[i] /= norm;
+  return v;
 }
 
 // engine: {embed(texts) -> Promise<number[][]>, cacheBackend?} — the worker's

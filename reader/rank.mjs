@@ -247,7 +247,7 @@ export const DEFAULTS = Object.freeze({
 export function scorePool(items, { profile, exemplars = [], signedVotes = 0, negAxes = [],
   negWeights = [], downweight = [], now = Date.now(), consts = DEFAULTS }) {
   const c = { ...DEFAULTS, ...consts };
-  const pool = items.filter((it) => !it.facts.skip).map((it) => ({ ...it, u: unit(it.vec) }));
+  const pool = items.filter((it) => !it.facts.skip);
   const prof = prepareProfile(profile);
   const topic = pool.map((it) => (prof.length ? topicScore(it.vec, prof) : 0));
   const terms = downweight.map((t) => t.toLowerCase()).filter((t) => t.trim());
@@ -266,7 +266,7 @@ export function scorePool(items, { profile, exemplars = [], signedVotes = 0, neg
   // Ranked by score; the brew sorts by fused score and row id first, and its
   // negative-interest re-sort keeps that order among equal scores.
   return pool.map((it, i) => {
-    const penalty = c.NEG_W * negativePenalty(it.u, topic[i], axes, negWeights, c.NEG_MARGIN);
+    const penalty = axes.length ? c.NEG_W * negativePenalty(unit(it.vec), topic[i], axes, negWeights, c.NEG_MARGIN) : 0;
     return {
       id: it.id, topic: topic[i], confidence: conf[i], preference: knn[i],
       score: Math.max(0, fused[i] - penalty),
