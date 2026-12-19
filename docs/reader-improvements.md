@@ -345,3 +345,156 @@ build was slower, including during model inference before the change
 could affect the result. The paired measurements show no clear speed
 change. Independent reader ratings remain necessary to establish which
 wording or selections people prefer.
+
+## Personalized ranking and missed papers
+
+### Selection after filtering
+
+We used the ten dates above. Twelve fictional readers ran with questions
+or short lists of terms, another ten had four interests, and we repeated
+the twelve term profiles with simulated positive feedback. Each variant
+kept its own viewed history in each sequence. These 460 research-only
+replays used the previous release. We froze the candidate set and history
+within each comparison.
+
+For each run we tracked up to three papers with the highest topic scores
+after filtering. This is a diagnostic for strong model matches. We do
+not know how a reader would rate them. Of 1,191 positions, 210 were
+missing from the displayed picks. Preprints accounted for 160 of those
+210. Four positions were already accessible in reading-mode overflow.
+
+We tried placing each remaining missed paper first in the selection input
+while leaving its score and all selection rules intact. Eighteen still
+missed the list. Of the rest, 133 had a lower priority-adjusted score than
+every displayed pick, while 55 could outrank a pick but lost under the
+normal selection order and balancing rules. A high topic score alone
+does not overcome the preprint penalty, publication preferences or
+limits on repeated sources.
+
+| Same inputs | Top matches shown | Runs showing all topics | Positions replaced | Published picks |
+| --- | ---: | ---: | ---: | ---: |
+| Existing order | 981 | 247 | 0 | 2,581 |
+| Extra quarter of topic score above 0.65 | 997 | 251 | 97 | 2,540 |
+| 0.03 bonus for multiword title match | 979 | 249 | 73 | 2,569 |
+
+The title test used the primary topic and explicit comma-separated
+focus terms. For each alternative we sampled five swaps each from the
+Soft matter, other two-interest and four-interest groups. An assistant
+reviewed shuffled titles and excerpts against the profile with the
+variant hidden. The semantic bonus improved three pairs and worsened
+five. The title bonus improved six with no losses in its sample, but
+reduced four-interest coverage from 30 to 29 runs and missed more of
+the strongest matches overall. Neither bonus enters the main ranking.
+
+### Why two ratings could empty the list
+
+We found a separate effect before selection. The topic score combines
+70% of the strongest match with 30% of the average of up to three
+matches. For profiles with just one or two static embedding rows,
+adding the first weak feedback row enlarged the denominator. In both
+Python and Reader, a paper scoring 0.72 against one interest fell to
+0.616 after two likes aligned exactly with that interest. The relevance
+floor is 0.65.
+
+For these short profiles the extra row now starts at the mean of the
+existing rows, with the same weight limits as the scorer. It moves
+toward the learned direction with the existing feedback fraction,
+starting at 2/60 and capped at 25%. Exactly aligned likes now preserve
+the 0.72 score. This depends on the number of embedding rows. A bio
+or paper examples can add rows. Three or more rows, the first rating,
+and the relevance floor are unchanged.
+
+### Replaying daily use
+
+We took each of the twelve term profiles with both interests and again
+with just the first. After each edition we simulated a positive rating
+on up to two shown papers containing a subfield term in the title or
+abstract. These are simulated preferences. The same vocabulary is used
+in the word checks, which favors literal matches.
+
+Holding the old incoming history fixed, 163 of 240 comparisons had
+at least two ratings. Of those 163, the previous method returned no
+papers 127 times, omitting the feedback row did so twice, and the
+revised method once. A separate stress test on four of the twelve
+profiles rated the first two picks positively, negatively or one of
+each. With two interests and negative ratings on both, 21 of 40 runs
+were empty before and none after. There were still fewer picks than
+without the feedback row (447 versus 497).
+
+We then let each version carry its own picks and ratings into later
+days. Each group below contains 120 profile-days, including empty runs.
+
+| Result | Single before | Single after | Pair before | Pair after |
+| --- | ---: | ---: | ---: | ---: |
+| Empty runs | 85 | 4 | 43 | 4 |
+| Runs showing all interests | 35 | 116 | 47 | 86 |
+| Research picks | 245 | 1,041 | 611 | 1,129 |
+| At least one subfield word match in first three | 31 | 95 | 33 | 58 |
+| Picks containing a subfield term | 114 | 422 | 94 | 216 |
+
+On the three separate snapshot dates alone, all 36 single-interest
+runs and all 36 pairs returned research after the fix. Both interests
+appeared in 25 pairs, up from 20. In the single-interest replay the
+number of distinct papers found from the earlier colloids shortlist
+rose from one to seven of 16, and for flow from two to six of six.
+
+Coverage improved. Individual precision remains uncertain. The share
+of picks with a subfield term fell from 47% to 41% for singles and
+rose from 15% to 19% for pairs. At fixed history, 18 old picks were
+displaced. A shuffled assistant review of titles and short excerpts,
+pairing each displaced paper with an incoming paper in order, favored
+six replacements and preferred the old paper five times. In a separate
+sample of one old and one newly surfaced paper per profile and group,
+the new paper did better four times and worse eight times. The samples
+are small, some items repeat and no reader provided independent labels.
+
+For an equal-depth check we truncated both lists on each day to the
+shorter length. At the same 856 positions, term hits went from 114 to
+113 for singles and from 94 to 96 for pairs. This excludes the days
+with no prior picks. With the feedback row omitted throughout a third
+sequential replay there were 790 single-interest picks (365 term hits)
+and 1,098 two-interest picks (204 hits). Most of the improvement came
+from restoring access to papers that the previous scoring method lost.
+The data do not establish a general increase in precision from learning.
+
+### Browser replay
+
+Chrome replayed the recorded US requests, with two positive ratings
+entered using the actual Must read buttons between the first Brew and
+a same-day refresh. The first 18 cards matched in both builds. After
+rating the same two papers, the previous build dropped from 12 research
+picks to two, while the new build kept 12. Both showed six deadline
+items. The mix changed from two Funding and four Events to five Funding
+and one Event, as on the first Brew. Topic scores also affect those
+sections. The opportunity eligibility checks remain unchanged.
+
+We ran eight sessions while isolating the scoring change, including
+four without feedback. We then ran four alternating sessions on the
+previous and final builds with the two ratings. Every Brew replayed
+all 125 requests. In the final comparison median Cold Brew was 25.68
+and 24.22 seconds respectively, and Warm Brew was 4.08 and 4.15 seconds.
+The warm ranking stage took 105 and 115 ms respectively. The new build
+also summarized ten additional research papers. With two sessions per
+build in this comparison we cannot infer a speed change. Neither change
+adds model runs or searches.
+
+### One more way to find a strong match
+
+Explore keeps the existing links for missing topics. Across topics
+already shown it can now offer one additional paper. It must have passed
+the relevance filter, beat every qualified paper for its primary topic
+on the model's combined topic score, and name the topic or one of its
+aliases in its title. The comparison includes reading-mode overflow.
+We skip unlisted and low-impact journals, disabled preprints, negative
+interest penalties, feedback penalties and downweighted wording for
+this extra link. The link does not affect the main ranking or teach the
+model that the reader has seen the paper.
+
+We ran the final build against the scoring fix alone on 580 cases.
+All 5,504 displayed positions, scores and existing links matched.
+The 340 unrated cases also matched the original release on all 3,334
+positions. The rule added 21 optional links to 16 distinct papers.
+Eighteen appearances were labeled preprints. Fifteen of the 21 links
+were for four-interest readers. The rule helped with specific names
+like Epigenetics but missed broader interests like Soft matter.
+No automatic expansion of the reader's wording was added.

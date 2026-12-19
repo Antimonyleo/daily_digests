@@ -3,7 +3,7 @@
 // copies, cross-day repeats, quality gate, scoring, then selection.
 // Everything that does not depend on the reader comes precomputed in the feed
 // (browser/reader_feed.py); this module only applies the reader's own state.
-import { scorePool, prepareProfile, unit, fuse, negativePenalty, DEFAULTS as RANK_DEFAULTS } from "./rank.mjs";
+import { scorePool, prepareProfile, containsTerm, unit, fuse, negativePenalty, DEFAULTS as RANK_DEFAULTS } from "./rank.mjs";
 import { attributeItems, topicSelectionOrder, fold } from "./profile.mjs";
 import {
   SELECT_DEFAULTS, DEADLINE_SECTIONS, filterOffTopic, dynamicSectionCaps, researchCeiling, pickTopPerSection,
@@ -754,13 +754,19 @@ export function opportunityRelevance(scored, byId, query, { negAxes = [], negWei
 
 const textOf = (it) => (it.abstract?.trim() ? `${it.title.trim()}. ${it.abstract.trim()}` : it.title.trim());
 
-// Describe the original selection. A topic already on the reading-mode shelf
-// has a way in, so only look beyond the selection for the remaining topics.
-export function researchByTopic(facets, pickable, qualified, picks, { minTopicRelevance: floor, maxPreprintFrac }) {
+// Explore links are outside the selection. Include overflow when comparing
+// an omitted paper to the strongest match for its topic.
+export function researchByTopic(facets, pickable, qualified, picks, { minTopicRelevance: floor, maxPreprintFrac }, downweight = []) {
   const names = Object.keys(facets || {});
   if (!names.length || !picks.length) return [];
   const rows = new Map(names.map((name) => [name, { name, matched: 0, shown: 0, sources: new Map() }]));
-  const covered = new Set(qualified.filter((c) => c.section === "research").map((c) => c.attribution.primary));
+  const best = new Map();
+  for (const c of qualified) {
+    if (c.section !== "research") continue;
+    const name = c.attribution.primary;
+    best.set(name, Math.max(best.get(name) ?? 0, c.feature?.topic ?? 0));
+  }
+  let closer = null;
   for (const c of picks) {
     const row = rows.get(c.attribution.primary);
     if (row && c.section === "research") row.shown++;
@@ -770,17 +776,24 @@ export function researchByTopic(facets, pickable, qualified, picks, { minTopicRe
     if (!row || c.section !== "research") continue;
     row.matched++;
     if (c.source) row.sources.set(c.source, (row.sources.get(c.source) || 0) + 1);
-    if (names.length === 1) continue;
-    if (row.related || covered.has(row.name) || c.facts.low_impact || c.facts.bucket === "unknown_journal") continue;
+    const covered = best.has(row.name);
+    if (covered) {
+      // One extra link across the edition, with the topic named in the title.
+      if (!row.shown || !(c.feature?.topic > best.get(row.name)) || c.feature.topic <= (closer?.score ?? 0)) continue;
+      if (c.feature.negative || c.item.reasonPenalty || downweight.some(t => containsTerm(c.item.text, t))) continue;
+    } else if (names.length === 1 || row.related) continue;
+    if (c.facts.low_impact || c.facts.bucket === "unknown_journal") continue;
     if (c.facts.preprint && maxPreprintFrac <= 0) continue;
     if (!(c.attribution.primaryScore >= floor && c.feature.topic - (c.feature.negative || 0) >= floor)) continue;
     const url = safeUrl(c.item.url);
     if (url === "#" || !c.item.title) continue;
-    const support = topicSupport(c.item, row.name, facets[row.name]?.aliases);
-    if (support.status === "text_supported") {
-      row.related = { title: c.item.title, url, source: c.source, preprint: !!c.facts.preprint, term: support.term };
-    }
+    const support = topicSupport(covered ? { title: c.item.title } : c.item, row.name, facets[row.name]?.aliases);
+    if (support.status !== "text_supported") continue;
+    const link = { title: c.item.title, url, source: c.source, preprint: !!c.facts.preprint, term: support.term };
+    if (covered) closer = { score: c.feature.topic, row, link };
+    else row.related = link;
   }
+  if (closer) closer.row.related = closer.link;
   return [...rows.values()].map(({ sources, ...row }) => ({
     ...row, topSources: [...sources].sort((a, b) => b[1] - a[1]).slice(0, 3)
       .map(([source, n]) => [displaySourceName(source), n]),
@@ -920,7 +933,7 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const emptyDeadlineSections = deadlineOn
     ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }).empty : [];
   return { picks, overflow, notShown, coverage, emptyDeadlineSections, appOnlySources: appOnlySources(feed, settings),
-    researchByTopic: researchByTopic(readerProfile?.canonical_facets, pickable, qualified, picks, settings),
+    researchByTopic: researchByTopic(readerProfile?.canonical_facets, pickable, qualified, picks, settings, reader.downweight),
     funnel, consumedPins: [...evaluated],
     candidates: items.map((it) => it.key),
     scored: ranked.map((r) => ({ key: r.item.key, score: r.score, topic: r.topic, negative: r.negative,

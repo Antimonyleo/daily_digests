@@ -594,7 +594,7 @@ export function renderResearchTopics(rows, topics = []) {
 export function renderRelatedResearch(rows = []) {
   const links = rows.filter((r) => r?.related?.title && safeUrl(r.related.url) !== "#");
   if (!links.length) return "";
-  const label = links.length === 1 ? links[0].name : `${links.length} more topics`;
+  const label = links.length === 1 ? links[0].name : `${links.length} more papers`;
   return `<details class="overflow-shelf" id="related-research">
     <summary>Explore ${esc(label)}</summary>
     <p class="overflow-note">Beyond this edition’s picks · Topic words appear in the title or abstract.</p>

@@ -60,7 +60,9 @@ If a broad interest returns few useful papers, choose **Edit focus** beside that
 
 **Topic focus** changes local matching for the next Brew, including which Funding and Events may be selected. **Other names** can send extra search terms to OpenAlex, PubMed and enabled funding sources. They can increase waiting time. Start with focus if the papers you want already appear in your sources.
 
-If a topic is missing from the full research selection, **Explore** may appear below the unfiltered sections. Expand it for one additional link per missing topic with a match in the title or abstract. The match can be a passing mention. These links stay outside the picks and ratings. A paper trimmed only for reading mode still appears with the other qualified picks.
+Open **Explore** below the unfiltered sections for additional papers. For a missing topic, Reader can offer a link with topic words in the title or abstract. For topics already shown, Reader can offer one extra link across the edition when the title names the topic and the paper scores higher on topic fit than any paper selected for that topic. The full ranking also considers the source, publication type and your feedback.
+
+Explore links stay outside the picks and ratings. A title or abstract match can be incidental. A paper trimmed only for reading mode still appears with the other qualified picks.
 
 ## Install the local app
 

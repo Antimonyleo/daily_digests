@@ -359,3 +359,28 @@ test("short profiles retain context weights and learn in the direction of feedba
     near(row[1], 29 * 0.2 / 30, "context");
   }
 });
+
+test("Explore can surface one closer title match without duplicating a pick or overflow", () => {
+  const paper = (primary, topic, title = primary) => ({
+    section: "research", source: "Journal", item: { title, url: "https://example.org/" + topic },
+    facts: { bucket: "published_journal" }, attribution: { primary, primaryScore: topic },
+    feature: { topic },
+  });
+  const first = paper("Physics", 0.71), second = paper("Energy", 0.72);
+  const overflow = paper("Energy", 0.81);
+  const qualified = [first, second, overflow];
+  const abstractOnly = paper("Physics", 0.95, "A different title");
+  abstractOnly.item.abstract = "Physics";
+  const preprint = paper("Physics", 0.82, "New physics");
+  preprint.facts.preprint = true;
+  preprint.item.text = "New physics";
+  const pool = [...qualified, abstractOnly, paper("Physics", 0.73), preprint, paper("Energy", 0.8)];
+  const links = (p, settings = SELECT_DEFAULTS, downweight = []) =>
+    researchByTopic({ Physics: {}, Energy: {} }, p, qualified, [first, second], settings, downweight)
+      .filter(row => row.related).map(row => row.related.title);
+  assert.deepEqual(links(pool), ["New physics"]);
+  assert.deepEqual(links(pool, SELECT_DEFAULTS, ["new"]), ["Physics"]);
+  assert.deepEqual(links([...pool, paper("Energy", 0.88)]), ["Energy"]);
+  assert.deepEqual(links(pool, { ...SELECT_DEFAULTS, maxPreprintFrac: 0 }), ["Physics"]);
+  assert.deepEqual(links([...qualified, abstractOnly, paper("Energy", 0.8)]), []);
+});
