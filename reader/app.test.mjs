@@ -132,6 +132,9 @@ test("about-this-digest lines", () => {
   assert.deepEqual(sourceMix(items)[0], { source: "Nature", n: 2, pct: "50.0" });
   assert.equal(usefulnessLine(items), "1 useful of 2 rated picks in this digest · 1 unrated.");
   assert.equal(usefulnessLine([]), "");
+  assert.match(learningMessage({ signed: 30, topicRatings: 0, threshold: 30 }), /Rate a paper for topic fit/);
+  assert.match(learningMessage({ signed: 30, topicRatings: 1, threshold: 30 }), /Preference ranking is active/);
+  assert.match(learningMessage({ signed: 5, topicRatings: 2, threshold: 30 }), /2 topic ratings/);
   assert.equal(learningMessage({ signed: 0, threshold: 30 }), "Rate a paper to help shape future digests.");
   assert.match(learningMessage({ signed: 29, threshold: 30 }), /1 more rating is needed for preference ranking\.$/);
   assert.equal(sectionTitle("ai"), "AI Tools & Methods");
@@ -247,6 +250,10 @@ test("demo services implement the whole contract and round-trip a reader's day",
   assert.equal(again.items[0].grade, 40);
   assert.deepEqual(again.items[0].reasons, ["off_topic"]);
   assert.equal((await services.feedbackStats()).bad, 1);
+  assert.equal((await services.feedbackStats()).topicRatings, 1);
+  await services.setReasons(a.key, ["already_known"]);
+  assert.equal((await services.feedbackStats()).topicRatings, 0);
+  await services.setReasons(a.key, ["off_topic"]);
   // Text helpers.
   assert.match(await services.copyForAI([a], { scope: "item" }), /^Help me decide whether to read this paper in full\./);
   assert.match(await services.copyForAI([a, b], { scope: "section", sectionName: "Research", date: "Dec 13" }),

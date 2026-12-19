@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import {
   brewDigest, catchUpWindow, localDate, fetchedItems, arxivResults, collapseCopies, hideWithCopies,
   hidePreviouslyShown, isSemanticVote, gradeWeight, authorMatch, learnedProfileRow, coverageError,
-  versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport, researchByTopic,
+  versionLinkView, openCopyLink, voteExemplars, whyShown, topicSupport, pickTopicSupport, researchByTopic, researchHighlights,
 } from "./digest.mjs";
 import { stem } from "./stem.mjs";
 import { brewObservations } from "./tea.mjs";
@@ -383,4 +383,23 @@ test("Explore can surface one closer title match without duplicating a pick or o
   assert.deepEqual(links([...pool, paper("Energy", 0.88)]), ["Energy"]);
   assert.deepEqual(links(pool, { ...SELECT_DEFAULTS, maxPreprintFrac: 0 }), ["Physics"]);
   assert.deepEqual(links([...qualified, abstractOnly, paper("Energy", 0.8)]), []);
+});
+
+test("single-interest Top picks favor topic fit within the same venue class and keep source variety", () => {
+  const paper = (id, source, score, topic, bucket = "published_journal") => ({
+    id, source, score, section: "research", facts: { bucket }, feature: { topic },
+  });
+  const picks = [
+    paper("a", "A", 1, 0.66), paper("b", "B", 0.95, 0.8), paper("c", "C", 0.8, 0.75),
+    paper("d", "D", 0.7, 0.99, "arxiv_other"), paper("e", "E", 0.6, 0.68),
+    { id: "f", section: "events", score: 1 },
+  ];
+  const before = structuredClone(picks);
+  assert.deepEqual(researchHighlights(picks), ["b", "c"]);
+  assert.deepEqual(picks, before);
+  picks[2].source = "B";
+  assert.deepEqual(researchHighlights(picks), ["a", "b"]);
+  picks[2].source = "C";
+  picks[2].facts.low_impact = true;
+  assert.deepEqual(researchHighlights(picks), ["a", "b"]);
 });

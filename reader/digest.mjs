@@ -874,7 +874,8 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
     text: textOf(it), reasonPenalty: penalty(it) }));
   const missing = scorable.filter((it) => !it.vec);
   if (missing.length) throw new Error(`No comparison vector for ${missing.length} papers`);
-  const scored = scorePool(scorable, { profile, exemplars, signedVotes: signedVoteCount(latest),
+  const signedVotes = signedVoteCount(latest);
+  const scored = scorePool(scorable, { profile, exemplars, signedVotes,
     negAxes: reader.negAxes || [], negWeights: reader.negWeights || [], downweight: reader.downweight || [], now });
   const byId = new Map(scorable.map((it) => [it.id, it]));
   const nudged = oppProfile && opportunityQuery ? opportunityRelevance(scored, byId, opportunityQuery,
@@ -913,6 +914,10 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
       opportunity: DEADLINE_SECTIONS.has(pick.section)
         ? opportunityDisplay(pick.item.metadata, oppProfile, pick.section, { today: asOf }) : null };
   });
+  // Freeze the optional Top picks filter at Brew time. The full digest and its
+  // order stay intact, including any explicit boosts or downweights.
+  const focusResearch = reader.profileMatrix.length === 1 && signedVotes >= RANK_DEFAULTS.MIN_VOTES
+    && exemplars.length && !watchlist.length && !reader.negAxes?.length && !reader.downweight?.length;
   const shown = new Set(picks.map((p) => p.id));
   // pipeline._build_reading_mode_overflow_audit: qualified picks only the
   // reading mode left out, best first.
@@ -933,9 +938,30 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const emptyDeadlineSections = deadlineOn
     ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }).empty : [];
   return { picks, overflow, notShown, coverage, emptyDeadlineSections, appOnlySources: appOnlySources(feed, settings),
+    researchHighlights: focusResearch ? researchHighlights(picks) : null,
     researchByTopic: researchByTopic(readerProfile?.canonical_facets, pickable, qualified, picks, settings, reader.downweight),
     funnel, consumedPins: [...evaluated],
     candidates: items.map((it) => it.key),
     scored: ranked.map((r) => ({ key: r.item.key, score: r.score, topic: r.topic, negative: r.negative,
       confidence: r.gateConfidence })) };
+}
+
+// Same share as the Reader's ordinary Top picks filter.
+export const topPickCount = (n) => Math.max(1, Math.round(n * 0.3));
+
+// Once kNN is active, a high preference rank can outweigh a close match to
+// the sole interest. Compare only papers of the same source type and quality.
+export function researchHighlights(picks) {
+  const papers = picks.filter((p) => p.section === "research").sort((a, b) => b.score - a.score);
+  const original = papers.slice(0, topPickCount(papers.length));
+  const fit = (p) => p.feature.topic + 0.1 * p.score;
+  const group = ({ facts: f }) => [f.bucket, f.high_quality, f.low_impact, f.unlisted].join("/");
+  const remaining = [...papers].sort((a, b) => fit(b) - fit(a));
+  const closer = original.map((p) => {
+    const index = remaining.findIndex((q) => group(q) === group(p));
+    return remaining.splice(index, 1)[0];
+  });
+  const sources = (rows) => new Set(rows.map((p) => p.source)).size;
+  const selected = sources(closer) >= sources(original) ? closer : original;
+  return picks.filter((p) => selected.includes(p)).map((p) => p.id);
 }

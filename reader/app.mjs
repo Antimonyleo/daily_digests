@@ -253,12 +253,14 @@ export function usefulnessLine(items) {
   return rated.length ? `${useful} useful of ${rated.length} rated picks in this digest · ${research.length - rated.length} unrated.` : "";
 }
 
-export function learningMessage({ signed, threshold }) {
+export function learningMessage({ signed, topicRatings, threshold }) {
   if (!signed) return "Rate a paper to help shape future digests.";
   const head = `${signed} rating${signed === 1 ? "" : "s"} recorded.`;
+  if (topicRatings === 0) return `${head} Rate a paper for topic fit to teach a preference.`;
   if (signed >= threshold) return `${head} Preference ranking is active. New ratings apply to your next brew.`;
   const more = threshold - signed;
-  return `${head} ${more} more rating${more === 1 ? " is" : "s are"} needed for preference ranking.`;
+  const learning = topicRatings >= 2 ? ` Your next brew will use ${topicRatings} topic ratings.` : "";
+  return `${head}${learning} ${more} more rating${more === 1 ? " is" : "s are"} needed for preference ranking.`;
 }
 
 // ============================================================================
@@ -1198,6 +1200,7 @@ function wireCards(root, byKey, { doneKeys = new Set(), doneKey = "", refresh = 
       try {
         const result = await app.services.setReasons(key, [...reasons]);
         item.reasons = result.reasons;
+        if (!saved) updateStats();
         chip.classList.toggle("active", adding); chip.setAttribute("aria-pressed", String(adding));
         const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         stateOf(card).textContent = saved ? (adding ? "Reason saved." : "Reason removed.") : `${adding ? "Reason saved" : "Reason removed"} at ${time}`;

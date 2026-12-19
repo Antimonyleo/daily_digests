@@ -498,3 +498,141 @@ Eighteen appearances were labeled preprints. Fifteen of the 21 links
 were for four-interest readers. The rule helped with specific names
 like Epigenetics but missed broader interests like Soft matter.
 No automatic expansion of the reader's wording was added.
+
+## One research interest after sustained feedback
+
+### What the Reader changes
+
+For a single interest, the existing **Top picks** filter now gives more
+weight to subject fit after preference ranking starts. The full digest
+keeps its order. Funding, Events and all other sections keep their
+highlights. The filter uses the scores already computed on the device.
+
+We apply this only to one profile vector, with at least 30 distinct
+current signed ratings and at least one usable topic example. Profiles
+with extra context rows, an author watchlist, avoided topics or
+downweighted terms keep the previous behavior. The Reader saves the
+highlighted keys with the edition so today's ratings take effect at
+the next Brew. Past editions without these keys use the original filter.
+
+The usual score determines how many papers are highlighted from each
+source type and quality class. Within each group, compare topic score
+plus one tenth of the final score. Keep the original highlights if the
+alternative would show fewer distinct sources. No topic receives a
+reserved place. The weight is a heuristic tested on the replays below.
+
+### How we checked it
+
+We replayed 16 days from December 4 through 19, 2026. Four dates used
+their public snapshots (15, 17, 18, 19). For the other twelve we limited
+the next snapshot by window and publication dates. These reconstructions
+cannot recover the exact time a paper entered an index. Each fictional
+reader carried forward viewed papers and ratings. An empty result counted
+as an empty day and left the previous edition intact.
+
+Twenty single-interest profiles included six different Soft matter
+questions. Each ran with no ratings, sparse ratings, mixed feedback,
+and mostly “Not new to me” responses. Ten additional profiles used a
+different response rule keyed to paper identity, including skipped
+papers and timing reasons. Ratings came from the papers already shown.
+Topic words in titles and abstracts generated simulated likes and
+dislikes. A separate vocabulary of related concepts measured topic
+matches. For example, the liquid crystal reader could like a paper for
+“nematic” and the evaluator could match “birefringence”. Words can
+miss relevant work or occur in passing. These are proxies for precision.
+
+All 1,440 paired runs against 24f883e agreed on 9,374 full digest
+positions, their scores and their order. Of 351 runs reaching the rating
+threshold, 12 had no picks. The new filter changed 263 highlights in
+183 runs. The following counts cover the research highlights on days
+that reached the threshold.
+
+| Feedback | Original matches | New matches | Highlights |
+| --- | ---: | ---: | ---: |
+| Mixed | 235 | 260 | 433 |
+| Sparse | 76 | 81 | 115 |
+| Mostly already known | 181 | 186 | 313 |
+| Ten additional profiles | 81 | 97 | 232 |
+| Total | 573 | 624 | 1,093 |
+
+The match rate rose from 52.4% to 57.1%. On the four original snapshot
+dates alone it went from 260 to 277 of 482. Sixteen profiles improved,
+four declined, five tied with highlights and five had no eligible
+highlights. Declines were one or two matches each, for protein
+condensates, Quantum materials, Solar cells and Structural biology.
+There were 547 preprint highlights in both versions. Summing distinct
+research sources within each filtered digest gave 729 and 778.
+
+We sampled 12 swaps per feedback group. An assistant scored shuffled
+titles and selected abstract excerpts as direct, adjacent or unrelated
+to the fictional interest, with the version hidden. Of 48 pairs, 19
+improved, three declined and 26 tied. The mixed group alone had two
+wins and two losses. There were no independent reader ratings.
+
+### Why the main ranking stays in place
+
+In the mixed simulation the original learning system showed more
+papers than the unrated control (2,326 versus 1,943), while matches
+among the first three available papers fell from 428/790 to 410/803.
+Removing kNN recovered some of those matches but also reduced matches
+to the simulated reader's own vocabulary. Renormalizing the learned
+row increased volume to 2,637 and reduced the first-three match rate
+to 414/857. Reordering the full reading list changed later selections
+on six of 160 additional profile-days as the feedback histories diverged.
+We retained the selection and ranking policy.
+
+### What happens when feedback changes
+
+The same-history check isolates the filter. We also let the two readers
+diverge by rating only highlighted papers after 30 ratings. Across the
+two mixed groups, 202 later profile-days had seven empty days each.
+Highlight matches went from 317/673 to 341/670. Full lists went from
+792/2,068 to 804/2,066, including a decrease from 174 to 169 matches
+in the additional group. The sum of distinct sources per full list
+went from 1,138 to 1,155. Identical coverage on future days cannot be
+guaranteed when readers respond to different papers.
+
+We also initialized each of the first 20 readers with 200 rated and
+viewed papers from December 1–10, chosen from the nearest public
+papers before applying digest limits. We then replayed the four later
+snapshots. This stresses the size and composition of the history.
+It cannot establish how tastes evolve over months. Some narrow
+profiles had few positive examples. Twenty of 80 attempts were empty
+in both versions. All scored candidates and all 520 full-list positions
+agreed. Highlight vocabulary matches **fell** from 115 to 112 of 180,
+while the version-hidden assistant review of all 42 changed pairs found
+11 improvements, four losses and 27 ties. The two measures disagree.
+We have no evidence of a universal gain at 200 ratings.
+
+### Feedback and cost
+
+“Not new to me” alone does not express a topic dislike. The Reader
+now distinguishes these ratings in the feedback message, including
+when a reason changes after the initial rating. Thirty ratings without
+a single topic example no longer show active preference ranking.
+The threshold and the way votes train the model are unchanged.
+
+For kNN normalization the Reader reuses one float32 buffer for
+squared components and then the normalized vector. A paired scoring
+test used 1,800 papers and 0, 30, 100 or 500 ratings with six timed
+runs per version per size. All output fields matched exactly. At 100
+ratings the median fell from about 150 to 99 ms, at 500 from 452 to
+395 ms. These are Node scoring times on a shared host.
+
+We also alternated four Chrome sessions per build with 85 earlier
+ratings, using the two-interest US fixture to keep all 125 recorded
+requests per Brew identical. All 16 Brews returned the same 18 cards
+and scores across Research, Funding and Events. This checks the cost
+of kNN with history. The single-interest filter was tested separately
+in Chrome with 85 ratings and a saved edition.
+
+| Median | 24f883e | Updated Reader |
+| --- | ---: | ---: |
+| Cold Brew | 24.14 s | 24.25 s |
+| Cold ranking stage | 289 ms | 255 ms |
+| Warm Brew | 4.34 s | 4.24 s |
+| Warm ranking stage | 224 ms | 187 ms |
+
+Ranking was faster in these trials. The difference in total elapsed
+time was small in either direction, with too few runs to infer an
+end-to-end speed change.

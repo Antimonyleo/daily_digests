@@ -6,6 +6,7 @@
 import { serviceError, defaultProfile, backupReminderDue, validateProfile } from "./services.mjs";
 // The same card facts and tracked rows as the reader's own data (ics.mjs, web.py).
 import { opportunityView, trackedRow } from "./real-services.mjs";
+import { isSemanticVote } from "./digest.mjs";
 import { trackedViews } from "./ics.mjs";
 
 const KEY = "dailydigest-reader-demo-v1";
@@ -273,6 +274,7 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
         rated: d.items.filter((it) => it.section === "research" && state.votes[it.key]).length,
         useful: d.items.filter((it) => it.section === "research" && state.votes[it.key]?.grade >= 70).length }));
       return { good: votes.filter((v) => v.grade >= 70).length, bad: votes.filter((v) => v.grade <= 40).length,
+        topicRatings: votes.filter((v) => isSemanticVote(v.grade >= 70 ? 1 : -1, v.reasons)).length,
         signed: votes.length, threshold: 30, useful };
     },
     async copyForAI(items, { scope = "item", sectionName = "", date = "" } = {}) {

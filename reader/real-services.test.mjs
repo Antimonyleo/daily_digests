@@ -21,7 +21,7 @@ const fileFetcher = async (url) => {
 const offline = async () => { throw new TypeError("Failed to fetch (blocked in tests)"); };
 
 // A fake Worker that runs runReaderBrew against the same store.
-function inProcessWorker(store, { feedTransform = (f) => f, fetch = offline } = {}) {
+function inProcessWorker(store, { feedTransform = (f) => f, fetch = offline, reader } = {}) {
   return () => {
     const listeners = [];
     let cancelled = false;
@@ -37,7 +37,7 @@ function inProcessWorker(store, { feedTransform = (f) => f, fetch = offline } = 
             const demo = await loadDemoFeed({ base: new URL("./", import.meta.url).href, fetcher: fileFetcher });
             return { ...demo, feed: feedTransform(demo.feed) };
           },
-          buildReader: async () => (await loadDemoFeed({ base: new URL("./", import.meta.url).href, fetcher: fileFetcher })).reader,
+          buildReader: async () => reader ?? (await loadDemoFeed({ base: new URL("./", import.meta.url).href, fetcher: fileFetcher })).reader,
           readerCacheKey, settingsFields,
           loadEmbedder: async () => ({ embedQueries: async (t) => t.map(() => new Float32Array(384).fill(1 / Math.sqrt(384))),
             embedPassages: async (t) => t.map(() => new Float32Array(384).fill(1 / Math.sqrt(384))) }),
@@ -109,6 +109,7 @@ test("first visit, setup, brew, rating, saving and the digest page", async () =>
 
   await s.rate(research.key, 10);
   assert.deepEqual((await s.setReasons(research.key, ["already_known"])).reasons, ["already_known"]);
+  assert.equal((await s.feedbackStats()).topicRatings, 0);
   await s.rate(research.key, 100);
   await s.setSaved(research.key, true);
   const again = await s.getDigest(result.digestId);
@@ -121,6 +122,7 @@ test("first visit, setup, brew, rating, saving and the digest page", async () =>
   const stats = await s.feedbackStats();
   assert.equal(stats.good, 1);
   assert.equal(stats.signed, 1);
+  assert.equal(stats.topicRatings, 1);
 
   const prompt = await s.copyForAI([card], { scope: "item" });
   assert.match(prompt, new RegExp(card.title.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -621,4 +623,31 @@ test("Saved JSON merges once, preserves existing votes and dates, and needs no b
   const dest = (await services()).services;
   await dest.restoreBackup(await (await s.exportBackup()).blob.text());
   assert.deepEqual(await dest.listSaved(), await s.listSaved());
+});
+
+test("Top picks are frozen at Brew time for a single interest with topic feedback", async () => {
+  const store = openStore(memoryAdapter());
+  const vec = golden.scenarios[0].reader.profile[0];
+  const reader = { profileMatrix: [vec] };
+  const worker = inProcessWorker(store, { feedTransform: withoutSources, reader });
+  const { services: s } = await services({ store, worker });
+  await s.saveProfile({ ...fictional(), topics: [{ ...fictional().topics[0], priority: 100 }], bio: "" });
+  for (let i = 0; i < 30; i++) {
+    await store.vote({ key: `prior-${i}`, title: "Prior paper", section: "research" },
+      { grade: 10, value: -1, at: NOW - 100 + i, vec });
+    await store.addReason(`prior-${i}`, "already_known");
+  }
+  const { digestId } = await s.brew({ mode: "full" });
+  const extras = () => store.getValue(DIGEST_EXTRAS(digestId));
+  assert.equal((await extras()).researchHighlights, null);
+  await store.vote({ key: "prior-0", title: "Prior paper", section: "research" },
+    { grade: 100, value: 1, at: NOW, vec });
+  await s.brew({ mode: "full" });
+  const { researchHighlights } = await extras();
+  assert.ok(researchHighlights.length);
+  await store.clearVote("prior-0");
+  const digest = await s.getDigest(digestId);
+  const highlighted = digest.items.filter((it) => it.topPick);
+  assert.deepEqual(highlighted.filter((it) => it.section === "research").map((it) => it.key), researchHighlights);
+  assert.ok(highlighted.some((it) => it.section !== "research"));
 });

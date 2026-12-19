@@ -20,7 +20,7 @@ import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitR
 export { parseConnectLink };
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { PLACEHOLDER_BIO, fold } from "./profile.mjs";
-import { latestVotes, signedVoteCount, localDate } from "./digest.mjs";
+import { isSemanticVote, latestVotes, signedVoteCount, topPickCount, localDate } from "./digest.mjs";
 import { PROVIDER_DEFAULTS, friendlyDate, readerContext, extractiveSummary, SummaryCancelled } from "./text.mjs";
 import { opportunityDisplay, loadOpportunityProfile } from "./opportunities.mjs";
 import * as ics from "./ics.mjs";
@@ -215,13 +215,17 @@ export function summarizerLabel(backend, model = "", fallbacks = 0) {
   return label;
 }
 
-// The strongest ~30% of each section (at least one), as W:1251-1262 marks them.
-function topPicks(picks) {
+// Older editions have no stored research highlights.
+function topPicks(picks, researchHighlights) {
   const bySection = new Map();
   for (const p of picks) bySection.set(p.section, [...(bySection.get(p.section) || []), p]);
   const out = new Set();
-  for (const list of bySection.values()) {
-    const n = Math.max(1, Math.round(list.length * 0.3));
+  for (const [section, list] of bySection) {
+    if (section === "research" && Array.isArray(researchHighlights)) {
+      for (const key of researchHighlights) out.add(key);
+      continue;
+    }
+    const n = topPickCount(list.length);
     [...list].sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, n).forEach((p) => out.add(p.key));
   }
   return out;
@@ -635,7 +639,7 @@ export async function createRealServices(deps = {}) {
     };
   };
   // Map each stored digest's picks to page items in one read.
-  function itemsFor(dump, keys, picksByKey = new Map(), { todayId, cards = {} } = {}) {
+  function itemsFor(dump, keys, picksByKey = new Map(), { todayId, cards = {}, researchHighlights } = {}) {
     const items = new Map(dump.items.map((r) => [r.key, r.record]));
     const interested = new Set(dump.interested.map((m) => m.key));
     const known = new Set(dump.known.map((m) => m.key));
@@ -645,7 +649,7 @@ export async function createRealServices(deps = {}) {
     const reasons = new Map(dump.reasons.map((r) => [r.key, r.reasons]));
     const saved = new Map(dump.saved.map((s) => [s.key, s.at]));
     const profile = dump.profile;
-    const tops = topPicks([...picksByKey.values()]);
+    const tops = topPicks([...picksByKey.values()], researchHighlights);
     return keys.filter((key) => items.has(key)).map((key) => ({
       ...toDigestItem(text, items.get(key), { key, pick: picksByKey.get(key), vote: votes.get(key), reasons: reasons.get(key) || [],
         saved: saved.has(key), facets: profile.canonical_facets || {}, readerTerms: profile.keywords || [], todayId,
@@ -781,7 +785,7 @@ export async function createRealServices(deps = {}) {
       const keys = d.picks.map(p => p.key);
       const dump = await store.readingData(keys);
       const items = itemsFor(dump, keys, picks, { todayId: localDate(now(), tz(dump.settings)),
-        cards: extras.cards || {} });
+        cards: extras.cards || {}, researchHighlights: extras.researchHighlights });
       // The reader opened it: its picks count toward topic coverage (store.mark_digest_viewed).
       if (d.picks.some((p) => !p.viewed)) store.markViewed(id).catch(() => {});
       let overflow;
@@ -867,6 +871,7 @@ export async function createRealServices(deps = {}) {
           useful: research.filter((p) => grades.get(p.key) >= 70).length };
       });
       return { good: [...grades.values()].filter((g) => g >= 70).length, bad: [...grades.values()].filter((g) => g < 50).length,
+        topicRatings: [...latest.values()].filter((v) => isSemanticVote(v.value, v.reasons)).length,
         signed: signedVoteCount(latest), threshold: PREFERENCE_THRESHOLD, useful };
     },
 
