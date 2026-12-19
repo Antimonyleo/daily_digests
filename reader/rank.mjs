@@ -24,9 +24,11 @@ export function unit(v) {
 // The kNN's unit vectors as numpy makes them from float32 rows:
 // v / (np.linalg.norm(v) + 1e-9), every step in float32.
 export function unitF32(v) {
-  const squares = Array.from(v, (x) => f32(x * x));
-  const n = f32(f32(Math.sqrt(sumF32(squares, squares.length))) + f32(1e-9));
-  return Array.from(v, (x) => f32(x / n));
+  const out = new Float32Array(v.length);
+  for (let i = 0; i < v.length; i++) out[i] = v[i] * v[i];
+  const n = f32(f32(Math.sqrt(sumF32(out, out.length))) + f32(1e-9));
+  for (let i = 0; i < v.length; i++) out[i] = v[i] / n;
+  return out;
 }
 
 // Each interest row becomes a unit vector plus its weight clamped to [0, 1]:

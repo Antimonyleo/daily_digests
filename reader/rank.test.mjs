@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { containsTerm, freshness, fuse, knnScores, scorePool } from "./rank.mjs";
+import { containsTerm, freshness, fuse, knnScores, scorePool, unitF32 } from "./rank.mjs";
 
 const golden = JSON.parse(readFileSync(new URL("./fixtures/rank-golden.json", import.meta.url)));
 
@@ -70,4 +70,11 @@ test("an unused negative direction leaves preference scores and input vectors un
     assert.deepEqual(base.map(c => c[field]), neutral.map(c => c[field]));
   }
   assert.deepEqual(golden.items, frozen);
+});
+
+test("kNN normalization uses one float32 row and leaves the stored vector intact", () => {
+  const source = Float32Array.of(3, -4, 0);
+  assert.deepEqual(unitF32(source), Float32Array.of(0.6, -0.8, 0));
+  assert.deepEqual(source, Float32Array.of(3, -4, 0));
+  assert.deepEqual(unitF32([0, 0]), Float32Array.of(0, 0));
 });
