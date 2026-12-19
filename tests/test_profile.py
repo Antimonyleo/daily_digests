@@ -149,3 +149,24 @@ def test_short_meaningful_reader_text_is_not_dropped_by_character_count():
     assert profile.seed_works[0] in parts
     assert 'RNA design' in parts
     assert '...' not in parts
+
+
+def test_two_aligned_likes_preserve_relevance_for_short_profiles():
+    from dailydigest.rank.profile import append_learned_profile
+    from dailydigest.rank.ranker import _multi_cosine
+
+    paper = np.array([[0.72, np.sqrt(1 - 0.72**2)]], dtype=np.float32)
+    for n in (1, 2):
+        static = np.tile([1., 0.], (n, 1)).astype(np.float32)
+        learned = append_learned_profile(static, np.array([1., 0.]), 2)
+        np.testing.assert_allclose(_multi_cosine(paper, learned), [0.72], atol=1e-6)
+
+
+def test_short_profile_learns_in_both_directions_without_promoting_context():
+    from dailydigest.rank.profile import append_learned_profile
+
+    static = np.array([[2., 0.], [0., 0.4]], dtype=np.float32)
+    for direction in (-1, 1):
+        result = append_learned_profile(static, np.array([direction, 0.]), 2)
+        np.testing.assert_array_equal(result[:-1], static)
+        np.testing.assert_allclose(result[-1], [(29 * 0.5 + direction) / 30, 29 * 0.2 / 30])

@@ -299,10 +299,11 @@ test("the learned row's weight ramps with topic ratings (append_learned_profile)
   const votes = (n) => new Map(Array.from({ length: n }, (_, i) =>
     [`k${i}`, { key: `k${i}`, value: 1, grade: 100, reasons: [], at: i, seq: i }]));
   const norm = (row) => Math.hypot(...row);
-  assert.equal(learnedProfileRow(votes(1), () => vec, 7), null); // gamma 1/60 < 0.02
+  const matrix = Array(7).fill(vec);
+  assert.equal(learnedProfileRow(votes(1), () => vec, matrix), null); // gamma 1/60 < 0.02
   const gamma = 6 / 60;
-  assert.ok(Math.abs(norm(learnedProfileRow(votes(6), () => vec, 7)) - gamma * 7 / (1 - gamma)) < 1e-5);
-  assert.ok(Math.abs(norm(learnedProfileRow(votes(30), () => vec, 7)) - 0.25 * 7 / 0.75) < 1e-5);
+  assert.ok(Math.abs(norm(learnedProfileRow(votes(6), () => vec, matrix)) - gamma * 7 / (1 - gamma)) < 1e-5);
+  assert.ok(Math.abs(norm(learnedProfileRow(votes(30), () => vec, matrix)) - 0.25 * 7 / 0.75) < 1e-5);
 });
 
 test("research by topic counts the edition and only suggests a supported match outside the full selection", () => {
@@ -336,4 +337,25 @@ test("topic counts show the biggest research sources after filtering, including 
   assert.equal(row.shown, 1);
   assert.deepEqual(row.topSources, [["Journal B", 2], ["Journal A", 1], ["Journal C", 1]]);
   assert.equal(row.related, undefined);
+});
+
+test("two aligned likes don't push a matching paper below the topic floor on a short profile", () => {
+  const votes = ["liked-1", "liked-2"].map((key, i) => ({ key, seq: i, at: now - i, value: 1, grade: 100 }));
+  const vectors = (key) => key.startsWith("liked-") ? [1, 0] : [0.72, Math.sqrt(1 - 0.72 ** 2)];
+  const options = { now, digestId: localDate(now), windowDays: 2, vectorOf: vectors };
+  for (const profileMatrix of [[[1, 0]], [[1, 0], [1, 0]]]) {
+    const output = brewDigest(golden.feed, { profileMatrix }, { votes }, options);
+    assert.ok(output.scored.length);
+    assert.ok(Math.abs(output.scored[0].topic - 0.72) < 1e-6, output.scored[0].topic);
+  }
+});
+
+test("short profiles retain context weights and learn in the direction of feedback", () => {
+  const matrix = [[2, 0], [0, 0.4]];
+  for (const value of [1, -1]) {
+    const votes = new Map([1, 2].map(i => [i, { value, grade: value > 0 ? 100 : 0, reasons: [], at: i }]));
+    const row = learnedProfileRow(votes, () => [1, 0], matrix);
+    near(row[0], (29 * 0.5 + value) / 30, "core");
+    near(row[1], 29 * 0.2 / 30, "context");
+  }
 });

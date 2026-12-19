@@ -568,9 +568,9 @@ def append_learned_profile(
 ) -> np.ndarray:
     """Pure deployment-equivalent Rocchio composition for train-only replay.
 
-    This preserves the historical *row-mass* ramp, not a bounded score influence.
-    In particular, the first vote is suppressed, the second can append a row,
-    and large static matrices can give that row full cosine weight by vote 3.
+    The second informative rating enables learning. With fewer than three
+    rows, start the new row at the current mean so adding it does not dilute
+    the topic score. Larger profiles keep the historical row-mass ramp.
     """
     if vote_count <= 0 or learned_vector is None:
         return static_mat.copy()
@@ -587,8 +587,14 @@ def append_learned_profile(
     gamma = min(0.25, vote_count / 60.0)
     if gamma < 0.02:
         return static_mat.copy()
-    learned_weight = gamma * static_mat.shape[0] / (1.0 - gamma)
-    learned_row = ((learned / norm) * learned_weight).reshape(1, -1)
+    if 0 < len(static_mat) < 3:
+        # Match _multi_cosine: cap each row's norm at one, retaining context weights.
+        norms = np.linalg.norm(static_mat, axis=1, keepdims=True)
+        center = (static_mat / np.maximum(norms, 1.0)).mean(axis=0)
+        learned_row = (1.0 - gamma) * center + gamma * (learned / norm)
+    else:
+        learned_weight = gamma * static_mat.shape[0] / (1.0 - gamma)
+        learned_row = (learned / norm) * learned_weight
     return np.vstack([static_mat, learned_row]).astype(np.float32)
 
 

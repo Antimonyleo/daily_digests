@@ -3,7 +3,7 @@
 // copies, cross-day repeats, quality gate, scoring, then selection.
 // Everything that does not depend on the reader comes precomputed in the feed
 // (browser/reader_feed.py); this module only applies the reader's own state.
-import { scorePool, unit, fuse, negativePenalty, DEFAULTS as RANK_DEFAULTS } from "./rank.mjs";
+import { scorePool, prepareProfile, unit, fuse, negativePenalty, DEFAULTS as RANK_DEFAULTS } from "./rank.mjs";
 import { attributeItems, topicSelectionOrder, fold } from "./profile.mjs";
 import {
   SELECT_DEFAULTS, DEADLINE_SECTIONS, filterOffTopic, dynamicSectionCaps, researchCeiling, pickTopPerSection,
@@ -86,7 +86,8 @@ export function voteExemplars(latest, vectorOf) {
 
 // The learned profile row (votes._rebuild_rocchio_profile + rank/profile
 // append_learned_profile): recent topic ratings pull harder.
-export function learnedProfileRow(latest, vectorOf, staticRows) {
+export function learnedProfileRow(latest, vectorOf, matrix) {
+  const staticRows = matrix.length;
   const canonical = [...latest.values()].sort((a, b) => b.at - a.at)
     .filter((vote) => isSemanticVote(vote.value, vote.reasons || []));
   if (!canonical.length || !staticRows) return null;
@@ -103,6 +104,15 @@ export function learnedProfileRow(latest, vectorOf, staticRows) {
   const norm = Math.fround(Math.hypot(...learned));
   const gamma = Math.min(0.25, canonical.length / 60);
   if (!(norm >= 1e-6) || gamma < 0.02) return null;
+  // Below three rows a new row also enlarges the top-three mean's divisor.
+  // Start at the existing weighted mean, then move toward the rated papers.
+  if (staticRows < 3) {
+    const rows = prepareProfile(matrix);
+    return Array.from(learned, (x, i) => {
+      const center = rows.reduce((sum, row) => sum + row.w * row.u[i], 0) / staticRows;
+      return Math.fround((1 - gamma) * center + gamma * x / norm);
+    });
+  }
   const rowWeight = gamma * staticRows / (1 - gamma);
   return Array.from(learned, (x) => Math.fround(Math.fround(x / norm) * rowWeight));
 }
@@ -843,7 +853,7 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   funnel.after_quality_gate = items.length;
 
   // Scoring (rank/ranker.score_items_with_features + negative interests).
-  const learned = learnedProfileRow(latest, vectorOf, reader.staticRows ?? reader.profileMatrix.length);
+  const learned = learnedProfileRow(latest, vectorOf, reader.profileMatrix);
   const profile = learned ? [...reader.profileMatrix, learned] : reader.profileMatrix;
   const penalty = reasonPenaltyMap(latest, now);
   const exemplars = voteExemplars(latest, vectorOf);
