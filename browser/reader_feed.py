@@ -712,6 +712,39 @@ def split_feed(feed, main_days=MAIN_DAYS):
              "main_from": start, "items": older})
 
 
+def publish_recent_vectors(main, manifests, output):
+    """Copy existing f16 rows in recent feed order. Keep the original references for long gaps."""
+    if not manifests or not main["items"]:
+        return
+    matrices = []
+    signature = None
+    row_bytes = 384 * 2
+    for path, checksum in zip(manifests, main["vectors"], strict=True):
+        info = json.loads(path.read_text())
+        if (info.get("version") != 1 or info.get("public_only") is not True
+                or info.get("dtype") != "float16-le" or info.get("dimension") != 384
+                or info.get("file") != f"public-embeddings-{checksum[:20]}.f16"
+                or not info.get("signature") or (signature and info["signature"] != signature)):
+            return
+        signature = info["signature"]
+        source = path.parent / info["file"]
+        if not source.is_file():
+            return
+        raw = source.read_bytes()
+        if len(raw) != info["bytes"] or len(raw) != row_bytes * len(info["hashes"]) or hashlib.sha256(raw).hexdigest() != checksum:
+            return
+        matrices.append(memoryview(raw))
+    refs = [item["vector"] for item in main["items"]]
+    if len(refs) * row_bytes >= sum(len(matrices[m]) for m in {m for m, _ in refs}):
+        return
+    packed = b"".join(matrices[m][r * row_bytes:(r + 1) * row_bytes] for m, r in refs)
+    checksum = hashlib.sha256(packed).hexdigest()
+    name = f"reader-vectors-{checksum[:20]}.f16"
+    (output / name).write_bytes(packed)
+    main["recent_vectors"] = {"file": name, "sha256": checksum, "bytes": len(packed), "signature": signature,
+                              "version": 1, "public_only": True, "dimension": 384, "dtype": "float16-le"}
+
+
 def _load_collect_sources():
     spec = importlib.util.spec_from_file_location("browser_collect_sources_feed", _HERE / "collect_sources.py")
     module = importlib.util.module_from_spec(spec)
@@ -745,6 +778,7 @@ def main():
         print(f"{missing} of {len(feed['items'])} papers have no public vector", file=sys.stderr)
         return 1
     main, older = split_feed(feed)
+    publish_recent_vectors(main, args.vectors, args.output.parent)
     # Publish collection times with the main file. A retained source can be
     # much older than this build, even when all of its items are usable.
     for name, stat in main["sources"].items():

@@ -29,10 +29,11 @@ export function needsCatchup(main, { now, days }) {
 }
 
 // Decode a published f16 manifest after checking its bytes against the checksum.
-export async function decodeVectors(manifest, bytes, { digest, signature } = {}) {
+export async function decodeVectors(manifest, bytes, { digest, signature, rows } = {}) {
+  const count = rows ?? (Array.isArray(manifest.hashes) ? manifest.hashes.length : NaN);
   if (manifest.version !== 1 || manifest.public_only !== true || manifest.dimension !== DIMENSION
-    || manifest.dtype !== "float16-le" || !Array.isArray(manifest.hashes)
-    || manifest.bytes !== manifest.hashes.length * DIMENSION * 2 || bytes.byteLength !== manifest.bytes) {
+    || manifest.dtype !== "float16-le"
+    || manifest.bytes !== count * DIMENSION * 2 || bytes.byteLength !== manifest.bytes) {
     throw new Error("Public vectors do not match the expected format");
   }
   if (signature && manifest.signature !== signature) throw new Error("Public vectors come from another model");
@@ -63,7 +64,8 @@ export async function loadFeed({ base, now, days, signature, normalize, manifest
   const main = await get("reader-feed.json");
   if (!validFeed(main)) throw new Error("The reader feed is not in the expected format");
   let items = main.items;
-  if (days && needsCatchup(main, { now, days })) {
+  const olderNeeded = days && needsCatchup(main, { now, days });
+  if (olderNeeded) {
     const older = await get("reader-feed-catchup.json");
     if (!older || older.version !== 1 || older.generated_at !== main.generated_at
       || older.main_from !== main.main_from || !Array.isArray(older.items)) {
@@ -85,17 +87,10 @@ export async function loadFeed({ base, now, days, signature, normalize, manifest
     main.sources[name] = { ...source, ok: false, expired: true, items: 0, by_days: undefined };
   }
   if (expired.size) items = items.filter(it => !expired.has(it.spec ?? it.source));
-  const wanted = new Set(items.filter((it) => Array.isArray(it.vector)).map((it) => it.vector[0]));
-  const matrices = new Map();
   const digest = sha256(crypto);
-  for (const name of manifests) {
-    if (matrices.size === wanted.size) break;
-    let manifest;
-    try { manifest = await get(name); } catch { continue; }
-    const number = main.vectors.indexOf(manifest?.sha256);
-    if (number < 0 || !wanted.has(number) || matrices.has(number)) continue;
+  const readMatrix = async (manifest, rows) => {
     const bytes = await get(manifest.file, "bytes");
-    const matrix = await decodeVectors(manifest, bytes, { digest, signature });
+    const matrix = await decodeVectors(manifest, bytes, { digest, signature, rows });
     // f16 storage perturbs row lengths. Apply the same normalization as
     // embed_texts once per public row, before scoring near-tied candidates.
     if (normalize) {
@@ -103,13 +98,35 @@ export async function loadFeed({ base, now, days, signature, normalize, manifest
         matrix.set(normalize(matrix.subarray(i, i + DIMENSION)), i);
       }
     }
-    matrices.set(number, matrix);
+    return matrix;
+  };
+  // A short gap only needs the recent rows. Keep offsets from before the
+  // expiry filter. A missing or corrupt pack falls back to the full matrices.
+  const pack = main.recent_vectors;
+  const recent = pack && !olderNeeded
+    ? await readMatrix(pack, main.items.length).catch(() => null) : null;
+  const matrices = new Map();
+  const refs = new Map();
+  if (recent) {
+    matrices.set(0, recent);
+    main.items.forEach((item, i) => {
+      if (!expired.has(item.spec ?? item.source)) refs.set(item.key, [0, i]);
+    });
+  } else {
+    for (const item of items) if (Array.isArray(item.vector)) refs.set(item.key, item.vector);
+    const wanted = new Set([...refs.values()].map(([n]) => n));
+    for (const name of manifests) {
+      if (matrices.size === wanted.size) break;
+      let manifest;
+      try { manifest = await get(name); } catch { continue; }
+      const number = main.vectors.indexOf(manifest?.sha256);
+      if (number < 0 || !wanted.has(number) || matrices.has(number)) continue;
+      matrices.set(number, await readMatrix(manifest));
+    }
+    if (matrices.size !== wanted.size) throw new Error("The public vectors for this feed are unavailable");
   }
-  const absent = [...wanted].filter((n) => !matrices.has(n));
-  if (absent.length) throw new Error("The public vectors for this feed are unavailable");
-  // A record's [manifest, row] is only meaningful in the build it came from;
-  // records kept from earlier days (ratings, pins) must carry their own vector.
-  const refs = new Map(items.filter((it) => Array.isArray(it.vector)).map((it) => [it.key, it.vector]));
+  // Only this build's references are meaningful. Older ratings and pins
+  // must carry their own vector.
   const personal = new Map();
   const vectorOf = (key, record) => {
     const ref = refs.get(key);

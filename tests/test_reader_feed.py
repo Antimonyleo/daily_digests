@@ -328,3 +328,30 @@ def test_published_feed_keeps_collection_time_and_marks_a_retained_source(tmp_pa
     assert feed["sources"]["Example Meetings"]["fetched_at"] == earlier
     assert feed["sources"]["Example Meetings"]["carried_forward"] is True
     assert not feed["sources"]["Example Courses"].get("carried_forward")
+
+
+def test_recent_vectors_copy_original_rows_in_feed_order(tmp_path):
+    paths = []
+    vectors = []
+    for i in range(2):
+        raw = bytes([i + 1]) * 768 + bytes([i + 3]) * 768
+        checksum = hashlib.sha256(raw).hexdigest()
+        vectors.append(checksum)
+        path = tmp_path / f"m{i}.json"
+        filename = f"public-embeddings-{checksum[:20]}.f16"
+        (tmp_path / filename).write_bytes(raw)
+        path.write_text(json.dumps(dict(version=1, public_only=True, dtype="float16-le", dimension=384,
+                                        signature="model", file=filename, sha256=checksum, bytes=len(raw),
+                                        hashes=["a", "b"])))
+        paths.append(path)
+    main = {"vectors": vectors, "items": [{"vector": [1, 1]}, {"vector": [0, 0]}]}
+    reader_feed.publish_recent_vectors(main, paths, tmp_path)
+    packed = main["recent_vectors"]
+    assert packed["signature"] == "model" and "hashes" not in packed
+    assert (tmp_path / packed["file"]).read_bytes() == b"\x04" * 768 + b"\x01" * 768
+    assert main["items"][0]["vector"] == [1, 1]
+    # Damaged input must never acquire a valid checksum under a new name.
+    (tmp_path / json.loads(paths[0].read_text())["file"]).write_bytes(b"X" * 1536)
+    fresh = {"vectors": vectors, "items": main["items"]}
+    reader_feed.publish_recent_vectors(fresh, paths, tmp_path)
+    assert "recent_vectors" not in fresh

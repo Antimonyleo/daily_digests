@@ -41,7 +41,7 @@ async function site({ tamper = false } = {}) {
     if (!body) return { ok: false, status: 404 };
     return { ok: true, text: async () => JSON.stringify(body), arrayBuffer: async () => body };
   };
-  return { fetcher, asked, main, older };
+  return { fetcher, asked, main, older, files };
 }
 
 test("a short gap reads only the recent file and its vectors", async () => {
@@ -120,4 +120,31 @@ test("an expired source cannot supply picks or inflate coverage in either feed f
   assert.equal(feed.sources.Index.by_days, undefined);
   assert.deepEqual(feed.distinct_research, [1, 1]);
   assert.equal(feed.sources.Journal.ok, true);
+});
+
+test("recent vectors follow original item order across expired sources and use no full manifests", async () => {
+  const { fetcher, asked, main, files } = await site();
+  const pack = await manifestFor([0.5, 1], "recent");
+  const ordered = new Uint16Array(pack.bytes);
+  ordered.fill(0);
+  ordered[1] = f16bits(0.5);
+  ordered[DIMENSION] = f16bits(1);
+  pack.manifest.sha256 = await hex(pack.bytes);
+  delete pack.manifest.hashes;
+  main.recent_vectors = pack.manifest;
+  files[pack.manifest.file] = pack.bytes;
+  main.sources = { Index: { ok: true, fetched_at: new Date(now - 3 * DAY).toISOString() } };
+  main.items[0].source = "Index";
+  const load = days => loadFeed({ base: "https://x.example/", now, days, fetcher, crypto: webcrypto });
+  const recent = await load(4);
+  assert.deepEqual(asked, ["reader-feed.json", pack.manifest.file]);
+  assert.equal(recent.vectorOf("k1"), null);
+  assert.equal(recent.vectorOf("k2")[0], 1);
+  asked.length = 0;
+  const older = await load(9);
+  assert.ok(!asked.includes(pack.manifest.file));
+  assert.equal(older.vectorOf("k3")[0], 0.25);
+  assert.equal(older.vectorOf("k2")[0], 1);
+  files[pack.manifest.file] = new ArrayBuffer(pack.bytes.byteLength);
+  assert.equal((await load(4)).vectorOf("k2")[0], 1);
 });

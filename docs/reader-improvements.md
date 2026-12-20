@@ -673,3 +673,38 @@ At 320 px it ends at 600 px. The example dialog contains two fictional
 papers locally so the page can keep blocking frames. In a saved edition
 with 85 prior ratings, mean card height at 390 px fell from 446 to 395 px
 with 44 px rating controls. At 1280 px it fell from 237 to 227 px.
+
+## Reusing public vectors and checking repeated Funding work · December 19
+
+A recent feed can reference a few rows of the older public matrix. This
+used to trigger downloads of both complete matrices and both text indexes.
+The build now copies existing f16 rows in recent feed order into one smaller
+file. It runs no new inference. The original matrices remain available for
+longer gaps, older Readers and recovery if the smaller file fails validation.
+
+With the December 15 fixture, four-day feed loading fell from five requests
+to two and saved 5.46 MiB before HTTP compression. All 4,195 recent records
+and their normalized vectors matched. A 14-day replay matched all 7,957
+records. Missing and damaged files both recovered the original rows.
+On a second production snapshot the same build retained 8,778 records,
+including 4,949 recent rows.
+
+Five fresh Chrome sessions per version replayed the same US API inputs
+and delays as above. Median cold time was 30.01 s before and 28.45 s
+after. The time to start paper comparison was essentially unchanged at
+6.0 s, and CPU timings varied. The reliable gain is fewer downloaded
+bytes. Warm time was 5.91 s before and 5.43 s after.
+
+Of 103 Funding and Event results, the Reader already embedded just 82
+different texts. All 82 reached scoring and 80 passed the actionability
+check. An immediate repeat with unchanged responses required zero new
+embeddings. All 132 local US inputs and 205 German inputs produced
+identical vectors across versions. All 1,620 US and 1,693 German candidate
+scores and the corresponding ordered selections matched.
+
+Three archived public Funding caches matched 9, 27 and 37 of 82 model
+inputs exactly. In the last cache another 15 matched only with different
+padding, and 30 had no match at any valid width. Reusing just the 37 exact
+matches gave 23.96 s and 28.47 s cold in two isolated trials. Neither met
+the 20 s goal. The public Funding cache stays out of the build. No topics,
+personal searches or cache keys enter the new file.
