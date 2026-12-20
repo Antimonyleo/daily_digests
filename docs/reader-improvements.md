@@ -748,3 +748,42 @@ Across the three profiles, all 386 local vectors, 4,479 candidate scores,
 API request counts and ordered picks matched. Warm runs needed no new
 embeddings. An uninstrumented US build took 25.28 s cold. The full US
 Brew still exceeds the 20 s target.
+
+## Deferring older personal search results · December 20
+
+PubMed and OpenAlex can return a whole calendar day at the start of
+a rolling window. In one US search, 36 papers on that day and two older
+papers were already outside the four-day ranking window. The Reader now
+defers inference for such papers while keeping the records for coverage,
+duplicate matching and publication links. Retained papers and any text
+needed by a current copy still get vectors. Funding and Events are unchanged.
+
+The local tokenizer measures the original groups of four. A shorter group
+keeps the same padding, even if its longest paper was deferred. The local
+search cache remembers that width so a later Catch-up can encode the paper
+without changing the other batches. In a browser test with an expanding
+window, four passes needed 40, 0, 38 and 0 new vectors. All 78 restored
+or retained vectors matched the original.
+
+Chrome 152 on the same 12-CPU host used a fixed December 20 clock, a
+public snapshot, recorded responses and simulated download delays. Times
+run from Brew to visible cards. Both US profiles included Funding and Events.
+
+| US profile | Runs per build | Paper embeddings | Paper stage | Cold | Warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Soft matter and quantum materials | 5 | 78 → 40 | 17.67 → 8.56 s | 36.50 → 29.23 s | 5.62 → 5.49 s |
+| Cancer immunotherapy and three related topics | 1 | 168 → 139 | 43.53 → 30.09 s | 66.11 → 51.36 s | 6.43 → 6.31 s |
+
+The first row reports medians. Peak sampled browser process tree PSS
+rose from 1,426 to 1,526 MiB. A separate uninstrumented run took 24.33 s
+cold, including 7.17 s comparing papers and 10.53 s processing deadlines.
+The result still exceeds 20 s. The larger search returned 172 records,
+including 89 from PubMed and 73 from OpenAlex.
+
+The December 16 replay deferred only four papers in each of three
+profiles. Cold times were nearly unchanged for the US (25.44 → 25.53 s),
+Germany (17.80 → 17.67 s) and default sections (15.04 → 14.72 s), one
+comparison each. Across the five cases the 753 computed vectors and
+9,735 candidate scores matched exactly. Request counts, search records
+and ordered cards matched on both Cold and Warm runs. These comparisons
+test preservation of existing recommendations, not reader satisfaction.

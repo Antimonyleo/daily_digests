@@ -1341,7 +1341,7 @@ export async function personalRecords(items, { now, specs = [], embedPassages, s
     row.id = row.after + k / (clusters.get(row.after) + 1);
     row.key = await itemKey(row.source, row.external_id);
   }
-  const vectors = rows.length ? await embedPassages(rows.map(itemText)) : [];
+  const vectors = rows.length ? await embedPassages(rows.map(itemText), rows) : [];
   const copies = rows.map(cloneRow);
   const d = dedupeRules(rules);
   d.preservePreprintLinks(copies);

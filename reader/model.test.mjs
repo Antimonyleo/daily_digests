@@ -133,3 +133,34 @@ test("threaded inference shares two models on capable desktops and keeps the old
   assert.deepEqual(cpuPlan({ hardwareConcurrency: 12 }, true), { workers: 1, threads: 1 });
   assert.deepEqual(cpuPlan({ ...big, userAgentData: { mobile: true } }, true), { workers: 5, threads: 1 });
 });
+
+test("windowed inference keeps the original batch width even when its longest paper is out of range", async () => {
+  const { windowBatches } = await import("./model.mjs");
+  const texts = ["long", "a", "bb", "ccc", "x".repeat(600), "restored"];
+  const wanted = new Set(["a", "bb", "restored"]);
+  const calls = [];
+  const widths = new Map([["restored", 29]]);
+  const batches = await windowBatches(texts, wanted, widths, async rows => {
+    calls.push(rows);
+    return rows.map(text => text.length + 2);
+  });
+  assert.deepEqual(calls.flat(), ["a", "bb", "ccc", "long", texts[4]]);
+  assert.deepEqual(batches, [{ texts: ["a", "bb"], width: 6 }, { texts: ["restored"], width: 29 }]);
+  assert.equal(widths.get("long"), 6);
+  assert.equal(widths.get(texts[4]), 512);
+});
+
+test("blocked helpers serialize padded retries and keep later ordinary calls usable", async () => {
+  const { cpuEncoder } = await import("./model.mjs");
+  let busy = false;
+  const encode = cpuEncoder(2, () => async () => { throw new Error("blocked"); }, async (texts, width) => {
+    assert.equal(busy, false);
+    busy = true;
+    await new Promise(resolve => setImmediate(resolve));
+    busy = false;
+    return texts.map(text => [text, width]);
+  });
+  assert.deepEqual(await Promise.all([encode.batch(0, { texts: ["a"], width: 11 }),
+    encode.batch(1, { texts: ["b"], width: 20 })]), [[["a", 11]], [["b", 20]]]);
+  assert.deepEqual(await encode(["c"]), [["c", undefined]]);
+});

@@ -159,28 +159,51 @@ async function textHash(text) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// embedPassages through the kept vectors: only texts never embedded (or not
-// used for SEARCH_VECTOR_DAYS) reach embed(), which loads the model on demand.
-export async function keptPassageVectors(texts, { store, tag, now, embed }) {
+// Keep every record for coverage, version links and deduplication. A single
+// in-window or retained copy is enough to require its exact text.
+export function wantedPassages(texts, rows, cutoff, retained) {
+  return new Set(texts.filter((_, i) => rows[i].section !== "research"
+    || !(rows[i].window < cutoff) || retained.has(rows[i].key)));
+}
+
+// A deferred entry stores just its batch width until a wider window needs it.
+export async function keptPassageVectors(texts, { store, tag, now, embed, wanted = new Set(texts) }) {
   const saved = await store.getValue(SEARCH_VECTORS, null);
   const entries = saved?.tag === tag ? { ...saved.entries } : {};
   const cutoff = now - SEARCH_VECTOR_DAYS * 86400000;
   const hashes = await Promise.all(texts.map(textHash));
   const missing = new Map();
-  const usable = (e) => e?.at >= cutoff && e.vec instanceof Float32Array && e.vec.length > 0;
-  hashes.forEach((h, i) => { if (!usable(entries[h]) && !missing.has(h)) missing.set(h, texts[i]); });
+  const widths = new Map();
+  const usable = e => e?.at >= cutoff && ((e.vec instanceof Float32Array && e.vec.length > 0)
+    || (e.vec == null && Number.isInteger(e.width) && e.width > 0 && e.width <= 512));
+  hashes.forEach((h, i) => {
+    const e = entries[h], text = texts[i];
+    if (usable(e)) {
+      if (e.vec || !wanted.has(text)) return;
+      widths.set(text, e.width);
+    }
+    missing.set(h, text);
+  });
+  let embedded = 0;
   if (missing.size) {
-    const fresh = await embed([...missing.values()]);
-    [...missing.keys()].forEach((h, i) => { entries[h] = { vec: Float32Array.from(fresh[i]), at: now }; });
+    const fresh = await embed([...missing.values()], wanted, widths);
+    [...missing.keys()].forEach((h, i) => {
+      const text = missing.get(h);
+      if (fresh[i]) {
+        entries[h] = { vec: Float32Array.from(fresh[i]), at: now };
+        embedded++;
+      } else if (widths.has(text) && !wanted.has(text)) entries[h] = { width: widths.get(text), at: now };
+      else throw new Error("Missing search embedding");
+    });
   }
   for (const h of hashes) entries[h].at = now;
   const kept = Object.entries(entries).filter(([, e]) => usable(e))
     .sort((a, b) => b[1].at - a[1].at).slice(0, SEARCH_VECTOR_MAX);
-  const vectors = hashes.map((h) => entries[h].vec);
+  const vectors = hashes.map((h) => entries[h].vec ?? null);
   try {
     await store.setValue(SEARCH_VECTORS, { tag, entries: Object.fromEntries(kept) });
   } catch { /* a full store only costs the next brew the embedding again */ }
-  return { vectors, embedded: missing.size };
+  return { vectors, embedded };
 }
 
 // The searches' requests, minus what a page may not set: browsers refuse a
@@ -262,7 +285,8 @@ export async function runReaderBrew(input, progress, deps) {
   const feed = loaded.feed;
   check();
   await store.refreshRecords(feed.items);
-  loaded.setPersonal(await store.personalVectors());
+  const keptVectors = await store.personalVectors();
+  loaded.setPersonal(keptVectors);
 
   // The model loads only when something needs embedding.
   let embedder = null;
@@ -308,9 +332,6 @@ export async function runReaderBrew(input, progress, deps) {
   let deadlineStats = null; // null: not asked (brewDigest's coverage gate skips them)
   const specs = feed.source_specs || [];
   const specByName = new Map(specs.map((spec) => [spec.name, spec]));
-  const embedPassages = async (texts) => (await keptPassageVectors(texts, { store, now,
-    tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
-    embed: async (missing) => (await model()).embedPassages(missing) })).vectors;
   // Search eligibility depends on settings alone, so no need to wait for inference.
   const merged = readerSettings(snake);
   const deadlineOn = { opportunities: sectionOn(merged, "opportunities"), events: sectionOn(merged, "events") };
@@ -336,6 +357,20 @@ export async function runReaderBrew(input, progress, deps) {
     prepareTopics(),
   ]);
   check();
+  const retained = new Set(keptVectors.map(([key]) => key));
+  const cutoff = now - poolDays(windowDays, { minWindowDays: reader.settings?.minWindowDays ?? 4 }) * 86400000;
+  const embedPassages = async (texts, rows) => {
+    // On a history rebuild, use the ordinary passage memo so overlapping
+    // imported papers keep their place outside the fresh model batches.
+    const wanted = rows && !missing.length ? wantedPassages(texts, rows, cutoff, retained) : new Set(texts);
+    return (await keptPassageVectors(texts, { store, now, wanted,
+      tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
+      embed: async (fresh, needed, widths) => {
+        const encoder = await model();
+        return encoder.embedWindow && (widths.size || fresh.some(t => !needed.has(t)))
+          ? encoder.embedWindow(fresh, needed, widths) : encoder.embedPassages(fresh);
+      } })).vectors;
+  };
   async function mergeResults(items, recordFields) {
     const records = await searches.personalRecords(items, { now, specs, embedPassages, recordFields });
     loaded.setPersonal(records.filter(r => r.vector).map(r => [r.key, r.vector]));

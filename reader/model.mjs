@@ -8,7 +8,7 @@
 // site. Served from a repository checkout (no build.json) the reader uses the
 // development copies under prototypes/browser-compute/ and browser/.
 import { readerThreads } from "./pwa.mjs";
-import { createReaderEmbedder } from "./embed.mjs";
+import { createReaderEmbedder, unitFloat32 } from "./embed.mjs";
 
 export const DEV_BUILD_INFO = Object.freeze({
   models: "../prototypes/browser-compute/assets/models/",
@@ -87,9 +87,11 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     capabilities.gpu = Boolean(adapter);
     if (adapter) env.backends.onnx.webgpu.adapter = adapter;
   }
+  let tokenizerPromise, width;
+  const getTokenizer = (options) => tokenizerPromise ??= AutoTokenizer.from_pretrained("bge-small", { local_files_only: true, ...options });
   const engine = compute.createEmbeddingEngine({
     mode, capabilities, env: env.backends.onnx, progress, shouldCancel,
-    loadTokenizer: (options) => AutoTokenizer.from_pretrained("bge-small", { local_files_only: true, ...options }),
+    loadTokenizer: getTokenizer,
     loadModel: async ({ exportKind, ...options }) => {
       // The Reader reports encoding progress only. Let the browser read
       // compressed model bytes directly instead of copying streamed chunks.
@@ -99,16 +101,76 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
         session_options: { graphOptimizationLevel: "disabled" } });
       return options.device === "webgpu" ? compute.guardGPUModel(model, env.backends.onnx.webgpu.device) : model;
     },
-    prepareBatch: tokenizer.prepareBertBatch,
+    prepareBatch(raw, options) {
+      const batch = tokenizer.prepareBertBatch(raw, options);
+      if (width > batch.dims[1]) {
+        for (const [key, rows] of Object.entries(batch.encoded)) {
+          for (const row of rows) while (row.length < width) row.push(key === "input_ids" ? options.padId : 0);
+        }
+        batch.dims[1] = width;
+      }
+      return batch;
+    },
     makeTensor: (data, dims) => new Tensor("int64", data, dims),
   });
-  if (parallel && mode === "cpu" && typeof Worker !== "undefined") {
-    engine.embed = cpuEncoder(plan.workers, () => createHelper(info), engine.embed, progress);
-  }
-  // Only the parent deduplicates. A private helper memo could remove rows
-  // from a later batch and change quantized inference for its neighbours.
+  // A session processes one call at a time, including the single-threaded fallback.
+  const run = engine.embed;
+  const encode = async (texts, padTo) => {
+    width = padTo;
+    try { return await run(texts); } finally { width = undefined; }
+  };
+  const workers = parallel && mode === "cpu" && typeof Worker !== "undefined" ? plan.workers : 0;
+  engine.embed = workers ? cpuEncoder(workers, () => createHelper(info), encode, progress) : encode;
   const cached = parallel ? memo.withEmbeddingMemo(engine, { shouldCancel }) : engine;
-  return Object.assign(createReaderEmbedder(cached), { engine: cached });
+  const reader = createReaderEmbedder(cached);
+  async function embedWindow(texts, wanted, widths) {
+    const batches = await windowBatches(texts, wanted, widths, async rows => {
+      const tokenizer = await getTokenizer();
+      const raw = await tokenizer(rows, { padding: false, truncation: false, return_tensor: false });
+      return raw.input_ids.map(row => row.length);
+    });
+    const output = new Map();
+    const total = batches.reduce((n, b) => n + b.texts.length, 0);
+    // Long batches first so neither worker is left with all the largest abstracts.
+    batches.sort((a, b) => b.width * b.texts.length - a.width * a.texts.length);
+    const next = async i => {
+      while (batches.length) {
+        if (shouldCancel()) throw new Error("Brew stopped before publication");
+        const batch = batches.shift();
+        const vectors = workers ? await engine.embed.batch(i, batch) : await encode(batch.texts, batch.width);
+        batch.texts.forEach((t, j) => output.set(t, unitFloat32(vectors[j])));
+        progress({ phase: "encoding", completed: output.size, total });
+      }
+    };
+    const lanes = workers > 1 && largePassageBatch(texts.filter(t => wanted.has(t))) ? workers : 1;
+    await Promise.all(Array.from({ length: lanes }, (_, i) => next(i)));
+    return texts.map(t => output.get(t) ?? null);
+  }
+  return Object.assign(reader, { engine: cached, embedWindow });
+}
+
+function orderedTexts(texts) {
+  return texts.map((text, index) => ({ text, index, length: Array.from(text).length }))
+    .sort((a, b) => a.length - b.length);
+}
+
+// Removing a row before tokenization changes the padding and sometimes the
+// scores of its neighbours. Keep the original four-row groups and remember
+// the width of deferred papers in case a later catch-up needs them.
+export async function windowBatches(texts, wanted, widths, tokenLengths) {
+  const fresh = orderedTexts(texts.filter(t => !widths.has(t))).map(row => row.text);
+  const restored = texts.filter(t => widths.has(t));
+  const lengths = fresh.length ? await tokenLengths(fresh) : [];
+  const batches = [];
+  for (let i = 0; i < fresh.length; i += 4) {
+    const width = Math.min(512, Math.max(...lengths.slice(i, i + 4)));
+    const rows = fresh.slice(i, i + 4);
+    for (const t of rows) if (!wanted.has(t)) widths.set(t, width);
+    const kept = rows.filter(t => wanted.has(t));
+    if (kept.length) batches.push({ texts: kept, width });
+  }
+  for (const t of restored) batches.push({ texts: [t], width: widths.get(t) });
+  return batches;
 }
 
 // WASM runs synchronously. Keep the Brew worker free to process network
@@ -116,7 +178,7 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
 export function cpuEncoder(count, create, fallback, progress) {
   const helpers = Array.from({ length: count }, create);
   let blocked = false;
-  return async texts => {
+  const encode = async texts => {
     if (blocked) return fallback(texts);
     const primary = async (part, report) => {
       if (!blocked) {
@@ -133,6 +195,17 @@ export function cpuEncoder(count, create, fallback, progress) {
     }));
     return parallelBatches(texts, encoders);
   };
+  let retry = Promise.resolve();
+  encode.batch = async (i, { texts, width }) => {
+    if (!blocked) {
+      try { return await helpers[i](texts, () => {}, width); }
+      catch { blocked = true; }
+    }
+    // Multiple failed helpers share a single fallback session.
+    retry = retry.then(() => fallback(texts, width));
+    return retry;
+  };
+  return encode;
 }
 
 export function cpuPlan(nav, isolated) {
@@ -158,8 +231,7 @@ export function largePassageBatch(texts) {
 // Quantized ONNX inference depends on batch companions. Match compute.mjs's
 // stable length sort and send whole four-row batches to each CPU worker.
 export async function parallelBatches(texts, encoders) {
-  const ordered = texts.map((text, index) => ({ text, index, length: Array.from(text).length }))
-    .sort((a, b) => a.length - b.length);
+  const ordered = orderedTexts(texts);
   const parts = encoders.map(() => []);
   // Assign expensive batches first. Estimate padding from the longest text,
   // capping only the estimate since the tokenizer already limits token count.
@@ -190,7 +262,7 @@ export async function parallelBatches(texts, encoders) {
 
 export function createHelper(info, spawn = () => new Worker(new URL("./encode-worker.mjs", import.meta.url), { type: "module" })) {
   let worker;
-  return async (texts, progress) => {
+  return async (texts, progress, width) => {
     worker ??= spawn();
     try {
       return await new Promise((resolve, reject) => {
@@ -200,7 +272,7 @@ export function createHelper(info, spawn = () => new Worker(new URL("./encode-wo
           else resolve(data.vectors);
         };
         worker.onerror = worker.onmessageerror = reject;
-        worker.postMessage({ texts, info });
+        worker.postMessage({ texts, info, width });
       });
     } catch (error) {
       worker.terminate();

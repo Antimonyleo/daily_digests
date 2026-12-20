@@ -105,3 +105,38 @@ test("source check keeps partial searches, unreadable details, page limits and r
   assert.equal(oldestPublicUpdate(feed), earlier);
   assert.equal(oldestPublicUpdate({ generated_at: feed.generated_at }), feed.generated_at);
 });
+
+test("old papers retain batch widths, stay cheap on repeat and come back for catch-up", async () => {
+  const { keptPassageVectors, SEARCH_VECTORS } = await import("./worker.mjs");
+  const store = openStore(memoryAdapter());
+  const now = Date.UTC(2026, 11, 20);
+  const calls = [];
+  const embed = async (texts, wanted, widths) => {
+    calls.push(texts);
+    return texts.map(text => {
+      if (wanted.has(text)) return [widths.get(text) ?? 9];
+      widths.set(text, 12);
+      return null;
+    });
+  };
+  const run = (texts, wanted) => keptPassageVectors(texts, { now, store, tag: "model", embed, wanted: new Set(wanted) });
+  const first = await run(["A", "B", "B"], ["B"]);
+  assert.equal(first.embedded, 1);
+  assert.equal(first.vectors[0], null);
+  assert.deepEqual(first.vectors[1], first.vectors[2]);
+  assert.equal(Object.values((await store.getValue(SEARCH_VECTORS)).entries).filter(e => e.width === 12).length, 1);
+  assert.equal((await run(["B", "A"], ["B"])).embedded, 0);
+  const wider = await run(["A", "B", "C"], ["A", "B", "C"]);
+  assert.deepEqual(wider.vectors.map(v => v[0]), [12, 9, 9]);
+  assert.deepEqual(calls, [["A", "B"], ["A", "C"]]);
+});
+
+test("only defer older research with no history or matching current text", async () => {
+  const { wantedPassages } = await import("./worker.mjs");
+  const old = { window: 99, section: "research" };
+  const rows = [old, { ...old, window: 100 }, { ...old, key: "pin" }, { ...old, section: "events" },
+    old, { ...old, window: 101 }, { ...old, section: "opportunities" }];
+  const texts = ["old", "boundary", "saved", "event", "shared", "shared", "grant"];
+  assert.deepEqual([...wantedPassages(texts, rows, 100, new Set(["pin"]))],
+    ["boundary", "saved", "event", "shared", "grant"]);
+});
