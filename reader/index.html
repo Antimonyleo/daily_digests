@@ -44,22 +44,23 @@
     <span id="brew-status" role="status"></span> <button type="button" id="brew-action">View progress</button>
   </aside>
   <main id="startup" class="shell" aria-labelledby="startup-title">
-    <p class="eyebrow">DailyDigest in your browser</p>
     <div id="tab-wait-actions" hidden>
       <p id="tab-wait-text"></p>
       <button id="use-this-tab" type="button">Use this tab instead</button>
     </div>
-    <div class="tea-cup" aria-hidden="true"><span class="steam s1"></span><span class="steam s2"></span><span class="steam s3"></span><span class="cup-bowl"></span><span class="cup-handle"></span></div>
-    <h1 id="startup-title">Putting the kettle on…</h1>
-    <p>Find relevant new papers, save what matters, and shape your next digest with ratings. <a id="open-example" href="../browser/example.html">See an example digest</a>.</p>
-    <p>This browser stores your profile, ratings and saved papers. Setup can send an edited topic to PubMed for spelling. Brewing searches sources including PubMed and OpenAlex with your topics.</p>
+    <div class="startup-heading">
+      <div class="tea-cup" aria-hidden="true"><span class="steam s1"></span><span class="steam s2"></span><span class="steam s3"></span><span class="cup-bowl"></span><span class="cup-handle"></span></div>
+      <h1 id="startup-title">Putting the kettle on…</h1>
+    </div>
+    <p>Get a daily reading list for your research. <button id="open-example" type="button" aria-haspopup="dialog">See an example digest</button></p>
     <form id="startup-topics-form" hidden>
       <label for="startup-topics">What would you like to read about?</label>
       <textarea id="startup-topics" rows="3" maxlength="1800" placeholder="Induced proximity&#10;Asymmetric catalysis&#10;RNA delivery" aria-describedby="startup-topics-hint"></textarea>
-      <p id="startup-topics-hint">Start with two or three topics, one per line (up to ten). This draft stays in this tab. You can adjust priorities in Setup.</p>
+      <p id="startup-topics-hint">One topic per line, up to ten. Review priorities in Setup.</p>
+      <p class="startup-privacy">This draft stays in this tab. This browser stores your profile, ratings and saved papers. Setup may send an edited topic to PubMed for spelling. Brew sends topics to PubMed and OpenAlex.</p>
       <button type="submit" id="startup-topics-continue">Continue with these topics</button>
       <p id="startup-topics-message" role="status"></p>
-      <p class="startup-restore">Already use DailyDigest? Bring your data from another browser.<br>
+      <p class="startup-restore">Already use DailyDigest?<br>
         <button type="button" id="startup-import">Import interests or saved items</button>
         <button type="button" id="startup-restore">Restore a backup</button></p>
     </form>
@@ -106,6 +107,19 @@
 
   <dialog id="example-dialog" class="shell" aria-label="Example digest">
     <form method="dialog"><button type="submit" autofocus>Back to my topics</button></form>
+    <div class="example-reading">
+      <h2>Example digest</h2>
+      <p>Two fictional papers for a reader interested in battery recycling and sustainable materials.</p>
+      <article>
+        <h3>A gentler way to recover battery materials</h3>
+        <p>In a lab comparison, a milder solvent recovered as much lithium as the standard process. The authors have yet to test it at industrial scale.</p>
+      </article>
+      <article>
+        <h3>How recycled materials affect battery lifetime</h3>
+        <p>Cells made with more recycled material lost capacity faster in this study. The gap narrowed when the team changed how it purified the recovered material.</p>
+      </article>
+      <p>Rate papers in your own digest to guide future recommendations.</p>
+    </div>
   </dialog>
 
   <dialog id="quick-guide" class="shell" aria-labelledby="quick-guide-title">

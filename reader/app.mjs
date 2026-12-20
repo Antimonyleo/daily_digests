@@ -2097,10 +2097,10 @@ function showStartup() {
   document.documentElement.dataset.page = "startup";
   $("#desk").hidden = true;
   const s = $("#startup"); s.hidden = false; s.dataset.state = "";
-  $("#startup-title").textContent = app.profile ? "Your reading desk is ready" : "Putting the kettle on…";
+  $("#startup-title").textContent = app.profile ? "Your reading desk is ready" : "DailyDigest";
   $("#startup-topics-form").hidden = !!app.profile;
   markStages("ready");
-  $("#startup-status").textContent = app.profile ? "" : "Ready. Continue to review your topics before saving.";
+  $("#startup-status").textContent = "";
   setStatus("Ready to read");
   const draft = sessionStorage.getItem("dailydigest-topic-draft-text");
   if (draft && !$("#startup-topics").value) $("#startup-topics").value = draft;
@@ -2637,16 +2637,7 @@ function wireShell() {
     sessionStorage.setItem("dailydigest-topic-draft", JSON.stringify(topics));
     go("#/settings");
   });
-  $("#open-example").addEventListener("click", (e) => {
-    e.preventDefault();
-    const dialog = $("#example-dialog");
-    // Created on demand: an empty sandboxed frame makes Chrome log a blocked-script warning.
-    if (!$("iframe", dialog)) dialog.append(Object.assign(document.createElement("iframe"), { title: "Illustrative research digest" }));
-    const frame = $("iframe", dialog);
-    frame.setAttribute("sandbox", "allow-same-origin");
-    frame.src = "../browser/example.html#preview";
-    dialog.showModal();
-  });
+  $("#open-example").addEventListener("click", () => $("#example-dialog").showModal());
   $("#example-dialog").addEventListener("close", () => $("#startup-topics").focus());
   // Display menu.
   const display = $("#display-menu");

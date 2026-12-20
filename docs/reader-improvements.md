@@ -636,3 +636,40 @@ in Chrome with 85 ratings and a saved edition.
 Ranking was faster in these trials. The difference in total elapsed
 time was small in either direction, with too few runs to infer an
 end-to-end speed change.
+
+## First Brew and first reading session · December 19
+
+After the reader starts a Brew with no cached topic vectors, the service
+worker can fetch the existing model and WASM runtime while the feed loads.
+The two files have public, versioned URLs. The preload message contains no
+topics. Opening the page and editing the draft trigger no model download.
+If the preload fails, the normal model request can retry. The Reader uses
+native response buffering for model bytes and still reports encoding progress.
+
+Paired replays used Chrome 152 with 12 logical CPUs and 32 GB reported,
+a fresh browser per pair of cold and warm runs, an active service worker,
+a fixed clock and the same recorded API responses as the baseline.
+The local server delayed the model by 4.75 s, WASM by 1.05 s, the feed
+by 1.4 s, each vector manifest by 160 ms and Transformers.js by 210 ms.
+Each Grants.gov detail response had a 50 ms delay. These waits model
+download latency, without simulating contention on a shared connection.
+
+| Fictional profile | Runs per version | Cold before → after | Warm before → after | Requests per Brew¹ | Ordered picks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default sections | 3 | 20.52 → 16.13 s | 4.35 → 4.36 s | 7 | 12 |
+| US with Funding and Events | 3 | 32.10 → 27.96 s | 6.06 → 6.02 s | 125 | 18 |
+| Germany with Funding and Events | 1 | 23.68 → 19.57 s | 4.67 → 4.73 s | 16 | 18 |
+
+¹ Recorded external API requests only. Times are medians for repeated runs.
+Across all 28 Brews, card IDs, titles, URLs and order matched. All 49, 132
+and 205 locally computed vectors respectively matched component by component.
+A separate US trial returned HTTP 503 on the first model download and
+recovered all 18 picks. The US comparison stages alone still took about
+21 seconds. Splitting the four-row batches changed 63 of 132 vectors, so
+the batch size, text, model, worker limits and ranking remain unchanged.
+
+At 390 px wide, the first Continue button ends at 568 px instead of 889 px.
+At 320 px it ends at 600 px. The example dialog contains two fictional
+papers locally so the page can keep blocking frames. In a saved edition
+with 85 prior ratings, mean card height at 390 px fell from 446 to 395 px
+with 44 px rating controls. At 1280 px it fell from 237 to 227 px.

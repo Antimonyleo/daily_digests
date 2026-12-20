@@ -43,13 +43,13 @@ Wording is kept verbatim unless it appears under "Deliberate wording changes".
 - [x] Print stylesheet (hides controls, expands `<details>`), the old rules: checked with print media on the published build (rating rows and the bar hidden, Details expanded, figures hidden).
 
 ### Startup and first visit
-- [x] Eyebrow `DailyDigest in your browser`, heading `Putting the kettle on…`, intro with the `See an example digest` link, and the privacy line. (idx:34-42)
-- [x] Topic draft labelled `What would you like to read about?`. Placeholder `Induced proximity / Asymmetric catalysis / RNA delivery`; hint `Start with two or three topics, one per line (up to ten). …`; button `Continue with these topics`. (idx:43-50)
+- [x] The cup and loading title give way to `DailyDigest` with an example digest button. The form explains local storage, PubMed spelling checks and topic searches before Continue.
+- [x] The topic draft asks `What would you like to read about?` with three examples. Enter one topic per line, up to ten, then choose `Continue with these topics`.
 - [x] Draft validation: `Use up to ten topics, each at most 160 characters. Adjust percentages on the next page.` (app:675-677; `parseTopicDraft` test)
 - [x] The draft persists in sessionStorage and reaches Setup as topic rows. (app:661-671, 975-989; browser drive)
-- [x] `Ready. Continue to review your topics before saving.` (app:1404)
-- [x] `Restore a backup`. (idx:49)
-- [x] Example dialog `Example digest` with `Back to my topics`; focus returns to the draft. (idx:63-66)
+- [x] The ready form replaces the loading stages and skeleton. The hint explains that priorities can be reviewed in Setup.
+- [x] `Import interests or saved items` and `Restore a backup` are available from the first visit.
+- [x] `Example digest` shows two fictional papers directly in the dialog. Closing it returns focus to the draft.
 - [x] Startup status `Warming up your reading desk. A fresh cup is on its way.` (idx:54)
 - [~] Startup stages list. `Loading the app` is dropped (no app download); `Opening your saved reading` / `Setting up your reading` and `Ready to read` remain. Pinned by shell-bar.test.mjs:28, which must be updated.
 - [ ] `Keeping these topics while the reading desk opens…`. Not needed: the desk opens instantly.

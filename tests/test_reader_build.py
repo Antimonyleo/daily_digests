@@ -287,3 +287,13 @@ def test_reader_limits_scripts_and_keeps_theme_before_first_paint(site):
     assert "worker-src 'self';" in html and "object-src 'none';" in html
     assert '<script>' not in html
     assert html.index(f'src="./theme.mjs?v={report["release"]}"') < html.index('<body')
+
+
+def test_startup_example_is_readable_without_frames(site):
+    root, _ = site
+    html = (root / "reader/index.html").read_text()
+    assert "frame-src 'none'" in html
+    dialog = html.split('<dialog id="example-dialog"', 1)[1].split("</dialog>", 1)[0]
+    assert "fictional" in dialog.lower() and dialog.count("<article>") == 2
+    assert "Back to my topics" in dialog
+    assert "../browser/example.html" not in html
