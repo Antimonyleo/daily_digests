@@ -216,6 +216,20 @@ const calls = [];
 const reg = await p.registerReaderSW({ isolate: true, base: "https://example.org/d/reader/pwa.mjs?v=x",
   nav: { serviceWorker: { register: async (url, opts) => { calls.push([String(url), opts.scope]); return { scope: opts.scope }; } } } });
 out.register = calls;
+const desk = new Map();
+const storage = { getItem: k => desk.get(k), setItem: (k,v) => desk.set(k,v) };
+const sw = { register: async url => { sw.controller = { scriptURL: String(url) }; return {}; } };
+const nav = { hardwareConcurrency: 12, deviceMemory: 16, serviceWorker: sw };
+const opts = { nav, storage, base: "https://example.org/d/reader/pwa.mjs", isolated: false };
+out.first = await p.needsIsolationReload(opts);
+out.isolating = new URL(sw.controller.scriptURL).searchParams.get("isolate");
+out.loop = await p.needsIsolationReload(opts);
+desk.clear();
+out.returning = await p.needsIsolationReload({ ...opts, isolated: true });
+nav.deviceMemory = undefined;
+out.ordinary = await p.needsIsolationReload(opts);
+sw.controller = { scriptURL: "https://example.org/d/sw.js?isolate=1" };
+out.foreign = await p.needsIsolationReload({ ...opts, isolated: true });
 const replaced = [];
 const doc = (content) => ({ querySelector: () => ({ content }) });
 const location = (href) => ({ href, replace: (u) => replaced.push(u) });
@@ -242,6 +256,8 @@ console.log(JSON.stringify(out));
                             "notes": [{"version": "2026.12.9", "changes": ["new"]}]}
     assert out["seen"] == [["https://example.org/d/reader/build.json?check", "no-store"]]
     assert out["register"] == [[f"https://example.org/d/reader/sw.js?v={report['release']}&isolate=1", "/d/reader/"]]
+    assert out["first"] and out["isolating"] == "1" and not out["loop"]
+    assert not out["returning"] and not out["ordinary"] and out["foreign"]
     assert out["guardSame"] is True and out["guardOther"] is False
     assert out["replaced"] == [f"https://example.org/d/reader/?demo=&__dd_release={report['release']}"]
     assert out["guardLoop"].startswith("Application release changed")
@@ -297,3 +313,15 @@ def test_startup_example_is_readable_without_frames(site):
     assert "fictional" in dialog.lower() and dialog.count("<article>") == 2
     assert "Back to my topics" in dialog
     assert "../browser/example.html" not in html
+
+
+def test_onnx_thread_entry_is_in_reader_scope_with_shared_wasm(site):
+    root, report = site
+    reader = root / "reader"
+    entry = "ort-wasm-simd-threaded.jsep.mjs"
+    shared = root / RUNTIME_PATH / "onnxruntime-web/dist"
+    assert (reader / "lib" / entry).read_bytes() == (shared / entry).read_bytes()
+    url = f"./lib/{entry}?v={report['release']}"
+    assert url in (reader / "model.mjs").read_text()
+    assert url in (reader / "sw.js").read_text()
+    assert not list(reader.rglob("ort*.wasm"))

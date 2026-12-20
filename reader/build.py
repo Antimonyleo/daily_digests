@@ -1,7 +1,7 @@
 """Publish the plain-JS reader at <site>/reader/, beside the old site.
 
 Called by browser/build.py once the shared model bundle and runtime folders
-exist, so the reader reuses their bytes instead of publishing copies. Only an
+exist. The Reader shares model weights and WASM with the root site. Only an
 allowlist of reader files is copied; tests, golden fixtures (except the demo
 feed ?demo reads) and notes stay out. The daily feed is written later by the
 workflow into <site>/assets/, which the reader reaches as ../assets/.
@@ -72,7 +72,8 @@ def build_reader(output: Path, *, model_path: str, runtime_path: str, version: s
         raise ValueError("The reader folder already exists in this output")
     models, runtime = output / model_path, output / runtime_path
     model_files = [models / "bge-small/onnx/model.onnx", runtime / "onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm"]
-    needed = [*model_files, models / "bge-small/tokenizer.json",
+    thread_entry = runtime / "onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs"
+    needed = [*model_files, thread_entry, models / "bge-small/tokenizer.json",
               runtime / "@huggingface/transformers/dist/transformers.min.js"]
     missing = [str(path.relative_to(output)) for path in needed if not path.is_file()]
     if missing:
@@ -86,6 +87,10 @@ def build_reader(output: Path, *, model_path: str, runtime_path: str, version: s
     files["app-icon.svg"] = (ROOT / "browser/app-icon.svg").read_bytes()
     for source, name in ENGINE.values():
         files[name] = source.read_bytes()
+    # Nested thread workers must start inside the Reader service worker's
+    # scope to receive the same isolation headers as their parent.
+    thread_path = "lib/" + thread_entry.name
+    files[thread_path] = thread_entry.read_bytes()
     shared = {"model_path": model_path, "runtime_path": runtime_path, "version": version}
     release = release_id(files, shared)
 
@@ -110,7 +115,7 @@ def build_reader(output: Path, *, model_path: str, runtime_path: str, version: s
 
     up = "../"
     shell = ["./", *(f"./{name}" for name in reader_modules()), *(f"./{name}" for name in SHELL_EXTRA if name != "sw.js"),
-             *(f"./{name}" for _, name in ENGINE.values())]
+             f"./{thread_path}", *(f"./{name}" for _, name in ENGINE.values())]
     # The sw.js and HTML fetch these exact URLs: versioned like the files that name them.
     shell = [url if url == "./" or url.endswith(".html") else f"{url}?v={release}" for url in shell]
     immutable = [up + model_path, up + runtime_path, "./vendor/sql.js/"]

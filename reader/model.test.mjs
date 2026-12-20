@@ -122,3 +122,14 @@ test("a medium search starts only as many models as batches and reports the comb
   assert.deepEqual(sizes.sort(), [1, 4, 4, 4]);
   assert.deepEqual(counts.at(-1), [13, 13]);
 });
+
+test("threaded inference shares two models on capable desktops and keeps the old fallback", async () => {
+  const { cpuPlan } = await import("./model.mjs");
+  const big = { hardwareConcurrency: 12, deviceMemory: 32 };
+  assert.deepEqual(cpuPlan(big, true), { workers: 2, threads: 3 });
+  assert.deepEqual(cpuPlan(big, false), { workers: 5, threads: 1 });
+  assert.deepEqual(cpuPlan({ hardwareConcurrency: 8, deviceMemory: 8 }, true), { workers: 2, threads: 2 });
+  assert.deepEqual(cpuPlan({ hardwareConcurrency: 4, deviceMemory: 8 }, true), { workers: 2, threads: 1 });
+  assert.deepEqual(cpuPlan({ hardwareConcurrency: 12 }, true), { workers: 1, threads: 1 });
+  assert.deepEqual(cpuPlan({ ...big, userAgentData: { mobile: true } }, true), { workers: 5, threads: 1 });
+});

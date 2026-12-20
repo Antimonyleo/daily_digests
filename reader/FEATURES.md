@@ -295,7 +295,7 @@ Checked in the demo (`?demo`: fictional calls and events stand in for the feed's
 
 ## Added in the final UI round
 
-- [x] A reader page served cross-origin isolated by the previous website's service worker (its scope covers reader/) reloads once under the reader's own worker; otherwise the first brew failed with `The brewing worker stopped: unknown error` (worker script `ERR_BLOCKED_BY_RESPONSE`).
+- [x] On supported desktops the Reader runs two local ONNX sessions with two or three threads each. It can reload once before the topics form opens to activate its own service worker, including when the old site controls the first visit. Unsupported browsers keep the original CPU path.
 - [x] As the old site: status `Saved in this profile`; `N of M` filter count; the date picker beside the greeting and wrapping section links; `edition-previous` link; `save-state saved` on rated cards; no first-visit Guide cue once a desk exists.
 - [x] `Why this pick?` signals (`Strong topic match; Reliable source; Fresh development`) and the signal line `Topic terms found in the supplied text.`: digest.mjs returns the brew's `why_shown` and `topic_support`. Not ported: the `_reason_tags` fallback for a card with no interest match and no reasons, where the reader shows no signal line.
 

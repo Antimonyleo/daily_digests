@@ -17,7 +17,7 @@ import { parseInterests, portableExport } from "./portable.mjs";
 export { portableExport };
 import { DEADLINE_KEEP } from "./select.mjs";
 import { parseConnectLink, DESKTOP_METHODS } from "./services.mjs";
-import { guardReaderRelease, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
+import { guardReaderRelease, needsIsolationReload, registerReaderSW, bindUpdateNotice, createInstallPrompt } from "./pwa.mjs";
 
 export const esc = (value) => String(value ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -2476,24 +2476,10 @@ function startupFailed(error) {
   setStatus("Couldn't open your reading desk");
 }
 
-// The previous website's service worker (its scope covers reader/) serves this
-// page cross-origin isolated until the reader's own worker takes over, and an
-// isolated page is refused the brewing worker (ERR_BLOCKED_BY_RESPONSE). The
-// reader never asks for isolation, so reload once under its own worker.
-async function leaveForeignIsolation() {
-  if (!globalThis.crossOriginIsolated) return false;
-  const key = "dailydigest-reader:isolation-reload";
-  try { if (sessionStorage.getItem(key)) return false; sessionStorage.setItem(key, "1"); } catch { return false; }
-  if (!(await registerReaderSW().catch(() => null))) return false;
-  await navigator.serviceWorker.ready;
-  location.reload();
-  return true;
-}
-
 async function boot() {
   // A page and modules from different releases reload once, before storage opens.
   try { if (!guardReaderRelease()) return; } catch (error) { wireShell(); startupFailed(error); return; }
-  if (await leaveForeignIsolation()) return;
+  if (await needsIsolationReload().catch(() => false)) { location.reload(); return; }
   applyPrefs();
   const install = createInstallPrompt({ onChange: (available) => { $("#install").hidden = !available; } });
   $("#install").addEventListener("click", () => install.prompt());

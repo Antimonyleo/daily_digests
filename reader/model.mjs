@@ -7,6 +7,7 @@
 // the model and runtime folders are content-addressed and shared with the old
 // site. Served from a repository checkout (no build.json) the reader uses the
 // development copies under prototypes/browser-compute/ and browser/.
+import { readerThreads } from "./pwa.mjs";
 import { createReaderEmbedder } from "./embed.mjs";
 
 export const DEV_BUILD_INFO = Object.freeze({
@@ -69,6 +70,18 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
   env.backends.onnx.wasm.wasmPaths = info.ortWasm;
   env.backends.onnx.wasm.proxy = false;
   const capabilities = compute.computeCapabilities();
+  const plan = cpuPlan(navigator, capabilities.multicore && mode === "cpu" && !info.dev);
+  // Only helpers start threads. If a browser refuses a nested worker the
+  // primary engine can still retry with its own single-threaded runtime.
+  if (!parallel && plan.threads > 1) {
+    mode = "multicore";
+    capabilities.threads = plan.threads;
+    env.backends.onnx.wasm.wasmPaths = {
+      mjs: new URL("./lib/ort-wasm-simd-threaded.jsep.mjs", import.meta.url).href,
+      wasm: new URL("ort-wasm-simd-threaded.jsep.wasm", info.ortWasm).href,
+    };
+    env.backends.onnx.wasm.initTimeout = 15000;
+  }
   if (mode === "gpu" && capabilities.gpu) {
     const adapter = await probeGPU();
     capabilities.gpu = Boolean(adapter);
@@ -90,7 +103,7 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     makeTensor: (data, dims) => new Tensor("int64", data, dims),
   });
   if (parallel && mode === "cpu" && typeof Worker !== "undefined") {
-    engine.embed = cpuEncoder(cpuWorkerCount(navigator), () => createHelper(info), engine.embed, progress);
+    engine.embed = cpuEncoder(plan.workers, () => createHelper(info), engine.embed, progress);
   }
   // Only the parent deduplicates. A private helper memo could remove rows
   // from a later batch and change quantized inference for its neighbours.
@@ -120,6 +133,11 @@ export function cpuEncoder(count, create, fallback, progress) {
     }));
     return parallelBatches(texts, encoders);
   };
+}
+
+export function cpuPlan(nav, isolated) {
+  const threads = isolated ? readerThreads(nav) : 1;
+  return { workers: threads > 1 ? 2 : cpuWorkerCount(nav), threads };
 }
 
 // Each Worker owns a WASM model session. Three concurrent sessions can

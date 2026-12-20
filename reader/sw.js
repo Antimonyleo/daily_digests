@@ -40,7 +40,8 @@ function isolated(response) {
   if (!isolate || response.type === "opaque" || response.status === 0) return response;
   const headers = new Headers(response.headers);
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
-  headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+  // Keep public figure previews available without sending credentials.
+  headers.set("Cross-Origin-Embedder-Policy", "credentialless");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

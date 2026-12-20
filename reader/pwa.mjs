@@ -36,17 +36,50 @@ export function guardReaderRelease({ doc = globalThis.document, location = globa
   throw new Error("Application release changed. Reload this page to finish updating.");
 }
 
+// Two CPU sessions share the work on desktops with enough memory and cores.
+// Devices with unknown capacity or mobile power limits keep their usual path.
+export function readerThreads(nav) {
+  if (!(nav?.deviceMemory >= 8 && nav.hardwareConcurrency >= 8) || nav.userAgentData?.mobile) return 1;
+  return nav.hardwareConcurrency >= 12 ? 3 : 2;
+}
+
 /**
  * Register reader/sw.js for this folder. isolate: serve the reader cross-origin
  * isolated, which multicore compute needs (as the old site's Compute choice).
  * Resolves to the registration, or null where there is no service worker
  * (unsupported, insecure, or an unbuilt checkout).
  */
-export async function registerReaderSW({ isolate = false, nav = globalThis.navigator, base = import.meta.url } = {}) {
+export async function registerReaderSW({ nav = globalThis.navigator, isolate = readerThreads(nav) > 1, base = import.meta.url } = {}) {
   if (READER_RELEASE === "dev" || !nav?.serviceWorker || globalThis.isSecureContext === false) return null;
   const url = new URL("./sw.js", base);
   if (isolate) url.searchParams.set("isolate", "1");
   return nav.serviceWorker.register(url, { scope: new URL("./", base).pathname });
+}
+
+// Isolation headers take effect on navigation. Reload at most once, before
+// showing the first form. A slow installation must not block the desk.
+export async function needsIsolationReload({ nav = navigator, isolated = globalThis.crossOriginIsolated,
+  storage = sessionStorage, base = import.meta.url } = {}) {
+  const sw = nav.serviceWorker;
+  const wanted = readerThreads(nav) > 1;
+  const key = "dailydigest-reader:isolation-reload";
+  if (!sw || storage.getItem(key)) return false;
+  const controlled = () => {
+    if (!sw.controller) return false;
+    const url = new URL(sw.controller.scriptURL);
+    return url.pathname === new URL("./sw.js", base).pathname && url.searchParams.has("isolate") === wanted;
+  };
+  // The old site's worker can isolate this page without covering our workers.
+  if (isolated === wanted && (!wanted || controlled())) return false;
+  const ready = async () => {
+    if (!await registerReaderSW({ nav, base, isolate: wanted })) return false;
+    if (!controlled()) await new Promise(resolve => sw.addEventListener("controllerchange", resolve, { once: true }));
+    return controlled();
+  };
+  const timeout = new Promise(resolve => setTimeout(() => resolve(false), 2000));
+  if (!await Promise.race([ready(), timeout])) return false;
+  storage.setItem(key, "1");
+  return true;
 }
 
 /**

@@ -708,3 +708,43 @@ padding, and 30 had no match at any valid width. Reusing just the 37 exact
 matches gave 23.96 s and 28.47 s cold in two isolated trials. Neither met
 the 20 s goal. The public Funding cache stays out of the build. No topics,
 personal searches or cache keys enter the new file.
+
+## Sharing CPU work across ONNX threads · December 20
+
+On desktop browsers reporting at least 8 GB and 8 logical CPUs, the Reader
+can now use two ONNX sessions with two threads each (three each at 12 or
+more logical CPUs). It keeps the original single-threaded workers when
+the browser reports a mobile device, lacks memory information or cannot
+isolate the page. Inputs, padding, batches of four and the model are unchanged.
+
+The thread entry module (44,484 bytes) must run inside the Reader's service
+worker scope. The main model and WASM stay shared with the root site.
+On first use the page can reload once before displaying the topics form.
+If setup takes over two seconds the form opens without waiting for it.
+A blocked thread in a test build fell back to the original engine and
+produced identical vectors.
+
+Fresh Chrome 152 sessions used the fixed December 16 clock, recorded APIs,
+service worker and download delays described above. Each time starts at
+Brew and ends with the cards visible. The host has 12 logical CPUs and 32 GB
+of RAM. The eight-CPU run used process affinity on the same machine.
+
+| Profile | Logical CPUs | Runs per build | Cold before → after | Warm before → after |
+| --- | ---: | ---: | ---: | ---: |
+| US, Funding and Events | 12 | 5 | 28.13 → 25.44 s | 5.45 → 5.44 s |
+| US, Funding and Events | 8 | 1 | 38.57 → 30.95 s | 5.49 → 5.46 s |
+| Germany, Funding and Events | 12 | 1 | 20.15 → 17.80 s | 4.27 → 4.19 s |
+| Default sections | 12 | 1 | 16.10 → 15.04 s | 3.83 → 3.84 s |
+
+The US medians on 12 CPUs include five Cold and five Warm runs per build.
+The browser process tree's sampled peak proportional set size fell from
+2.97 to 1.43 GiB. Opening the initial form took 0.45 → 0.62 s. These two
+measurements cover three baseline and five new runs. A separate eight-CPU
+test forcing the previous two-worker limit took 47.66 → 30.91 s with
+a small increase in sampled memory (1,372 → 1,442 MiB, two runs each).
+This does not establish performance on a physical 8 GB machine.
+
+Across the three profiles, all 386 local vectors, 4,479 candidate scores,
+API request counts and ordered picks matched. Warm runs needed no new
+embeddings. An uninstrumented US build took 25.28 s cold. The full US
+Brew still exceeds the 20 s target.
