@@ -651,3 +651,15 @@ test("Top picks are frozen at Brew time for a single interest with topic feedbac
   assert.deepEqual(highlighted.filter((it) => it.section === "research").map((it) => it.key), researchHighlights);
   assert.ok(highlighted.some((it) => it.section !== "research"));
 });
+
+test("only a confirmed cold Brew asks the site for the public model, without reader data", async () => {
+  const requests = [];
+  const { services: s } = await services({ serviceWorker: { controller: { postMessage: msg => requests.push(msg) } } });
+  await s.start();
+  await s.saveProfile(fictional());
+  assert.deepEqual(requests, []);
+  await s.brew();
+  assert.deepEqual(requests, ["prepare-model"]);
+  await s.brew();
+  assert.deepEqual(requests, ["prepare-model"]);
+});

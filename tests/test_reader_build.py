@@ -144,6 +144,10 @@ def test_service_worker_keeps_public_files_only(site):
     config = json.loads(line[len("const CONFIG = "):-1])
     assert config["release"] == report["release"]
     assert config["immutable"] == ["../" + MODEL_PATH, "../" + RUNTIME_PATH, "./vendor/sql.js/"]
+    assert config["modelFiles"] == [
+        "../" + MODEL_PATH + "bge-small/onnx/model.onnx",
+        "../" + RUNTIME_PATH + "onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm",
+    ]
     assert "./" in config["shell"] and "./index.html" in config["shell"]
     assert f"./app.mjs?v={report['release']}" in config["shell"]
     every = json.dumps(config)

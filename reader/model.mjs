@@ -78,7 +78,10 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     mode, capabilities, env: env.backends.onnx, progress, shouldCancel,
     loadTokenizer: (options) => AutoTokenizer.from_pretrained("bge-small", { local_files_only: true, ...options }),
     loadModel: async ({ exportKind, ...options }) => {
-      if (exportKind !== "gpu") return AutoModel.from_pretrained("bge-small", { local_files_only: true, ...options });
+      // The Reader reports encoding progress only. Let the browser read
+      // compressed model bytes directly instead of copying streamed chunks.
+      if (exportKind !== "gpu") return AutoModel.from_pretrained("bge-small",
+        { local_files_only: true, ...options, progress_callback: null });
       const model = await AutoModel.from_pretrained("bge-small-webgpu", { local_files_only: true, ...options,
         session_options: { graphOptimizationLevel: "disabled" } });
       return options.device === "webgpu" ? compute.guardGPUModel(model, env.backends.onnx.webgpu.device) : model;

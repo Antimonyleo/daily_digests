@@ -16,7 +16,7 @@ import { brewDigest, catchUpWindow, poolDays, sectionOn, versionLinkView } from 
 import { fundingRegions, loadOpportunityProfile, opportunityContext } from "./opportunities.mjs";
 import { readerSettings, unitFloat32 } from "./embed.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
-import { DIGEST_EXTRAS } from "./services.mjs";
+import { DIGEST_EXTRAS, READER_CACHE } from "./services.mjs";
 
 export const STAGES = ["ingest", "dedupe", "rank", "summarize", "render", "done"];
 
@@ -123,7 +123,6 @@ const brewError = (kind, message, extra = {}) => Object.assign(new Error(message
 // The vector space a cached reader object was built in (embed.createReaderEmbedder
 // signature for the CPU engine the shared vectors were computed with).
 export const READER_SIGNATURE = JSON.stringify(["BAAI/bge-small-en-v1.5", "Represent this sentence for searching relevant passages: ", "", "browser-onnx"]);
-export const READER_CACHE = "readerCache"; // kv: {key, reader}
 
 // The personal searches' passage vectors, kept between brews: the searches
 // return mostly the same papers for days, and each costs this device about a

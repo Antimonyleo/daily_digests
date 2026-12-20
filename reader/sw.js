@@ -57,13 +57,28 @@ async function networkFirst(request, key) {
   }
 }
 
-async function cacheFirst(request) {
+// Only the two public files named by this build can be prefetched. Join
+// their writes on first use, falling back to the normal fetch on failure.
+const preparing = new Map();
+self.addEventListener("message", (event) => {
+  if (event.data !== "prepare-model") return;
+  for (const path of CONFIG.modelFiles || []) {
+    const url = absolute(path);
+    if (preparing.has(url)) continue;
+    const job = cacheFirst(new Request(url), true).catch(() => {}).finally(() => preparing.delete(url));
+    preparing.set(url, job);
+    event.waitUntil(job);
+  }
+});
+
+async function cacheFirst(request, preload = false) {
+  if (!preload && preparing.has(request.url)) await preparing.get(request.url);
   const cache = await caches.open(fileCache);
   const saved = await cache.match(request.url);
   if (saved) return saved;
   const response = await fetch(request);
   // Only whole same-origin files; a range or error response is never stored.
-  if (response.status === 200 && response.type === "basic") await cache.put(request.url, response.clone());
+  if (response.status === 200 && response.type === "basic") await cache.put(request.url, preload ? response : response.clone());
   return response;
 }
 

@@ -71,9 +71,9 @@ def build_reader(output: Path, *, model_path: str, runtime_path: str, version: s
     if target.exists():
         raise ValueError("The reader folder already exists in this output")
     models, runtime = output / model_path, output / runtime_path
-    needed = [models / "bge-small/onnx/model.onnx", models / "bge-small/tokenizer.json",
-              runtime / "@huggingface/transformers/dist/transformers.min.js",
-              runtime / "onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm"]
+    model_files = [models / "bge-small/onnx/model.onnx", runtime / "onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm"]
+    needed = [*model_files, models / "bge-small/tokenizer.json",
+              runtime / "@huggingface/transformers/dist/transformers.min.js"]
     missing = [str(path.relative_to(output)) for path in needed if not path.is_file()]
     if missing:
         raise ValueError(f"Shared model or runtime files are missing: {', '.join(missing)}")
@@ -115,6 +115,7 @@ def build_reader(output: Path, *, model_path: str, runtime_path: str, version: s
     shell = [url if url == "./" or url.endswith(".html") else f"{url}?v={release}" for url in shell]
     immutable = [up + model_path, up + runtime_path, "./vendor/sql.js/"]
     config = {"release": release, "shell": shell, "immutable": immutable, "network": ["./build.json"]}
+    config["modelFiles"] = [up + path.relative_to(output).as_posix() for path in model_files]
     sw = target / "sw.js"
     text, count = SW_CONFIG.subn(lambda _m: f"const CONFIG = {json.dumps(config)};", sw.read_text(), count=1)
     if count != 1:

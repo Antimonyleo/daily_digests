@@ -16,7 +16,7 @@
 // shapes: the profile as profile.yaml has it (keywords, canonical_facets, …)
 // and the app's settings (import-old.readerSettingsFromEnv), so an imported
 // desk and one brought to the app read the same.
-import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitReaderEvent, DIGEST_EXTRAS, DESKTOP_METHODS, parseConnectLink } from "./services.mjs";
+import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitReaderEvent, DIGEST_EXTRAS, READER_CACHE, DESKTOP_METHODS, parseConnectLink } from "./services.mjs";
 export { parseConnectLink };
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { PLACEHOLDER_BIO, fold } from "./profile.mjs";
@@ -736,6 +736,12 @@ export async function createRealServices(deps = {}) {
       const settings = await store.getSettings();
       const t = now();
       const digestId = localDate(t, tz(settings));
+      // Overlap the first model download with the feed. Browsers without a
+      // controlling service worker still load the same files on demand.
+      try {
+        const sw = (deps.serviceWorker ?? globalThis.navigator?.serviceWorker)?.controller;
+        if (sw && !signal?.aborted && !(await store.getValue(READER_CACHE))) sw.postMessage("prepare-model");
+      } catch { /* optional preload */ }
       const worker = makeWorker();
       const id = `brew-${t}`;
       brewing = true;

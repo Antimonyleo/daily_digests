@@ -226,6 +226,8 @@ export function parseConnectLink(hash) {
   return { endpoint: url.href.replace(/\/$/, ""), token: key, bring: params.get("bring") === "1" };
 }
 
+export const READER_CACHE = "readerCache"; // kv: {key, reader}
+
 // The store's kv entry for what a digest page shows besides its picks:
 // {summarizer, sourceCheck, feedGeneratedAt, overflow?, notShown?, researchByTopic?} (worker.mjs writes it).
 export const DIGEST_EXTRAS = (id) => `digest:${id}`;
