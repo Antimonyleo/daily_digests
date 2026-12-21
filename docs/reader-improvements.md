@@ -787,3 +787,41 @@ comparison each. Across the five cases the 753 computed vectors and
 9,735 candidate scores matched exactly. Request counts, search records
 and ordered cards matched on both Cold and Warm runs. These comparisons
 test preservation of existing recommendations, not reader satisfaction.
+
+## Source checks, Funding waits and reading layout · December 21
+
+The configured eLife feed returned HTTP 406 with the earlier browser headers.
+With the DailyDigest identifier and an RSS/XML Accept header it returned 100
+articles matching [eLife Observer](https://observer.elifesciences.org/).
+Both FDA endpoints returned the same 20 links each with either header set
+locally. The previous hosted HTTP 401 could not be reproduced locally. The
+URLs, freshness checks and handling of failed feeds are unchanged.
+
+Grants.gov details now use the next free slot, still capped at three. A 429
+stops new parallel reads until outstanding requests finish and keeps the rest
+of the Brew serial. The Reader preserves search order and only reuses details
+within the same Brew.
+
+Nine Chrome comparisons used the fixed December 20 US inputs and three sets
+of detail response times measured during the previous live tests. Each set
+was replayed three times per build, including one reversal of the order.
+Each Brew requested the same 126 external responses. Warm time improved in
+all nine comparisons. Cold time improved in four. Even the last detail
+request started several seconds before the papers finished processing.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Warm Brew | 10.64 s | 9.05 s |
+| Cold Brew | 27.98 s | 28.38 s |
+| Sampled peak browser process tree PSS | 1,520 MiB | 1,525 MiB |
+
+A separate five-run test of ONNX extended optimization gave 25.38 s cold
+against 25.24 s with the current settings, so those settings stay unchanged.
+In the five December 16 and 20 replay cases all 753 locally computed vectors,
+9,735 scores and ordered cards matched. No new cache or service is required.
+
+The mobile layout keeps publication dates with venues and lets authors use
+a separate line. At 320 px the first research title on the test edition
+starts about 90 px higher. Chrome, Firefox and WebKit exercised import,
+restore, filtering, rating, tracking, calendar download and reload. These
+checks used desktop browsers with 320, 390 and 1280 px viewports.
