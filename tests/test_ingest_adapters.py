@@ -272,6 +272,32 @@ def test_openalex_skips_work_with_no_url_at_all(monkeypatch):
     assert len(items) == 0
 
 
+def test_official_elife_and_fda_feeds_identify_the_reader(monkeypatch):
+    from contextlib import contextmanager
+
+    import httpx
+
+    from dailydigest.ingest import rss
+
+    seen = []
+
+    @contextmanager
+    def stream(client, method, url, headers):
+        request = client.build_request(method, url, headers=headers)
+        seen.append(request)
+        yield httpx.Response(200, content=b"<rss/>", request=request)
+
+    monkeypatch.setattr(httpx.Client, "stream", stream)
+    for host in ("elifesciences.org", "www.fda.gov", "other.example.org"):
+        assert rss._http_get_bytes(f"https://{host}/feed") == b"<rss/>"
+    for request in seen[:2]:
+        assert request.headers["user-agent"].startswith("dailydigest/")
+        assert "application/rss+xml" in request.headers["accept"]
+        assert "*/*" in request.headers["accept"]
+    assert seen[2].headers["accept"] == "*/*"
+    assert seen[2].headers["user-agent"] == rss._RSS_HEADERS["User-Agent"]
+
+
 def test_rss_transport_failure_is_reported_to_pipeline(monkeypatch):
     """A failed feed is not a healthy zero-result fetch."""
     from dailydigest.ingest.rss import RSSSource

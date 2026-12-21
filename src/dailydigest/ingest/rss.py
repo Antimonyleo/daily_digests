@@ -27,19 +27,17 @@ MAX_FEED_ENTRIES = 500
 _MAX_FEED_BYTES = 16 * 1024 * 1024
 
 
-# A browser-like UA + Accept headers. Several publishers (Wiley, some news
-# sites) 403 a bare bot UA; this clears the naive filters. It does NOT defeat
-# active bot protection (ACS/Cloudflare) — those journals are pulled via
-# OpenAlex-by-venue instead — but it recovers feeds behind simple UA checks.
+# Keep the existing browser headers for publishers that require them.
 _RSS_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
-    ),
-    # Keep Accept fully permissive: a specific RSS/XML Accept list makes strict
-    # servers (e.g. eLife) return 406 Not Acceptable. The browser UA above is the
-    # lever that clears naive bot filters; the Accept header must not narrow it.
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
     "Accept": "*/*",
     "Accept-Language": "en-US,en;q=0.9",
+}
+# eLife can return 406 to the browser headers. Both eLife and FDA publish
+# RSS to an identified feed reader. Retain the wildcard for other XML types.
+_FEED_READER_HEADERS = {
+    "User-Agent": "dailydigest/0.1 (+https://github.com/Antimonyleo/daily_digests)",
+    "Accept": "application/rss+xml, application/xml, text/xml, */*;q=0.8",
 }
 
 
@@ -51,8 +49,10 @@ _RSS_HEADERS = {
 )
 def _http_get_bytes(url: str) -> bytes:
     """Fetch a feed body via httpx so we get retry control over feedparser."""
+    host = urlparse(url).hostname
+    headers = _FEED_READER_HEADERS if host in {"elifesciences.org", "www.fda.gov"} else _RSS_HEADERS
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-        with client.stream("GET", url, headers=_RSS_HEADERS) as resp:
+        with client.stream("GET", url, headers=headers) as resp:
             resp.raise_for_status()
             content_length = resp.headers.get("content-length")
             if content_length:
