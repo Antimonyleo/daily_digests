@@ -3,7 +3,7 @@
 // modules are wired. Everything stays in this browser's localStorage under one
 // demo key; the brew is real (reader/worker.mjs runs brewDigest on the
 // fictional golden feed in reader/fixtures/), nothing is sent anywhere.
-import { serviceError, defaultProfile, backupReminderDue, validateProfile } from "./services.mjs";
+import { serviceError, defaultProfile, backupReminderDue, restoreSummary, validateProfile } from "./services.mjs";
 // The same card facts and tracked rows as the reader's own data (ics.mjs, web.py).
 import { opportunityView, trackedRow } from "./real-services.mjs";
 import { isSemanticVote } from "./digest.mjs";
@@ -335,7 +335,8 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
       if (parsed?.kind !== "dailydigest-reader-demo" || !parsed.state) throw serviceError("invalid", "This file is not a DailyDigest backup.");
       state = parsed.state;
       save();
-      return { summary: `Restored ${Object.keys(state.digests).length} digests, ${Object.keys(state.votes).length} ratings and ${Object.keys(state.saved).length} saved papers.` };
+      return { summary: restoreSummary({ digests: Object.keys(state.digests).length,
+        votes: Object.keys(state.votes).length, saved: Object.keys(state.saved).length }) };
     },
     async pinForTomorrow(digestId, keys) { return { pinned: keys.length }; },
     async setInterested(key, on) {

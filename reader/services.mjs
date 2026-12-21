@@ -253,7 +253,10 @@ export function defaultProfile() {
     timeZone: "", readingMode: "usual", opportunityProfile: null };
 }
 
-
+export function restoreSummary({ digests = 0, votes = 0, saved = 0 } = {}) {
+  const count = (n, label) => `${n} ${label}${n === 1 ? "" : "s"}`;
+  return `Restored ${count(digests, "digest")}, ${count(votes, "rating")} and ${count(saved, "saved paper")}.`;
+}
 
 // Backup reminder (browser/app.mjs): 7 days after the last export or first
 // open, 3 days when storage is not protected and no folder copy is possible.

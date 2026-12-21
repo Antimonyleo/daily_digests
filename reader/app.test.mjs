@@ -148,6 +148,7 @@ test("cards keep the old markup, wording and escaping", () => {
   const html = renderItem(item, { todayId: "2026-12-14" });
   assert.ok(html.includes("&lt;b&gt;Bold&lt;/b&gt; claim") && !html.includes("<b>Bold"));
   assert.ok(html.includes('href="#"'));
+  assert.match(html, /<span class="venue">Nature<\/span>.*<time datetime="2026-12-13">.*<span class="authors">/);
   for (const s of ["Must read", "Relevant", "Hmmm", "Not for me", 'data-grade="100"', 'data-grade="10"', "Why? (optional)",
     "Background only", "Not new to me", "Too promotional", "Hard to access", "Clear rating", "Done rating", "Why this pick?",
     'class="summary-primary"', '<details class="item-details">', ">Details</summary>", "Key finding", "Copy for AI",
@@ -269,7 +270,7 @@ test("demo services implement the whole contract and round-trip a reader's day",
   assert.match(filename, /^dailydigest-backup-2026-12-14\.json$/);
   const fresh = createDemoServices({ storage: memoryStorage(), now: () => clock, makeWorker: inlineWorker });
   const { summary } = await fresh.restoreBackup({ text: () => blob.text() });
-  assert.match(summary, /Restored 2 digests, 1 ratings and 1 saved papers/);
+  assert.match(summary, /Restored 2 digests, 1 rating and 1 saved paper\./);
   assert.equal((await fresh.getProfile()).name, "Ada");
   await assert.rejects(fresh.restoreBackup({ text: async () => "{}" }), /not a DailyDigest backup/);
 });
@@ -354,7 +355,7 @@ test("funding and event cards show the old facts, conservative eligibility and t
   assert.match(funding, /<p class="opportunity-key opportunity-deadline"><span class="fact-label">Closes:<\/span> <time datetime="2026-12-24">Dec 24, 2026<\/time><span class="deadline-countdown" data-deadline="2026-12-24"><\/span><\/p>/);
   assert.match(funding, /<span class="fact-label">Amount:<\/span> \$20,000–\$50,000<\/span> · <span class="opportunity-status">Forecasted<\/span>/);
   assert.match(funding, /<p class="opportunity-eligibility" data-needs-verification><span class="fact-label">Eligibility:<\/span> check the official call · <span class="opportunity-note">Applicant country is not stated<\/span><\/p>/);
-  assert.match(funding, /<a href="https:\/\/example.org\/call" target="_blank" rel="noopener">Official call<\/a> <span class="opportunity-note">\(Verify source\)<\/span> · <button class="add-calendar" type="button" data-calendar>Add to calendar<\/button>/);
+  assert.match(funding, /<a href="https:\/\/example.org\/call" target="_blank" rel="noopener">Official call<\/a> <button class="add-calendar" type="button" data-calendar>Add to calendar<\/button> <span class="opportunity-note">Verify source<\/span>/);
   const event = opportunityFacts(eventItem());
   assert.match(event, /<span class="fact-label">Date:<\/span> Feb 14–16, 2027<\/span> · <span class="opportunity-fact opportunity-where"><span class="fact-label">Where:<\/span> Lyon, France · Hybrid<\/span>/);
   assert.match(event, /<p class="opportunity-deadline"><span class="fact-label">Deadline:<\/span> <time datetime="2027-01-05">/);

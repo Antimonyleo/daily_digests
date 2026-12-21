@@ -16,7 +16,7 @@
 // shapes: the profile as profile.yaml has it (keywords, canonical_facets, …)
 // and the app's settings (import-old.readerSettingsFromEnv), so an imported
 // desk and one brought to the app read the same.
-import { serviceError, defaultProfile, backupReminderDue, validateProfile, emitReaderEvent, DIGEST_EXTRAS, READER_CACHE, DESKTOP_METHODS, parseConnectLink } from "./services.mjs";
+import { serviceError, defaultProfile, backupReminderDue, restoreSummary, validateProfile, emitReaderEvent, DIGEST_EXTRAS, READER_CACHE, DESKTOP_METHODS, parseConnectLink } from "./services.mjs";
 export { parseConnectLink };
 import { SELECT_DEFAULTS } from "./select.mjs";
 import { PLACEHOLDER_BIO, fold } from "./profile.mjs";
@@ -973,11 +973,8 @@ export async function createRealServices(deps = {}) {
         throw serviceError("invalid", error.message, { cause: error });
       }
       emitReaderEvent("restored", { reason: "backup" });
-      const c = result.counts || {};
-      return { summary: result.kind === "old-site"
-        ? `Restored the old website’s reading desk: ${c.digests || 0} digests, ${c.votes || 0} ratings and ${c.saved || 0} saved papers.`
-        : `Restored ${c.digests || 0} digests, ${c.votes || 0} ratings and ${c.saved || 0} saved papers.`,
-        credentialsIncluded: result.credentialsIncluded };
+      const fromOldSite = result.kind === "old-site" ? "Imported the old website’s reading desk. " : "";
+      return { summary: fromOldSite + restoreSummary(result.counts), credentialsIncluded: result.credentialsIncluded };
     },
 
     async protectStorage() {
@@ -1042,8 +1039,7 @@ export async function createRealServices(deps = {}) {
       const lb = await linkedModule();
       const result = await withCopiesPaused(() => lb.restoreLinkedCopy({ store, linked: linked, now: now(), openDatabase }));
       emitReaderEvent("restored", { reason: "linked-backup" });
-      const c = result.counts || {};
-      return { summary: `Restored ${c.digests || 0} digests, ${c.votes || 0} ratings and ${c.saved || 0} saved papers.` };
+      return { summary: restoreSummary(result.counts) };
     },
     async forgetBackupFile() { scheduler?.cancel(); await (await linkedReady()).disconnect(); return services.linkedBackupState(); },
 

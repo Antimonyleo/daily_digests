@@ -339,7 +339,7 @@ export function opportunityFacts(item) {
   const eligible = o.eligibility === "Potentially eligible";
   return `<div class="opportunity-facts" data-opportunity-kind="${isEvent ? "event" : o.kind === "call" ? "call" : "funding"}">${head}`
     + `<p class="opportunity-eligibility"${eligible ? "" : " data-needs-verification"}><span class="fact-label">Eligibility:</span> ${eligible ? "Potentially eligible" : `check the official ${word}`}${o.eligibilityNote ? ` · <span class="opportunity-note">${esc(o.eligibilityNote)}</span>` : ""}</p>`
-    + `<p class="opportunity-links"><a href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">Official ${word}</a> <span class="opportunity-note">(${esc(o.official)})</span> · <button class="add-calendar" type="button" data-calendar>Add to calendar</button></p></div>`;
+    + `<p class="opportunity-links"><a href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">Official ${word}</a> <button class="add-calendar" type="button" data-calendar>Add to calendar</button> <span class="opportunity-note">${esc(o.official)}</span></p></div>`;
 }
 const INTERESTED_ARIA = { true: "Interested: stop tracking this deadline", false: "Interested: track this deadline" };
 function interestedButton(item) {
@@ -518,13 +518,16 @@ export function renderItem(item, { todayId } = {}) {
   // A listing's date is when it was posted; a listed event shows its own dates instead.
   const listing = Boolean(item.opportunity);
   const showDate = date && !(listing && item.opportunity.kind === "event");
+  const published = showDate
+    ? ` <span class="published">${listing ? "Posted " : ""}<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time></span>` : "";
+  const authors = byline ? ` <span class="authors">${esc(byline)}</span>` : "";
   const deadlineSection = DEADLINE_SECTIONS.has(item.section);
   return `<div class="item" data-item-id="${esc(item.key)}" id="item-${esc(item.key)}" data-section="${esc(item.section)}" data-priority="${esc(item.priority || "read")}" data-top-pick="${!!item.topPick}" data-topic="${esc(item.topic)}" data-source-bucket="${esc(item.sourceBucket)}" data-reviewed="${item.grade != null}" data-current-grade="${item.grade ?? ""}" data-bookmarked="${!!item.saved}"${deadlineSection ? ` data-known="${!!item.known}" data-interested="${!!item.interested}"` : ""}>
     <div class="item-main">
       <div class="item-heading">${typeLabel}${kicker}
         <a class="title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener">${esc(item.title)}</a></div>
       <div class="item-copy">
-        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${byline || showDate ? `<span class="meta-break" aria-hidden="true"> · </span><span class="meta-byline">${byline ? `<span class="authors">${esc(byline)}</span>` : ""}${byline && showDate ? " | " : ""}${showDate ? `${listing ? "Posted " : ""}<time datetime="${esc(date)}">${esc(item.publishedLabel || dateLabel(date, todayId))}</time>` : ""}</span>` : ""}</div>
+        <div class="paper-meta"><div class="meta"><span class="venue">${esc(item.venue)}</span>${published}${authors}</div>
         ${versionLinks(item)}${opportunityFacts(item)}${noTopic}</div>
         ${lead}${commentaries}
         <details class="item-details"><summary>Details</summary><div class="item-details-body">
@@ -2345,7 +2348,7 @@ async function doRestore() {
     $("#data-settings").open && $("#data-settings").close();
     if (!app.profile) history.replaceState(null, "", "#/welcome");
     $("#transfer-message").textContent = credentialsIncluded === false
-      ? `${summary} This portable backup excluded credentials. Check Settings to reconnect your summary provider.`
+      ? `${summary} This backup excludes credentials. Reconnect any online provider in Settings.`
       : summary;
     $("#transfer-notice").hidden = false;
     setTimeout(() => { progress.hidden = true; }, 4000);
