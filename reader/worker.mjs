@@ -166,6 +166,21 @@ export function wantedPassages(texts, rows, cutoff, retained) {
     || !(rows[i].window < cutoff) || retained.has(rows[i].key)));
 }
 
+// Match the public file locally. No reader text or lookup key is sent.
+export async function awardVectors(info, missing, fetcher = fetch) {
+  const matches = new Map();
+  try {
+    const response = await fetcher(new URL("award-vectors.json", info.feed), {
+      credentials: "omit", signal: AbortSignal.timeout(2000),
+    });
+    if (!response.ok) return matches;
+    const { release, vectors } = await response.json();
+    if (!release || release !== info.release) return matches;
+    for (const [key, text] of missing) if (vectors[key]) matches.set(text, vectors[key]);
+  } catch { /* optional public comparisons, local inference on a miss */ }
+  return matches;
+}
+
 // A deferred entry stores just its batch width until a wider window needs it.
 export async function keptPassageVectors(texts, { store, tag, now, embed, wanted = new Set(texts) }) {
   const saved = await store.getValue(SEARCH_VECTORS, null);
@@ -186,7 +201,7 @@ export async function keptPassageVectors(texts, { store, tag, now, embed, wanted
   });
   let embedded = 0;
   if (missing.size) {
-    const fresh = await embed([...missing.values()], wanted, widths);
+    const fresh = await embed([...missing.values()], wanted, widths, missing);
     [...missing.keys()].forEach((h, i) => {
       const text = missing.get(h);
       if (fresh[i]) {
@@ -365,10 +380,12 @@ export async function runReaderBrew(input, progress, deps) {
     const wanted = rows && !missing.length ? wantedPassages(texts, rows, cutoff, retained) : new Set(texts);
     return (await keptPassageVectors(texts, { store, now, wanted,
       tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
-      embed: async (fresh, needed, widths) => {
+      embed: async (fresh, needed, widths, uncached) => {
         const encoder = await model();
-        return encoder.embedWindow && (widths.size || fresh.some(t => !needed.has(t)))
-          ? encoder.embedWindow(fresh, needed, widths) : encoder.embedPassages(fresh);
+        const awards = deps.awards && rows?.some(row => deps.funding.publicAwardSource(specByName.get(row.spec)))
+          ? await deps.awards(uncached) : null;
+        return encoder.embedWindow && (awards?.size || widths.size || fresh.some(t => !needed.has(t)))
+          ? encoder.embedWindow(fresh, needed, widths, awards) : encoder.embedPassages(fresh);
       } })).vectors;
   };
   async function mergeResults(items, recordFields) {
@@ -524,6 +541,7 @@ if (inWorker) {
         result = await runReaderBrew(input, progress, {
           store, searches, text, tea, funding, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
           cancelled: () => controller.signal.aborted,
+          awards: missing => awardVectors(info, missing),
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
           loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => controller.signal.aborted,

@@ -825,3 +825,52 @@ a separate line. At 320 px the first research title on the test edition
 starts about 90 px higher. Chrome, Firefox and WebKit exercised import,
 restore, filtering, rating, tracking, calendar download and reload. These
 checks used desktop browsers with 320, 390 and 1280 px viewports.
+
+## Reusing US fellowship and career award comparisons · December 21
+
+A physics profile and a cancer research profile shared 56 Funding texts.
+Of these, 52 came from fixed searches. Using the text alone as the cache
+key changed seven scores and swapped two candidates in the physics replay.
+The 18 displayed cards happened to match. That shortcut was rejected.
+
+The Pages preview now makes one optional file for just the fixed US
+Grants.gov and NIH award queries. Both sources are still searched live on
+every relevant Brew. The file cannot add, remove or qualify an opportunity.
+It contains text hashes, token counts and float32 vectors for this Reader
+release. The browser does all matching locally. No personal query is used
+to build it and no lookup key is sent. A new release regenerates the file
+from scratch. There is no previous-file merge or additional service.
+
+For the current CPU model the same notice can give different results
+when padded. The build computes the natural and fully padded inputs. The
+Reader chooses after forming the original batches, and leaves gaps of one
+or two tokens to local inference. Missing files, changed notices and
+unusable entries also run locally. Tests covered 52 notices at nine
+padding settings and a separate 85 texts from recorded searches. Recheck
+this behavior if the tokenizer, model or WASM runtime changes.
+
+The file built from 51 live notices was 198 KiB before compression. Three
+pairs of fresh Chrome sessions used the December 20 US physics fixture
+and the same three recorded Grants.gov delay sequences. Each Brew made
+126 source requests. The file was read once on Cold Brew and zero times
+on the immediate Warm Brew.
+
+| Median | Before | With shared awards |
+|---|---:|---:|
+| Funding texts encoded locally | 83 | 33 |
+| Funding and Events comparison | 13.64 s | 5.44 s |
+| Cold Brew to visible cards | 27.53 s | 19.35 s |
+| Warm Brew | 9.15 s | 9.05 s |
+
+Cold results were 19.12, 19.51 and 19.35 s with the file. These are
+replays on one desktop, with variable CPU times. In one larger cancer
+replay, local Funding work fell from 109 to 60 texts and that stage fell
+from 13.10 to 7.12 s. Personal papers alone took 31.33 s in the new run.
+Total Cold time was 47.90 → 45.29 s. Twenty seconds is not a general
+upper bound.
+
+Across those profiles and December 16 US, Germany and default replays,
+all 9,735 candidate scores, final vectors, source requests, records and
+ordered cards matched. Germany and default never requested the file.
+The December 16 cases ran alongside other tests and were used for
+correctness only. The US file can be omitted on a failed build step.

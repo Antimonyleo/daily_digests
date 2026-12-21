@@ -974,6 +974,8 @@ async function fetchEuFunding(ctx, spec) {
 
 // ---- Which sources a reader fetches, and where their calls go (pipeline.py) -------
 
+export const publicAwardSource = spec => spec?.fetch === "browser" && spec.profile_driven === false
+  && spec.calls === true && (spec.kind === "grants_gov" || spec.kind === "nih_guide");
 export const isFundingSource = (spec) => FUNDING_KINDS.includes(spec.kind) && !spec.local_only;
 
 // opportunities.serves_reader: a source or call listing these applicant

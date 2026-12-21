@@ -164,3 +164,18 @@ test("blocked helpers serialize padded retries and keep later ordinary calls usa
     encode.batch(1, { texts: ["b"], width: 20 })]), [[["a", 11]], [["b", 20]]]);
   assert.deepEqual(await encode(["c"]), [["c", undefined]]);
 });
+
+test("public award vectors keep the original batch width and skip unverified padding", async () => {
+  const { takeAwardVectors } = await import("./model.mjs");
+  const values = n => btoa(String.fromCharCode(...new Uint8Array(new Float32Array(384).fill(n).buffer)));
+  const packed = [101, values(1), values(2)];
+  const cache = new Map([["short", packed], ["long", packed], ["near", packed], ["bad", [101, "?", "?"]]]);
+  const batches = [{ texts: ["short", "unknown"], width: 101 }, { texts: ["near"], width: 102 },
+    { texts: ["long", "bad"], width: 141 }];
+  const vectors = takeAwardVectors(batches, cache);
+  assert.deepEqual([...vectors.keys()], ["short", "long"]);
+  assert.equal(vectors.get("short")[0], 1);
+  assert.equal(vectors.get("long")[0], 2);
+  assert.deepEqual(batches, [{ texts: ["unknown"], width: 101 }, { texts: ["near"], width: 102 },
+    { texts: ["bad"], width: 141 }]);
+});

@@ -123,20 +123,22 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
   engine.embed = workers ? cpuEncoder(workers, () => createHelper(info), encode, progress) : encode;
   const cached = parallel ? memo.withEmbeddingMemo(engine, { shouldCancel }) : engine;
   const reader = createReaderEmbedder(cached);
-  async function embedWindow(texts, wanted, widths) {
-    const batches = await windowBatches(texts, wanted, widths, async rows => {
-      const tokenizer = await getTokenizer();
-      const raw = await tokenizer(rows, { padding: false, truncation: false, return_tensor: false });
-      return raw.input_ids.map(row => row.length);
-    });
-    const output = new Map();
-    const total = batches.reduce((n, b) => n + b.texts.length, 0);
+  async function tokenLengths(rows) {
+    const tokenizer = await getTokenizer();
+    const raw = await tokenizer(rows, { padding: false, truncation: false, return_tensor: false });
+    return raw.input_ids.map(row => row.length);
+  }
+  async function embedWindow(texts, wanted, widths, awards) {
+    const batches = await windowBatches(texts, wanted, widths, tokenLengths);
+    const output = takeAwardVectors(batches, awards);
+    const total = batches.reduce((n, b) => n + b.texts.length, output.size);
     // Long batches first so neither worker is left with all the largest abstracts.
     batches.sort((a, b) => b.width * b.texts.length - a.width * a.texts.length);
     const next = async i => {
       while (batches.length) {
         if (shouldCancel()) throw new Error("Brew stopped before publication");
         const batch = batches.shift();
+        if (!batch.texts.length) continue;
         const vectors = workers ? await engine.embed.batch(i, batch) : await encode(batch.texts, batch.width);
         batch.texts.forEach((t, j) => output.set(t, unitFloat32(vectors[j])));
         progress({ phase: "encoding", completed: output.size, total });
@@ -146,7 +148,30 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     await Promise.all(Array.from({ length: lanes }, (_, i) => next(i)));
     return texts.map(t => output.get(t) ?? null);
   }
-  return Object.assign(reader, { engine: cached, embedWindow });
+  return Object.assign(reader, { engine: cached, embedWindow, tokenLengths });
+}
+
+// Match after tokenization so remaining rows keep their original padding.
+// With this CPU export, extra padding beyond the four-token SIMD group
+// gave the same vector through width 512. Leave ambiguous 1–2 token gaps local.
+export function takeAwardVectors(batches, awards) {
+  const output = new Map();
+  if (!awards?.size) return output;
+  for (const batch of batches) {
+    batch.texts = batch.texts.filter(t => {
+      const row = awards.get(t);
+      if (!Array.isArray(row)) return true;
+      const [length, natural, padded] = row;
+      const encoded = batch.width === length ? natural : batch.width >= length + 3 ? padded : null;
+      if (!Number.isInteger(length) || length < 2 || !encoded) return true;
+      try {
+        const v = new Float32Array(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)).buffer);
+        if (v.length === 384 && v.every(Number.isFinite) && v.some(Boolean)) output.set(t, v);
+      } catch { /* unreadable rows are local misses */ }
+      return !output.has(t);
+    });
+  }
+  return output;
 }
 
 function orderedTexts(texts) {

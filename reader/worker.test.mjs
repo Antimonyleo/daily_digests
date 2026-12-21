@@ -140,3 +140,31 @@ test("only defer older research with no history or matching current text", async
   assert.deepEqual([...wantedPassages(texts, rows, 100, new Set(["pin"]))],
     ["boundary", "saved", "event", "shared", "grant"]);
 });
+
+test("award lookup is local, optional and specific to this Reader release", async () => {
+  const { awardVectors } = await import("./worker.mjs");
+  const info = { release: "current", feed: "https://example.org/assets/" };
+  const missing = new Map([["match", "private text"], ["absent", "other"]]);
+  const urls = [];
+  const fetcher = async (url, init) => {
+    urls.push(url.href);
+    assert.equal(init.credentials, "omit");
+    return Response.json({ release: "current", vectors: { match: [10, "vec"], unused: [5, "unused"] } });
+  };
+  assert.deepEqual(await awardVectors(info, missing, fetcher), new Map([["private text", [10, "vec"]]]));
+  assert.deepEqual(urls, ["https://example.org/assets/award-vectors.json"]);
+  assert.equal((await awardVectors({ ...info, release: "old" }, missing, fetcher)).size, 0);
+  for (const fail of [() => new Response("", { status: 404 }), () => new Response("bad"), () => { throw Error("offline"); }]) {
+    assert.equal((await awardVectors(info, missing, fail)).size, 0);
+  }
+});
+
+test("only fixed public US award sources can populate the shared file", async () => {
+  const { publicAwardSource } = await import("./funding-sources.mjs");
+  const fixed = { fetch: "browser", profile_driven: false, calls: true, kind: "grants_gov" };
+  assert.ok(publicAwardSource(fixed));
+  assert.ok(publicAwardSource({ ...fixed, kind: "nih_guide" }));
+  for (const patch of [{ profile_driven: true }, { profile_driven: undefined }, { calls: false }, { kind: "eu_funding" }]) {
+    assert.ok(!publicAwardSource({ ...fixed, ...patch }));
+  }
+});
