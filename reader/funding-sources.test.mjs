@@ -175,11 +175,13 @@ test("Grants.gov details overlap within a bound and restore hit order, extension
   const hits = ids.map(id => ({ id, title: "Award " + id, closeDate: "2000-01-01" }));
   const deadline = new Date(now + 30 * 86400000).toISOString().slice(0, 10);
   const started = [], finished = [];
+  let firstPendingAtFourth = false;
   let pending = 0, peak = 0;
   const fetch = async (url, init) => {
     const id = JSON.parse(init.body).opportunityId;
     if (!id) return Response.json({ data: { oppHits: hits } });
     started.push(id);
+    if (id === "4") firstPendingAtFourth = !finished.includes("1");
     peak = Math.max(peak, ++pending);
     if (id === "1") await new Promise(resolve => setImmediate(resolve));
     pending--;
@@ -190,6 +192,7 @@ test("Grants.gov details overlap within a bound and restore hit order, extension
   };
   const { items, stats } = await runFundingSearches({ specs: [spec], now, fetch });
   assert.deepEqual(started, ids);
+  assert.ok(firstPendingAtFourth, "a free slot can start the next detail while the first is slow");
   assert.ok(peak > 1 && peak <= 3);
   assert.notEqual(finished[0], "1");
   assert.deepEqual(items.map(i => [i.external_id, i.metadata.deadline, i.metadata.eligibility]),

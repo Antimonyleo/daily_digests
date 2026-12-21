@@ -627,10 +627,9 @@ function amount(value) {
 const slug = (value, fallback) => casefold(text(value)).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || fallback;
 const pyBool = (value) => (typeof value === "boolean" ? value : ["1", "true", "yes", "y"].includes(casefold(pyStrip(text(value)))));
 
-// Finish retries before starting the next group. Promise.all preserves search
-// order even when a later detail finishes first. A 429 reduces the rest of
-// this brew (including its other Grants.gov searches) to serial reads.
-async function* grantDetails(ctx, spec, hits) {
+// Refill free slots without waiting for a slow sibling. Preserve the search
+// order in results. After a 429, drain in-flight reads before resuming serially.
+async function grantDetails(ctx, spec, hits) {
   const { cache } = ctx.grantDetails;
   async function read(hit) {
     const id = hit.id == null ? "" : String(hit.id).trim();
@@ -646,11 +645,17 @@ async function* grantDetails(ctx, spec, hits) {
       return { hit, failure: cut(describe(error)) };
     }
   }
-  for (let i = 0; i < hits.length;) {
-    const group = hits.slice(i, i + ctx.grantDetails.limit);
-    yield* await Promise.all(group.map(read));
-    i += group.length;
+  const results = [];
+  let next = 0;
+  async function fill() {
+    while (next < hits.length && ctx.grantDetails.limit > 1) {
+      const i = next++;
+      results[i] = await read(hits[i]);
+    }
   }
+  await Promise.all(Array.from({ length: ctx.grantDetails.limit }, fill));
+  while (next < hits.length) results.push(await read(hits[next++]));
+  return results;
 }
 
 async function fetchGrantsGov(ctx, spec, profile) {
@@ -677,7 +682,8 @@ async function fetchGrantsGov(ctx, spec, profile) {
   const diagnostic = { query: terms.join(" | "), attempted: true, returned_count: 0, total_available: hits.size,
     truncated: false, stop_reason: "exhausted", failure: null };
   ctx.diagnostics = { queries: [diagnostic], returned_count: 0 };
-  for await (const { hit, detail, failure } of grantDetails(ctx, spec, [...hits.values()])) {
+  const details = await grantDetails(ctx, spec, [...hits.values()]);
+  for (const { hit, detail, failure } of details) {
     if (failure) {
       failures.push(failure);
       continue;
