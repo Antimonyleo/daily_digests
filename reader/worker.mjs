@@ -368,7 +368,7 @@ export async function runReaderBrew(input, progress, deps) {
       .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
         ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null;
   const [found, reader] = await Promise.all([
-    personal ? searches.runPersonalSearches({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
+    personal ? searches.searchByProvider({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
     prepareTopics(),
   ]);
   check();

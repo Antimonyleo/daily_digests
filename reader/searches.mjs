@@ -2129,6 +2129,27 @@ const ADAPTERS = { pubmed: fetchPubMed, openalex: fetchOpenAlexTopics, openalex_
 export const isPersonalSource = (spec) => !spec.local_only && FEED_SECTIONS.includes(spec.section || "research")
   && ((spec.profile_driven && ["pubmed", "openalex"].includes(spec.kind)) || spec.kind === "openalex_authors");
 
+// Independent providers may overlap. OpenAlex authors and topics share
+// one request sequence. Restore configured order before dedupe and ranking.
+export async function byProvider(specs, run) {
+  const groups = new Map();
+  for (const spec of specs) {
+    const provider = spec.kind === "openalex_authors" ? "openalex" : spec.kind;
+    if (!groups.has(provider)) groups.set(provider, []);
+    groups.get(provider).push(spec);
+  }
+  const results = await Promise.all([...groups.values()].map(run));
+  const order = new Map(specs.map((s, i) => [s.name, i]));
+  return {
+    items: results.flatMap(r => r.items).sort((a, b) => order.get(a.spec) - order.get(b.spec)),
+    stats: results.flatMap(r => r.stats).sort((a, b) => order.get(a.source) - order.get(b.source)),
+  };
+}
+
+export function searchByProvider(options) {
+  return byProvider(options.specs.filter(isPersonalSource), group => runPersonalSearches({ ...options, specs: group }));
+}
+
 // Runs the reader's searches one after another, as the brew does for one
 // upstream. `fetch(url, init)` must return a Response-like {status, text()};
 // `sleep(ms)` waits. Returns the results in configured order, each tagged with

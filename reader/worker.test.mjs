@@ -61,7 +61,7 @@ test("personal papers are processed while funding is still in flight, then calls
     }), buildReader: async () => { order.push("topics"); return { settings: on }; },
     funding: { searchByProvider, runFundingSearches: searchByProvider },
     searches: {
-      isPersonalSource: () => true, runPersonalSearches: async () => { order.push("fetch papers"); return { items: ["paper"], stats: [] }; },
+      isPersonalSource: () => true, searchByProvider: async () => { order.push("fetch papers"); return { items: ["paper"], stats: [] }; },
       personalCoverageError: () => null, mergePersonal: feed => feed,
       personalRecords: async ([item], { embedPassages }) => {
         order.push(item);

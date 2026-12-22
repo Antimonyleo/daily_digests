@@ -14,7 +14,7 @@
 // parts, and the NIH Guide a plain GET. The caller strips the User-Agent
 // (worker.searchFetch); browsers refuse to set it.
 import { casefold } from "./text.mjs";
-import { compareStrings, profileSearchTermGroups, pyIso } from "./searches.mjs";
+import { byProvider, compareStrings, profileSearchTermGroups, pyIso } from "./searches.mjs";
 
 const DAY = 86400000;
 export const FUNDING_KINDS = Object.freeze(["grants_gov", "nih_guide", "eu_funding"]);
@@ -1025,18 +1025,7 @@ const ADAPTERS = { grants_gov: fetchGrantsGov, nih_guide: fetchNihGuide, eu_fund
 // restore configuration order for stable tie-breaking, including partial reads.
 export async function searchByProvider(options) {
   const specs = fundingSpecs(options.specs, options);
-  const groups = new Map();
-  for (const spec of specs) {
-    if (!groups.has(spec.kind)) groups.set(spec.kind, []);
-    groups.get(spec.kind).push(spec);
-  }
-  const results = await Promise.all([...groups.values()].map(group =>
-    runFundingSearches({ ...options, specs: group })));
-  const order = new Map(specs.map((s, i) => [s.name, i]));
-  return {
-    items: results.flatMap(r => r.items).sort((a, b) => order.get(a.spec) - order.get(b.spec)),
-    stats: results.flatMap(r => r.stats).sort((a, b) => order.get(a.source) - order.get(b.source)),
-  };
+  return byProvider(specs, group => runFundingSearches({ ...options, specs: group }));
 }
 
 // Runs the funding sources one after another (the brew fetches one upstream's

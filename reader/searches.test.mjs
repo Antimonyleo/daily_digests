@@ -201,3 +201,30 @@ test("OpenAlex reports how many watched names had a unique match without storing
   assert.deepEqual(row.authorChecks, { requested: 2, matched: 1 });
   assert.doesNotMatch(JSON.stringify(row), /Grace Hopper|Lin Wei/);
 });
+
+test("PubMed starts during OpenAlex, with the same provider requests, waits and ordered results", async () => {
+  const { searchByProvider } = await import("./searches.mjs");
+  const options = { profile: golden.profile, specs, days: golden.days, now };
+  const baseline = recorded();
+  const expected = await runPersonalSearches({ ...options, ...baseline });
+  const http = recorded();
+  const started = [];
+  let resume;
+  const barrier = new Promise(resolve => { resume = resolve; });
+  const pending = searchByProvider({ ...options, sleep: http.sleep, fetch: async (url, init) => {
+    started.push(new URL(url).hostname);
+    if (started.length === 1) await barrier;
+    return http.fetch(url, init);
+  } });
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeRelease = [...started];
+  resume();
+  assert.deepEqual(await pending, expected);
+  assert.equal(beforeRelease[0], "api.openalex.org");
+  assert.ok(beforeRelease.slice(1).some(host => host === "eutils.ncbi.nlm.nih.gov"));
+  assert.ok(beforeRelease.slice(1).every(host => host === "eutils.ncbi.nlm.nih.gov"));
+  // The complete PubMed chain finished first. Restore the recorded provider
+  // order to check every parameter, User-Agent and wait against the fixture.
+  const firstOpenAlex = http.events.findIndex(e => e.get?.startsWith("https://api.openalex.org/"));
+  assert.deepEqual([...http.events.slice(firstOpenAlex), ...http.events.slice(0, firstOpenAlex)], golden.expected.events);
+});

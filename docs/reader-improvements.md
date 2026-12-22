@@ -874,3 +874,40 @@ all 9,735 candidate scores, final vectors, source requests, records and
 ordered cards matched. Germany and default never requested the file.
 The December 16 cases ran alongside other tests and were used for
 correctness only. The US file can be omitted on a failed build step.
+
+## Overlapping independent paper searches · December 21
+
+The earlier production US runs took 8.67–11.61 s to start comparing
+papers. The model transfer finished 0.79–3.53 s after Brew. In each run,
+the first PubMed search waited for OpenAlex and its Crossref title
+lookup. The last PubMed response arrived within 6 ms of the start of
+paper comparison.
+
+The Reader now uses the same provider grouping for papers and Funding.
+PubMed overlaps OpenAlex. Author and topic searches still share one
+OpenAlex queue. Requests, rate limits, fallback queries and retries stay
+in their original sequence at each provider. Records and source reports
+return to configuration order before deduplication and scoring.
+
+Three paired Chrome 152 replays used a fixed December 21 snapshot, 128
+recorded source responses per Brew and three sets of network timings
+measured on the deployed Reader. The second pair ran the new build first.
+Timing starts at Brew and ends with visible cards.
+
+| Median | Before | After |
+|---|---:|---:|
+| Start of paper comparison | 10.81 s | 7.02 s |
+| Cold Brew | 22.06 s | 18.37 s |
+| Warm Brew | 11.16 s | 8.47 s |
+
+The three new Cold runs took 18.37, 16.71 and 18.44 s. All 2,118
+candidate scores and 18 ordered picks matched in every pair. The gain
+depends on the response times of independent services. The model,
+download sizes for model weights, inference settings and number of
+papers compared are unchanged.
+
+Adding the December 20 cancer profile and December 16 US, Germany
+and default cases brought the comparison to 9,280 scores across five
+cases. Final vectors, response records, candidate order, scores, picks
+and source request counts all matched. These four additional cases ran
+alongside other tests and were used for correctness only.
