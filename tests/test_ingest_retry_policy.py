@@ -50,6 +50,18 @@ def test_source_retry_distinguishes_permanent_status(monkeypatch, adapter, statu
     assert len(calls) == attempts
 
 
+def test_arxiv_reports_last_http_status_after_retries(monkeypatch):
+    from dailydigest.ingest import arxiv
+    from dailydigest.models import SourceSpec
+
+    responses = iter([503, 503, 429])
+    monkeypatch.setattr(httpx, "Client", _client(lambda _: httpx.Response(next(responses))))
+    monkeypatch.setattr(arxiv, "_arxiv_polite_wait", lambda: None)
+    monkeypatch.setattr(arxiv, "_http_get_text", arxiv._http_get_text.retry_with(wait=wait_none()))
+    with pytest.raises(RuntimeError, match="HTTPStatusError.*429"):
+        arxiv.ArxivSource().fetch(SourceSpec(name="arXiv cs.LG", kind="arxiv", category="cs.LG"))
+
+
 def test_transient_network_failure_can_recover(monkeypatch):
     from dailydigest.ingest import rss
 

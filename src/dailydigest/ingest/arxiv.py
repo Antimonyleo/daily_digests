@@ -42,7 +42,7 @@ def _arxiv_polite_wait() -> None:
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=2, max=10),
     retry=retry_if_exception(transient_http_error),
-    reraise=False,
+    reraise=True,
 )
 def _http_get_text(url: str, params: dict[str, str]) -> str:
     global _ARXIV_LAST_REQUEST
