@@ -228,3 +228,45 @@ test("PubMed starts during OpenAlex, with the same provider requests, waits and 
   const firstOpenAlex = http.events.findIndex(e => e.get?.startsWith("https://api.openalex.org/"));
   assert.deepEqual([...http.events.slice(firstOpenAlex), ...http.events.slice(0, firstOpenAlex)], golden.expected.events);
 });
+
+test("a slow ACS listing does not block the remaining searches and repairs titles before use", async () => {
+  const { searchByProvider, applyAcsTitles } = await import("./searches.mjs");
+  const options = { profile: golden.profile, specs, days: golden.days, now };
+  const expected = await runPersonalSearches({ ...options, ...recorded() });
+  const http = recorded(), listings = new Map();
+  let release, started;
+  const barrier = new Promise(resolve => { release = resolve; });
+  const requested = new Promise(resolve => { started = resolve; });
+  let ready = false;
+  const pending = searchByProvider({ ...options, listings, sleep: http.sleep, fetch: async (url, init) => {
+    const reply = await http.fetch(url, init);
+    if (url.includes("api.crossref.org")) { started(); await barrier; }
+    return reply;
+  } }).then(result => { ready = true; return result; });
+  await requested;
+  await new Promise(resolve => setImmediate(resolve));
+  const overlapped = ready;
+  release();
+  const result = await pending;
+  assert.ok(overlapped);
+  assert.equal(http.events.filter(e => e.get?.includes("api.crossref.org")).length, 1);
+  assert.equal(await applyAcsTitles(result.items, listings), true);
+  assert.deepEqual(result, expected);
+  assert.equal(await applyAcsTitles(result.items, listings), false);
+});
+
+test("an unavailable ACS listing keeps OpenAlex titles and never repeats the failed listing per paper", async () => {
+  const http = recorded();
+  let attempts = 0;
+  const { items, stats } = await runPersonalSearches({ profile: golden.profile, specs, days: golden.days, now,
+    sleep: http.sleep, fetch: (url, init) => {
+      if (!url.includes("api.crossref.org")) return http.fetch(url, init);
+      attempts++;
+      return Response.json({}, { status: 403 });
+    } });
+  assert.equal(attempts, 1);
+  const papers = items.filter(item => item.metadata.doi === "10.1021/acsnano.6c01234");
+  assert.ok(papers.length > 0);
+  assert.ok(papers.every(item => /^DNA origami scaffolds ?for enzyme cascades$/.test(item.title)));
+  assert.equal(personalCoverageError(specs, stats), null);
+});

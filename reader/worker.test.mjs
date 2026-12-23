@@ -168,3 +168,33 @@ test("only fixed public US award sources can populate the shared file", async ()
     assert.ok(!publicAwardSource({ ...fixed, ...patch }));
   }
 });
+
+test("only the repaired ACS title and its final vector reach storage, including on Warm Brew", async () => {
+  const { runReaderBrew, SEARCH_VECTORS } = await import("./worker.mjs");
+  const searches = await import("./searches.mjs");
+  const store = openStore(memoryAdapter());
+  await store.setProfile({ keywords: ["Soft matter"] });
+  const spec = { name: "OpenAlex", kind: "openalex", profile_driven: true };
+  const now = Date.UTC(2026, 11, 22), calls = [], merged = [];
+  const deps = {
+    store, searches: { ...searches, mergePersonal(feed, records) { merged.push(records); return feed; } },
+    readerCacheKey: () => "key", settingsFields: () => ({}),
+    loadFeed: async () => ({ feed: { items: [], source_specs: [spec] }, setPersonal() {} }),
+    loadEmbedder: async () => ({ embedWindow: async texts => {
+      calls.push(...texts);
+      return texts.map(t => [t.length]);
+    } }),
+    buildReader: async () => ({ settings: on }),
+    fetch: async url => url.includes("api.crossref.org")
+      ? Response.json({ message: { items: [{ DOI: "10.1021/test", title: ["A <i>corrected</i> title"] }] } })
+      : Response.json({ results: [{ doi: "10.1021/test", title: "Uncorrected", publication_date: "2026-12-22" }] }),
+  };
+  const stop = stage => { if (stage === "dedupe") throw new Error("finished ingest"); };
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(runReaderBrew({ now }, stop, deps), /finished ingest/);
+    assert.equal(merged[i][0].title, "A corrected title");
+    const saved = Object.values((await store.getValue(SEARCH_VECTORS)).entries);
+    assert.deepEqual(saved.map(row => row.vec[0]), ["A corrected title".length]);
+  }
+  assert.deepEqual(calls, ["Uncorrected", "A corrected title"]);
+});

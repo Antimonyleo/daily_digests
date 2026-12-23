@@ -911,3 +911,53 @@ and default cases brought the comparison to 9,280 scores across five
 cases. Final vectors, response records, candidate order, scores, picks
 and source request counts all matched. These four additional cases ran
 alongside other tests and were used for correctness only.
+
+## Crossref and personal paper inference · December 22
+
+In the previous live US tests, retrieving ACS titles took 5.0–8.8 s.
+The Reader still requests the same Crossref listing when it finds an
+ACS DOI. Later OpenAlex requests can proceed while the listing loads.
+On a first Brew the Reader can also start local comparison. It waits
+for the titles before saving vectors or merging results. A correction
+can change the order of a whole batch, so only identical texts in the
+same group at the same width can reuse that provisional work.
+
+The CPU model also spends time on padding. The Reader still measures
+the original four-paper groups. When a text has over 32 padding positions,
+it can run separately with three, using the same padded representation
+tested for the US award file. Short gaps and deferred widths stay intact.
+Recheck this empirical equivalence when changing the model or runtime.
+
+### Matched browser replays
+
+Fresh Chrome 152 sessions on the 12-logical-CPU desktop used the December
+22 UTC snapshot, the same fictional US postdoc interested in soft matter
+and quantum materials, and the same 128 recorded source responses per
+Brew. Three pairs used three sets of previously observed network delays.
+With the Crossref change alone, median time to begin comparing papers
+fell from 8.40 to 5.21 s. Median Cold Brew fell from 26.00 to 20.17 s.
+The three savings were 6.47, 1.42 and 1.99 s, including CPU variation.
+
+Five more pairs alternated which build ran first, using the same three
+delay sets and repeating the first two. Both builds overlapped Crossref.
+The paper stage fell from 7.84 to 7.35 s at the median. The 40 papers
+kept all 12,783 model input tokens and padding fell from 1,796 to 178.
+The number of paper batches rose from 14 to 30. Overall Cold Brew was
+faster in three pairs and slower in two, with medians of 19.17 and
+19.13 s. The final Cold runs took 19.13, 17.70, 17.90, 20.40 and 22.47 s.
+Warm median was 8.93 s. These data show a reduction in padded work
+and no consistent end-to-end gain from padding alone.
+
+Six cases across December 16, 20, 21 and 22 included US, Germany,
+default sections and a larger US cancer profile with 139 local paper
+embeddings. All 11,407 candidate scores, final vectors, records, source
+request counts and ordered cards matched the previous build. A separate
+replay changed one ACS title to a different length. The final results
+matched the serial title lookup, with one additional model batch versus
+the unchanged-title run. The other dates and the changed-title case ran
+alongside tests and were used for correctness only.
+
+With Chrome limited to eight logical CPUs on the same 32 GB host, one
+additional matched pair took 27.46 → 21.04 s cold and 8.64 → 8.38 s warm.
+The 2,127 scores and 18 ordered picks also matched the 12-CPU run. This
+leaves a sub-20-second Brew dependent on the device, data and network.

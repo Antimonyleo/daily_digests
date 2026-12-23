@@ -179,3 +179,12 @@ test("public award vectors keep the original batch width and skip unverified pad
   assert.deepEqual(batches, [{ texts: ["unknown"], width: 101 }, { texts: ["near"], width: 102 },
     { texts: ["bad"], width: 141 }]);
 });
+
+test("CPU window batches trim excessive padding but keep short gaps and deferred widths intact", async () => {
+  const { windowBatches } = await import("./model.mjs");
+  const widths = new Map();
+  const batches = await windowBatches(["a", "bb", "ccc", "dddd"], new Set(["a", "bb", "ccc"]), widths,
+    async () => [101, 199, 198, 200]);
+  assert.deepEqual(batches, [{ texts: ["a"], width: 104 }, { texts: ["bb", "ccc"], width: 200 }]);
+  assert.equal(widths.get("dddd"), 200);
+});

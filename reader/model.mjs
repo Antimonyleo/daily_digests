@@ -128,7 +128,7 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
     const raw = await tokenizer(rows, { padding: false, truncation: false, return_tensor: false });
     return raw.input_ids.map(row => row.length);
   }
-  async function embedWindow(texts, wanted, widths, awards) {
+  async function embedWindow(texts, wanted, widths, awards, batchesByInput) {
     const batches = await windowBatches(texts, wanted, widths, tokenLengths);
     const output = takeAwardVectors(batches, awards);
     const total = batches.reduce((n, b) => n + b.texts.length, output.size);
@@ -139,7 +139,14 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
         if (shouldCancel()) throw new Error("Brew stopped before publication");
         const batch = batches.shift();
         if (!batch.texts.length) continue;
-        const vectors = workers ? await engine.embed.batch(i, batch) : await encode(batch.texts, batch.width);
+        // Temporary for a pending Crossref listing. Only an identical group
+        // with the same padding can be reused after a title changes.
+        const key = batchesByInput && JSON.stringify(batch);
+        let vectors = batchesByInput?.get(key);
+        if (!vectors) {
+          vectors = workers ? await engine.embed.batch(i, batch) : await encode(batch.texts, batch.width);
+          batchesByInput?.set(key, vectors);
+        }
         batch.texts.forEach((t, j) => output.set(t, unitFloat32(vectors[j])));
         progress({ phase: "encoding", completed: output.size, total });
       }
@@ -179,9 +186,8 @@ function orderedTexts(texts) {
     .sort((a, b) => a.length - b.length);
 }
 
-// Removing a row before tokenization changes the padding and sometimes the
-// scores of its neighbours. Keep the original four-row groups and remember
-// the width of deferred papers in case a later catch-up needs them.
+// Measure the original groups before dropping any deferred papers. Keep
+// their widths for Catch-up and preserve short padding gaps exactly.
 export async function windowBatches(texts, wanted, widths, tokenLengths) {
   const fresh = orderedTexts(texts.filter(t => !widths.has(t))).map(row => row.text);
   const restored = texts.filter(t => widths.has(t));
@@ -190,8 +196,15 @@ export async function windowBatches(texts, wanted, widths, tokenLengths) {
   for (let i = 0; i < fresh.length; i += 4) {
     const width = Math.min(512, Math.max(...lengths.slice(i, i + 4)));
     const rows = fresh.slice(i, i + 4);
-    for (const t of rows) if (!wanted.has(t)) widths.set(t, width);
-    const kept = rows.filter(t => wanted.has(t));
+    const kept = [];
+    for (const [j, text] of rows.entries()) {
+      const length = lengths[i + j];
+      if (!wanted.has(text)) widths.set(text, width);
+      // Same padded CPU input class as takeAwardVectors. Only split off
+      // large gaps where the saved work pays for a separate inference.
+      else if (width - length > 32) batches.push({ texts: [text], width: length + 3 });
+      else kept.push(text);
+    }
     if (kept.length) batches.push({ texts: kept, width });
   }
   for (const t of restored) batches.push({ texts: [t], width: widths.get(t) });

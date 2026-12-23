@@ -182,7 +182,7 @@ export async function awardVectors(info, missing, fetcher = fetch) {
 }
 
 // A deferred entry stores just its batch width until a wider window needs it.
-export async function keptPassageVectors(texts, { store, tag, now, embed, wanted = new Set(texts) }) {
+export async function keptPassageVectors(texts, { store, tag, now, embed, wanted = new Set(texts), stage }) {
   const saved = await store.getValue(SEARCH_VECTORS, null);
   const entries = saved?.tag === tag ? { ...saved.entries } : {};
   const cutoff = now - SEARCH_VECTOR_DAYS * 86400000;
@@ -215,9 +215,13 @@ export async function keptPassageVectors(texts, { store, tag, now, embed, wanted
   const kept = Object.entries(entries).filter(([, e]) => usable(e))
     .sort((a, b) => b[1].at - a[1].at).slice(0, SEARCH_VECTOR_MAX);
   const vectors = hashes.map((h) => entries[h].vec ?? null);
-  try {
-    await store.setValue(SEARCH_VECTORS, { tag, entries: Object.fromEntries(kept) });
-  } catch { /* a full store only costs the next brew the embedding again */ }
+  const save = async () => {
+    try {
+      await store.setValue(SEARCH_VECTORS, { tag, entries: Object.fromEntries(kept) });
+    } catch { /* a full store only costs the next brew the embedding again */ }
+  };
+  if (stage) stage.save = save;
+  else await save();
   return { vectors, embedded };
 }
 
@@ -367,29 +371,42 @@ export async function runReaderBrew(input, progress, deps) {
       sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
       .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
         ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null;
+  // Only overlap a first Brew. Returning readers should use their cached
+  // corrected papers directly, including any rebuilt history.
+  const listings = !cached && !missing.length ? new Map() : null;
   const [found, reader] = await Promise.all([
-    personal ? searches.searchByProvider({ profile, specs, days, now, fetch: searchFetch(deps.fetch), ...sleep }) : null,
+    personal ? searches.searchByProvider({ profile, specs, days, now, listings, fetch: searchFetch(deps.fetch), ...sleep }) : null,
     prepareTopics(),
   ]);
   check();
   const retained = new Set(keptVectors.map(([key]) => key));
   const cutoff = now - poolDays(windowDays, { minWindowDays: reader.settings?.minWindowDays ?? 4 }) * 86400000;
-  const embedPassages = async (texts, rows) => {
+  const embedPassages = async (texts, rows, stage, batches) => {
     // On a history rebuild, use the ordinary passage memo so overlapping
     // imported papers keep their place outside the fresh model batches.
     const wanted = rows && !missing.length ? wantedPassages(texts, rows, cutoff, retained) : new Set(texts);
-    return (await keptPassageVectors(texts, { store, now, wanted,
+    return (await keptPassageVectors(texts, { store, now, wanted, stage,
       tag: JSON.stringify([READER_SIGNATURE, deps.modelTag ?? null]),
       embed: async (fresh, needed, widths, uncached) => {
         const encoder = await model();
         const awards = deps.awards && rows?.some(row => deps.funding.publicAwardSource(specByName.get(row.spec)))
           ? await deps.awards(uncached) : null;
-        return encoder.embedWindow && (awards?.size || widths.size || fresh.some(t => !needed.has(t)))
-          ? encoder.embedWindow(fresh, needed, widths, awards) : encoder.embedPassages(fresh);
+        return encoder.embedWindow && (batches || awards?.size || widths.size || fresh.some(t => !needed.has(t)))
+          ? encoder.embedWindow(fresh, needed, widths, awards, batches) : encoder.embedPassages(fresh);
       } })).vectors;
   };
-  async function mergeResults(items, recordFields) {
-    const records = await searches.personalRecords(items, { now, specs, embedPassages, recordFields });
+  async function mergeResults(items, recordFields, pending) {
+    // A repaired title can move another paper into a different padded
+    // batch. Rebuild the rows before merging or saving any provisional work.
+    const batches = pending?.size ? new Map() : null;
+    const build = stage => searches.personalRecords(items, { now, specs, recordFields,
+      embedPassages: (texts, rows) => embedPassages(texts, rows, stage, batches) });
+    const stage = batches ? {} : null;
+    let records = await build(stage);
+    if (stage) {
+      if (await searches.applyAcsTitles(items, pending)) records = await build(null);
+      else await stage.save?.();
+    }
     loaded.setPersonal(records.filter(r => r.vector).map(r => [r.key, r.vector]));
     brewFeed = searches.mergePersonal(brewFeed, records.map(({ vector, ...r }) => r), { specs }); // eslint-disable-line no-unused-vars
   }
@@ -401,7 +418,7 @@ export async function runReaderBrew(input, progress, deps) {
     if (found.items.length) {
       progress("ingest", `Comparing ${found.items.length} papers from your own searches…`, 0.45);
       deps.onEmbedding?.("papers");
-      await mergeResults(found.items);
+      await mergeResults(found.items, null, listings);
     }
     check();
   }

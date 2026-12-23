@@ -1891,32 +1891,36 @@ const plainTitle = (value) => htmlUnescape(String(value || "").replace(/<[^>]+>/
 // OpenAlex sometimes collapses ACS title markup; one Crossref listing per
 // window repairs it (openalex._repair_acs_title). A failed load is not retried
 // during the same searches.
-async function repairAcsTitle(ctx, title, doi, start, end, email) {
-  if (!doi.startsWith("10.1021/")) return title;
-  const key = `${start}|${end}|${email}`;
-  if (ctx.acsFailed.has(key)) return title;
-  if (!ctx.acsTitles.has(key)) {
-    try {
-      const params = { filter: `from-pub-date:${start},until-pub-date:${end}`, select: "DOI,title", rows: "1000",
-        sort: "published", order: "desc", ...(email ? { mailto: email } : {}) };
-      const headers = { "User-Agent": `dailydigest/0.1${email ? ` (mailto:${email})` : ""}` };
-      const payload = await getJson(ctx, CROSSREF_ACS, params, headers);
-      if (!isDict(payload)) throw new Error("invalid Crossref response");
-      const titles = new Map();
-      const message = truthy(payload.message) ? payload.message : {};
-      for (const item of (isDict(message) && truthy(message.items) ? message.items : [])) {
-        const itemDoi = canonicalDoi(String(item.DOI || ""));
-        const raw = Array.isArray(item.title) && item.title.length ? item.title[0] : "";
-        const clean = plainTitle(String(raw));
-        if (itemDoi && clean) titles.set(itemDoi, clean);
-      }
-      ctx.acsTitles.set(key, titles);
-    } catch {
-      ctx.acsFailed.add(key);
-      return title;
+async function acsListing(ctx, start, end, email) {
+  const params = { filter: `from-pub-date:${start},until-pub-date:${end}`, select: "DOI,title", rows: "1000",
+    sort: "published", order: "desc", ...(email ? { mailto: email } : {}) };
+  const headers = { "User-Agent": `dailydigest/0.1${email ? ` (mailto:${email})` : ""}` };
+  const payload = await getJson(ctx, CROSSREF_ACS, params, headers);
+  if (!isDict(payload)) throw new Error("invalid Crossref response");
+  const titles = new Map();
+  const message = truthy(payload.message) ? payload.message : {};
+  for (const item of (isDict(message) && truthy(message.items) ? message.items : [])) {
+    const itemDoi = canonicalDoi(String(item.DOI || ""));
+    const raw = Array.isArray(item.title) && item.title.length ? item.title[0] : "";
+    const clean = plainTitle(String(raw));
+    if (itemDoi && clean) titles.set(itemDoi, clean);
+  }
+  return titles;
+}
+
+// One listing can cover several OpenAlex sources. Always finish title
+// repair before storing the papers, even when inference starts early.
+export async function applyAcsTitles(items, listings) {
+  let changed = false;
+  for (const item of items) {
+    if (!listings.has(item.spec) || !item.metadata?.doi?.startsWith("10.1021/")) continue;
+    const title = (await listings.get(item.spec))?.get(item.metadata.doi);
+    if (title && title !== item.title) {
+      item.title = title;
+      changed = true;
     }
   }
-  return ctx.acsTitles.get(key).get(doi) ?? title;
+  return changed;
 }
 
 function reconstructAbstract(inverted) {
@@ -1978,7 +1982,7 @@ async function fetchWorks(ctx, spec, days, headers, { cap, search = "", extraFil
     }
     for (const work of results) {
       if (out.length >= cap) break;
-      let title = String(work.title || work.display_name || "").trim();
+      const title = String(work.title || work.display_name || "").trim();
       if (!title) continue;
       const bareDoi = canonicalDoi(work.doi || "");
       const location = truthy(work.primary_location) ? work.primary_location : {};
@@ -1987,7 +1991,11 @@ async function fetchWorks(ctx, spec, days, headers, { cap, search = "", extraFil
       if (!url && openalexId) url = openalexId.startsWith("http") ? openalexId : `https://openalex.org/${openalexId}`;
       if (!url) continue;
       const ext = bareDoi || openalexId || (await sha1Hex(url)).slice(0, 16);
-      title = await repairAcsTitle(ctx, title, bareDoi, start, today, spec.polite_email || "");
+      if (bareDoi.startsWith("10.1021/")) {
+        const email = spec.polite_email || "";
+        if (!ctx.acsTitles.has(email)) ctx.acsTitles.set(email, acsListing(ctx, start, today, email).catch(() => null));
+        ctx.listings.set(spec.name, ctx.acsTitles.get(email));
+      }
       const authors = (work.authorships || []).map((a) => (truthy(a.author) ? a.author : {}).display_name)
         .filter((name) => truthy(name)).join(", ");
       const venue = (truthy(location.source) ? location.source : {}).display_name || "";
@@ -2155,8 +2163,8 @@ export function searchByProvider(options) {
 // `sleep(ms)` waits. Returns the results in configured order, each tagged with
 // its source spec, and one status per source.
 export async function runPersonalSearches({ profile, specs, days, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
-  timeoutMs = 20000 }) {
-  const shared = { fetch, sleep, now, timeoutMs, acsTitles: new Map(), acsFailed: new Set() };
+  timeoutMs = 20000, listings = null }) {
+  const shared = { fetch, sleep, now, timeoutMs, acsTitles: new Map(), listings: listings ?? new Map() };
   const items = [], stats = [];
   for (const spec of specs.filter(isPersonalSource)) {
     const ctx = { ...shared, partial: false };
@@ -2169,6 +2177,7 @@ export async function runPersonalSearches({ profile, specs, days, now, fetch, sl
       stats.push({ source: spec.name, ok: false, items: 0, error: String(error?.message || error).slice(0, 200) });
     }
   }
+  if (!listings) await applyAcsTitles(items, shared.listings);
   return { items, stats };
 }
 
