@@ -145,7 +145,7 @@ test("windowed inference keeps the original batch width even when its longest pa
     return rows.map(text => text.length + 2);
   });
   assert.deepEqual(calls.flat(), ["a", "bb", "ccc", "long", texts[4]]);
-  assert.deepEqual(batches, [{ texts: ["a", "bb"], width: 6 }, { texts: ["restored"], width: 29 }]);
+  assert.deepEqual(batches, [{ texts: ["a"], width: 6 }, { texts: ["bb"], width: 6 }, { texts: ["restored"], width: 29 }]);
   assert.equal(widths.get("long"), 6);
   assert.equal(widths.get(texts[4]), 512);
 });
@@ -180,11 +180,11 @@ test("public award vectors keep the original batch width and skip unverified pad
     { texts: ["bad"], width: 141 }]);
 });
 
-test("CPU window batches trim excessive padding but keep short gaps and deferred widths intact", async () => {
+test("CPU window rows run separately, trim excessive padding but keep short gaps and deferred widths intact", async () => {
   const { windowBatches } = await import("./model.mjs");
   const widths = new Map();
   const batches = await windowBatches(["a", "bb", "ccc", "dddd"], new Set(["a", "bb", "ccc"]), widths,
     async () => [101, 199, 198, 200]);
-  assert.deepEqual(batches, [{ texts: ["a"], width: 104 }, { texts: ["bb", "ccc"], width: 200 }]);
+  assert.deepEqual(batches, [{ texts: ["a"], width: 104 }, { texts: ["bb"], width: 200 }, { texts: ["ccc"], width: 200 }]);
   assert.equal(widths.get("dddd"), 200);
 });

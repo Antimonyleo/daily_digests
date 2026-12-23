@@ -130,10 +130,10 @@ export async function loadReaderEmbedder({ info, mode = "cpu", parallel = true, 
   }
   async function embedWindow(texts, wanted, widths, awards, batchesByInput) {
     const batches = await windowBatches(texts, wanted, widths, tokenLengths);
+    const total = batches.length;
     const output = takeAwardVectors(batches, awards);
-    const total = batches.reduce((n, b) => n + b.texts.length, output.size);
-    // Long batches first so neither worker is left with all the largest abstracts.
-    batches.sort((a, b) => b.width * b.texts.length - a.width * a.texts.length);
+    // Start the longest abstracts first so the workers finish together.
+    batches.sort((a, b) => b.width - a.width);
     const next = async i => {
       while (batches.length) {
         if (shouldCancel()) throw new Error("Brew stopped before publication");
@@ -196,16 +196,13 @@ export async function windowBatches(texts, wanted, widths, tokenLengths) {
   for (let i = 0; i < fresh.length; i += 4) {
     const width = Math.min(512, Math.max(...lengths.slice(i, i + 4)));
     const rows = fresh.slice(i, i + 4);
-    const kept = [];
     for (const [j, text] of rows.entries()) {
       const length = lengths[i + j];
       if (!wanted.has(text)) widths.set(text, width);
-      // Same padded CPU input class as takeAwardVectors. Only split off
-      // large gaps where the saved work pays for a separate inference.
-      else if (width - length > 32) batches.push({ texts: [text], width: length + 3 });
-      else kept.push(text);
+      // Single rows reduce WASM working memory. Keep the same padding
+      // as the four-row plan, including its large-gap optimization.
+      else batches.push({ texts: [text], width: width - length > 32 ? length + 3 : width });
     }
-    if (kept.length) batches.push({ texts: kept, width });
   }
   for (const t of restored) batches.push({ texts: [t], width: widths.get(t) });
   return batches;

@@ -198,3 +198,56 @@ test("only the repaired ACS title and its final vector reach storage, including 
   }
   assert.deepEqual(calls, ["Uncorrected", "A corrected title"]);
 });
+
+test("compare funding while Crossref is pending and cache only the final papers and awards", async () => {
+  const { runReaderBrew, SEARCH_VECTORS } = await import("./worker.mjs");
+  const { applyAcsTitles } = await import("./searches.mjs");
+  const store = openStore(memoryAdapter());
+  await store.setProfile({ keywords: ["Soft matter"] });
+  await store.setSettings({ opportunityProfile: profile });
+  const spec = { name: "OpenAlex", kind: "openalex", profile_driven: true };
+  const paper = { title: "First title", spec: spec.name, metadata: { doi: "10.1021/abc" } };
+  const calls = [], merged = [];
+  let release, early, provisional, downloads = 0;
+  const titles = new Promise(resolve => { release = resolve; });
+  const deps = {
+    store, readerCacheKey: () => "key", settingsFields: () => ({ include_opportunities: true, top_opportunities: 5 }),
+    loadFeed: async () => ({ feed: { items: [], source_specs: [spec, { name: "Grant", fetch: "browser" }] }, setPersonal() {} }),
+    buildReader: async () => ({ settings: on }),
+    loadEmbedder: async () => ({ embedPassages: async texts => {
+      calls.push(...texts);
+      return texts.map(t => [t.length]);
+    } }),
+    awards: async () => { downloads++; return new Map(); },
+    funding: {
+      publicAwardSource: spec => spec?.fetch === "browser",
+      searchByProvider: async () => ({ items: [{ title: "Award", spec: "Grant" }], stats: [] }),
+    },
+    searches: {
+      isPersonalSource: s => s === spec, personalCoverageError: () => null,
+      async applyAcsTitles(...args) {
+        early = [...calls];
+        provisional = await store.getValue(SEARCH_VECTORS);
+        release(new Map([["10.1021/abc", "Corrected"]]));
+        return applyAcsTitles(...args);
+      },
+      searchByProvider: async ({ listings }) => {
+        listings.set(spec.name, titles);
+        return { items: [paper], stats: [] };
+      },
+      personalRecords: async ([item], { embedPassages }) => {
+        const [vector] = await embedPassages([item.title], [item]);
+        return [{ title: item.title, vector }];
+      },
+      mergePersonal: (feed, [item]) => { merged.push(item.title); return feed; },
+    },
+  };
+  const stop = stage => { if (stage === "dedupe") throw new Error("finished ingest"); };
+  await assert.rejects(runReaderBrew({ now: Date.UTC(2026, 11, 23) }, stop, deps), /finished ingest/);
+  assert.deepEqual(early, ["First title", "Award"]);
+  assert.equal(provisional, null);
+  assert.equal(downloads, 1);
+  assert.deepEqual(merged, ["Corrected", "Award"]);
+  const saved = Object.values((await store.getValue(SEARCH_VECTORS)).entries);
+  assert.deepEqual(saved.map(row => row.vec[0]).sort(), [5, 9]);
+});

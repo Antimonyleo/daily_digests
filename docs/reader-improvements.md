@@ -961,3 +961,55 @@ With Chrome limited to eight logical CPUs on the same 32 GB host, one
 additional matched pair took 27.46 → 21.04 s cold and 8.64 → 8.38 s warm.
 The 2,127 scores and 18 ordered picks also matched the 12-CPU run. This
 leaves a sub-20-second Brew dependent on the device, data and network.
+
+## Crossref retries and long abstracts · December 23
+
+During a first Brew, the Reader can now compare Funding and Events while
+Crossref is still checking ACS titles. Paper and opportunity vectors stay
+in memory until that check finishes. A title change rebuilds the records,
+reusing only identical model inputs with the same padding. The Reader
+still waits for the original query and follows the same retry policy.
+
+For windowed CPU inference, the tokenizer still calculates widths in
+groups of four. Each worker now processes one row at a time at its
+assigned width, starting with the longest. This reduces peak memory
+and lets a corrected title reuse unaffected rows. Worker counts, the
+512-token limit, search requests and ranking rules are unchanged.
+
+### Matched Chrome 152 replays
+
+The baseline was `74e2bca`. Each pair used fresh browser profiles on the
+same 12-logical-CPU desktop, recorded public responses, a fixed clock
+and real local WASM inference. Times run from Brew to displayed cards.
+
+| US case | Paper stage before → after | Cold before → after |
+| --- | ---: | ---: |
+| 56 paper embeddings, three network traces, median | 10.28 → 10.30 s | 21.03 → 21.47 s |
+| Same data, first Crossref request times out | — | 37.71 → 32.79 s |
+| Same data, eight logical CPUs via process affinity | 13.98 → 12.94 s | 26.91 → 25.89 s |
+| 139 paper embeddings, US cancer profile | 32.47 → 31.24 s | 47.99 → 48.78 s |
+
+The last three cases each used one pair. The timeout replay exhausted
+the 20 s request budget, then replayed a 7.8 s response on retry.
+Funding finished at 19.17 s while Crossref was still pending. The two
+builds each made 128 requests with the retry and 127 without it.
+
+With ordinary network delays the three Cold pairs took 21.03 → 21.47,
+20.65 → 20.46 and 21.13 → 23.14 s. Median sampled browser process tree
+PSS fell from 1,566 to 1,400 MiB. The ordinary runs show no consistent
+speedup. A separate check with four threads per model took 23.94 s,
+disabling thread spinning took 26.25 s and the current settings took
+20.90 s. Neither alternative was adopted. A reliable sub-20 s Cold
+Brew remains out of reach for these larger searches.
+
+Seven fixed cases across December 16, 20, 21, 22 and 23 covered US,
+Germany and default sections. All 13,832 candidate scores, final vectors,
+source request counts and ordered cards matched. A separate replay
+changed an ACS title enough to move it into a different group. The final
+results still matched the previous build. The Reader downloads the
+public award file once even when it rebuilds both groups. The extra
+cases ran alongside the test suite and check correctness only.
+
+One final pair without the timing probes used the first network trace.
+Cold took 24.79 → 25.48 s and Warm took 8.09 → 7.87 s. Each Brew made
+127 source requests and returned the same 18 ordered cards.
