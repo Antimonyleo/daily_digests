@@ -376,7 +376,10 @@ export async function runReaderBrew(input, progress, deps) {
   // corrected papers directly, including any rebuilt history.
   const listings = !cached && !missing.length ? new Map() : null;
   const [found, reader] = await Promise.all([
-    personal ? searches.searchByProvider({ profile, specs, days, now, listings, fetch: searchFetch(deps.fetch), ...sleep }) : null,
+    personal ? searches.searchByProvider({ profile, specs, days, now, listings, fetch: searchFetch(deps.fetch), ...sleep,
+      loadAcs: deps.loadAcs,
+      onRateLimit: ms => progress("ingest", `OpenAlex is busy. Retrying in ${Math.ceil(ms / 1000)} seconds…`, null),
+    }) : null,
     prepareTopics(),
   ]);
   check();
@@ -567,6 +570,12 @@ if (inWorker) {
           store, searches, text, tea, funding, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
           cancelled: () => controller.signal.aborted,
           awards: missing => awardVectors(info, missing),
+          loadAcs: async () => {
+            const response = await fetch(new URL("acs-titles.json", info.feed), {
+              credentials: "omit", signal: AbortSignal.timeout(1500),
+            });
+            return response.ok ? response.json() : null;
+          },
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
           loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => controller.signal.aborted,

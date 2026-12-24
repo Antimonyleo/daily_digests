@@ -270,3 +270,73 @@ test("an unavailable ACS listing keeps OpenAlex titles and never repeats the fai
   assert.ok(papers.every(item => /^DNA origami scaffolds ?for enzyme cascades$/.test(item.title)));
   assert.equal(personalCoverageError(specs, stats), null);
 });
+
+test("OpenAlex respects Retry-After and recovers the full topic list", async () => {
+  const options = { profile: { keywords: ["alpha", "beta"] }, days: 4, now,
+    specs: specs.filter(s => s.kind === "openalex" && s.profile_driven) };
+  const success = url => Response.json({ results: [{ title: "Paper", id: url }] });
+  const expected = await runPersonalSearches({ ...options, fetch: success });
+  const waits = [], progress = [];
+  let elapsed = 0;
+  const result = await runPersonalSearches({ ...options, onRateLimit: ms => progress.push(ms),
+    sleep: async ms => { waits.push(ms); elapsed += ms; },
+    fetch: async url => elapsed < 37000
+      ? new Response("", { status: 429, headers: { "Retry-After": "37" } }) : success(url) });
+  assert.deepEqual(waits, [37000]);
+  assert.deepEqual(progress, waits);
+  assert.deepEqual(result, expected);
+});
+
+test("a long OpenAlex cooldown stops further requests and protects the previous digest", async () => {
+  const topics = specs.filter(s => s.kind === "openalex" && s.profile_driven);
+  for (const delays of [[3600], [40, 35]]) {
+    let attempts = 0, elapsed = 0;
+    const { stats } = await runPersonalSearches({ profile: { keywords: ["alpha", "beta"] },
+      specs: topics, days: 4, now, sleep: async ms => { elapsed += ms; },
+      fetch: async () => new Response("", { status: 429, headers: { "Retry-After": String(delays[attempts++]) } }) });
+    assert.equal(attempts, delays.length);
+    assert.equal(elapsed, delays.length === 1 ? 0 : 40000);
+    assert.equal(stats[0].ok, false);
+    const pubmed = { name: "PubMed", kind: "pubmed", profile_driven: true };
+    assert.match(personalCoverageError([...topics, pubmed], [...stats, { source: "PubMed", ok: true }]), /OpenAlex.*429/);
+  }
+});
+
+test("only matching public ACS titles can avoid the live Crossref listing", async () => {
+  const topics = specs.filter(s => s.kind === "openalex" && s.profile_driven);
+  const doi = "10.1021/test", title = "An ACS paper";
+  const profile = { keywords: ["alpha", "beta"] };
+  const day = new Date(now).toISOString().slice(0, 10);
+  for (const [stamp, days, cached, expected] of [
+    [day, 4, title, 0], [day, 4, "Different", 1], [day, 4, null, 1],
+    ["2000-01-01", 4, title, 1], [day, 7, title, 1],
+  ]) {
+    let calls = 0, reads = 0;
+    const { items } = await runPersonalSearches({ specs: topics, profile, now, days,
+      loadAcs: async () => { reads++; return { day: stamp, titles: { [doi]: cached } }; },
+      fetch: async url => {
+        if (url.includes("api.crossref.org")) {
+          calls++;
+          return Response.json({ message: { items: [{ DOI: doi, title: ["Corrected"] }] } });
+        }
+        return Response.json({ results: [{ title, doi }] });
+      } });
+    assert.equal(calls, expected);
+    assert.equal(reads, days === 4 ? 1 : 0);
+    assert.equal(items[0].title, expected ? "Corrected" : title);
+  }
+});
+
+test("Pages requests only the public four-day ACS listing and publishes plain titles", async () => {
+  const { publicAcsTitles } = await import("./searches.mjs");
+  const result = await publicAcsTitles(Date.UTC(2026, 11, 24), async url => {
+    const u = new URL(url);
+    assert.equal(u.origin + u.pathname, "https://api.crossref.org/prefixes/10.1021/works");
+    assert.deepEqual(Object.fromEntries(u.searchParams), {
+      filter: "from-pub-date:2026-12-20,until-pub-date:2026-12-24", select: "DOI,title",
+      rows: "1000", sort: "published", order: "desc",
+    });
+    return Response.json({ message: { items: [{ DOI: "10.1021/TEST", title: ["Paper<br>title"] }] } });
+  });
+  assert.deepEqual(result, { day: "2026-12-24", titles: { "10.1021/test": "Paper title" } });
+});

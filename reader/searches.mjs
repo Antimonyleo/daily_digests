@@ -1569,11 +1569,14 @@ function failure(message, fetchedCount = 0) {
 }
 
 async function httpText(ctx, url, headers) {
-  let status, text;
+  const openAlex = url.startsWith("https://api.openalex.org/");
+  if (openAlex && ctx.openAlex.blocked) throw new Error("OpenAlex rate limit (429)");
+  let status, text, retryAfter;
   try {
     const signal = ctx.timeoutMs && globalThis.AbortSignal?.timeout ? AbortSignal.timeout(ctx.timeoutMs) : undefined;
     const response = await ctx.fetch(url, { headers, signal });
     status = response.status;
+    if (openAlex && status === 429) retryAfter = response.headers?.get("Retry-After");
     text = await response.text();
   } catch (error) {
     const transport = new Error(`${error?.name || "Error"}: ${error?.message || error}`);
@@ -1583,6 +1586,10 @@ async function httpText(ctx, url, headers) {
   if (!(status >= 200 && status < 300)) {
     const refused = new Error(`HTTPStatusError: ${status} for ${url}`);
     refused.transient = status === 408 || status === 429 || (status >= 500 && status < 600);
+    if (retryAfter) {
+      const delay = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+      if (delay > 0) refused.retryAfter = delay;
+    }
     throw refused;
   }
   return text;
@@ -1594,8 +1601,19 @@ async function withRetry(ctx, attempt) {
       return await attempt();
     } catch (error) {
       if (!error?.transient) throw error;
+      const delay = error.retryAfter ?? retryWaitMs(n);
+      if (error.retryAfter) {
+        // Topics and watched authors share a quota. Never send a second
+        // search during a cooldown too long to wait out in this Brew.
+        if (n >= RETRY_ATTEMPTS || delay > ctx.openAlex.remaining) {
+          ctx.openAlex.blocked = true;
+          throw error;
+        }
+        ctx.openAlex.remaining -= delay;
+        ctx.onRateLimit?.(delay);
+      }
       if (n >= RETRY_ATTEMPTS) throw new Error(`RetryError: ${error.message}`);
-      await ctx.sleep(retryWaitMs(n));
+      await ctx.sleep(delay);
     }
   }
 }
@@ -1888,6 +1906,15 @@ const htmlUnescape = (s) => s.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0
 });
 const plainTitle = (value) => htmlUnescape(String(value || "").replace(/<[^>]+>/g, " ")).replace(/\s+/gu, " ").trim();
 
+// Pages can check the usual four-day window once for all readers. Never
+// include search terms or individual DOIs in this request.
+export async function publicAcsTitles(now, fetcher = fetch) {
+  const day = utcDay(now);
+  const titles = await acsListing({ fetch: fetcher, timeoutMs: 30000,
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }, addDays(day, -4), day, "");
+  return { day, titles: Object.fromEntries(titles) };
+}
+
 // OpenAlex sometimes collapses ACS title markup; one Crossref listing per
 // window repairs it (openalex._repair_acs_title). A failed load is not retried
 // during the same searches.
@@ -1993,8 +2020,17 @@ async function fetchWorks(ctx, spec, days, headers, { cap, search = "", extraFil
       const ext = bareDoi || openalexId || (await sha1Hex(url)).slice(0, 16);
       if (bareDoi.startsWith("10.1021/")) {
         const email = spec.polite_email || "";
-        if (!ctx.acsTitles.has(email)) ctx.acsTitles.set(email, acsListing(ctx, start, today, email).catch(() => null));
-        ctx.listings.set(spec.name, ctx.acsTitles.get(email));
+        // A published title can confirm a match, never overwrite a paper.
+        // On any miss, check the original listing for the whole source.
+        let known;
+        if (!ctx.acsTitles.has(email) && days === 4 && ctx.loadAcs) {
+          ctx.openAlex.listing ??= Promise.resolve().then(ctx.loadAcs).catch(() => null);
+          known = await ctx.openAlex.listing;
+        }
+        if (known?.day !== today || known.titles?.[bareDoi] !== title) {
+          if (!ctx.acsTitles.has(email)) ctx.acsTitles.set(email, acsListing(ctx, start, today, email).catch(() => null));
+          ctx.listings.set(spec.name, ctx.acsTitles.get(email));
+        }
       }
       const authors = (work.authorships || []).map((a) => (truthy(a.author) ? a.author : {}).display_name)
         .filter((name) => truthy(name)).join(", ");
@@ -2163,8 +2199,10 @@ export function searchByProvider(options) {
 // `sleep(ms)` waits. Returns the results in configured order, each tagged with
 // its source spec, and one status per source.
 export async function runPersonalSearches({ profile, specs, days, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
-  timeoutMs = 20000, listings = null }) {
-  const shared = { fetch, sleep, now, timeoutMs, acsTitles: new Map(), listings: listings ?? new Map() };
+  timeoutMs = 20000, listings = null, loadAcs, onRateLimit }) {
+  const openAlex = { remaining: 60000, blocked: false };
+  const shared = { fetch, sleep, now, timeoutMs, openAlex, onRateLimit, loadAcs,
+    acsTitles: new Map(), listings: listings ?? new Map() };
   const items = [], stats = [];
   for (const spec of specs.filter(isPersonalSource)) {
     const ctx = { ...shared, partial: false };
@@ -2176,6 +2214,7 @@ export async function runPersonalSearches({ profile, specs, days, now, fetch, sl
     } catch (error) {
       stats.push({ source: spec.name, ok: false, items: 0, error: String(error?.message || error).slice(0, 200) });
     }
+    if (openAlex.blocked && (ctx.partial || !stats.at(-1).ok) && spec.kind.startsWith("openalex")) stats.at(-1).rateLimited = true;
   }
   if (!listings) await applyAcsTitles(items, shared.listings);
   return { items, stats };
@@ -2184,6 +2223,9 @@ export async function runPersonalSearches({ profile, specs, days, now, fetch, sl
 // pipeline.ingest_all stops a brew whose every profile-driven research search
 // failed, so generic feeds never replace a personalized digest.
 export function personalCoverageError(specs, stats) {
+  if (stats.some(s => s.rateLimited)) {
+    return "OpenAlex is still rate limiting searches (HTTP 429). Try again later. Your saved digest is unchanged.";
+  }
   const personalized = new Set(specs.filter((s) => isPersonalSource(s) && s.profile_driven
     && (s.section || "research") === "research").map((s) => s.name));
   if (!personalized.size || stats.some((s) => s.ok && personalized.has(s.source))) return null;

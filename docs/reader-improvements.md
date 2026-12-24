@@ -1013,3 +1013,43 @@ cases ran alongside the test suite and check correctness only.
 One final pair without the timing probes used the first network trace.
 Cold took 24.79 → 25.48 s and Warm took 8.09 → 7.87 s. Each Brew made
 127 source requests and returned the same 18 ordered cards.
+
+## Crossref title checks and OpenAlex cooldowns · December 24 UTC
+
+Pages now publishes a small optional file from the same four-day ACS
+prefix query used by the Reader. The local build returned 1,000 entries
+in 143,896 bytes. The browser fetches it only for an ACS paper in the
+usual window. A matching UTC date, DOI and exact title confirm what
+OpenAlex returned. A miss, a disagreement, a different window or an
+unavailable file uses the original live Crossref request. The public file
+never replaces a title or includes search terms. A correction made after
+publication while both sources still agree locally may be picked up at
+the next refresh. Switching to a different Crossref endpoint changed up
+to 35 entries in five comparisons, so the prefix query stays in use.
+
+The earlier OpenAlex 429 responses asked for 14–40 seconds between
+attempts. The Reader had spent its retries two seconds apart. It now
+shows the wait and honors Retry-After, with up to 60 seconds of those
+waits per Brew shared by topics and watched authors. If another requested
+wait exceeds the budget or the final attempt still requests a cooldown,
+the Reader stops and keeps the last digest. Without a usable header the
+existing retry and source health rules still apply.
+
+Chrome 152 replays used fixed clocks, recorded API responses, real CPU
+inference and new browser profiles. In each pair the baseline was
+`6233012`. The December 23 US profile had 56 local paper embeddings.
+
+| One pair per scenario | Cold before → after | Warm before → after |
+| --- | ---: | ---: |
+| Ordinary responses | 20.59 → 20.47 s | 8.18 → 8.24 s |
+| First Crossref call times out, matching public titles | 32.62 → 20.17 s | 13.57 → 8.38 s |
+
+The timing improvement depends on a title match and a slow upstream.
+Seven cases across five days retained all 13,832 candidate scores,
+final vectors, ordered cards and source records. Each matching Brew
+saved one external request, two with the timeout retry. A changed ACS
+title and a missing file both recovered the original corrected result
+via Crossref. A simulated OpenAlex refusal with a 37-second cooldown
+recovered all 2,425 scores after waiting 37.01 seconds. A one-hour
+cooldown stopped after one OpenAlex request. The saved digest and
+bookmark survived reopening and reload.
