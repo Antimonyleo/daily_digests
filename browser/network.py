@@ -492,6 +492,8 @@ def install_public_source_fallback(snapshot_url, *, loader=None, catchup_url=Non
                     "snapshot_stale_warning": clock() - datetime.fromisoformat(record["fetched_at"]) > timedelta(hours=24),
                     "snapshot_carried_forward": bool(record.get("carried_forward")),
                 }
+                if record.get("venue_fallback"):
+                    self.last_fetch_diagnostics["venue_fallback"] = record["venue_fallback"]
                 if record.get("latest_attempt"):
                     self.last_fetch_diagnostics["snapshot_latest_attempt"] = record["latest_attempt"].get("attempted_at") or record["latest_attempt"].get("fetched_at")
                     self.last_fetch_diagnostics["snapshot_latest_attempt_failed"] = record["latest_attempt"].get("status") != "ok"

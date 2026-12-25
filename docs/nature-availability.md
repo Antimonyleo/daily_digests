@@ -2,7 +2,7 @@
 
 [Scheduled collection 51849649822](https://github.com/Antimonyleo/daily_digests/actions/runs/51849649822)
 had 71 fresh sources and 19 retained Nature feeds. The two EU listings were
-complete (20 MSCA, 780 Horizon). No source or expiry rule changed.
+complete (20 MSCA, 780 Horizon). The RSS expiry limit remains 48 hours.
 
 ## Direct checks
 
@@ -35,12 +35,19 @@ finished with 12 research cards. The footer showed “19 unavailable” and
 the source check named the 19 failed journals. This depends on the
 remaining supply. A sustained OpenAlex 429 can still stop Brew separately.
 
-## Fallback for owner review only
+## Approved fallback after expiry
 
-If a feed expires, use the existing OpenAlex venue adapter for that
-journal alone, label the substitute and keep the RSS failure visible.
-Return to RSS on recovery. Match the primary journal explicitly and
-deduplicate on normalized DOI before adding anything to existing records.
+After the normal publication checks pass, the Collector can query the
+matching OpenAlex venue when the current RSS request failed and a prior
+matching RSS timestamp proves that its 48 hours have elapsed. Each
+journal has its own query. Unknown dates, empty results and errors leave
+the source unavailable. A successful RSS fetch takes precedence.
+
+The snapshot preserves the RSS failure and original time. The Reader and
+legacy source check identify the substitute as limited and explicitly warn
+that OpenAlex coverage may differ. The Collector reports substitutes
+separately from fresh RSS results. It checks journal names and normalized
+DOIs and keeps the prior RSS identifier for matching papers.
 
 A 21-day check of 19 individual venue IDs returned 379 distinct DOIs
 across 18 journals. Journal names matched after case and punctuation

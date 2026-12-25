@@ -299,7 +299,7 @@ def _earlier_rows(previous, previous_catchup, name, record):
     A catch-up tail names no feed; it counts only beside a matching main record.
     """
     old = _snapshot_record(previous, name)
-    if (old is None or old.get("status") != "ok"
+    if (old is None or old.get("venue_fallback") or old.get("status") != "ok"
             or any(old.get(field) != record.get(field) for field in ("section", "url", "category"))):
         return []
     tail = _snapshot_record(previous_catchup, name)
@@ -514,8 +514,11 @@ def validate_report(report, *, now=None, min_fresh_fraction=0.5, allow_carry_for
             raise ValueError(f"Public source coverage missing {field}: {sorted(configured - covered)}")
         if not fallback:
             retained_only |= configured - {sources[name][field] for name in fresh}
-    summary = {"sources": len(sources), "ok": len(healthy), "fresh_ok": len(fresh),
+    substitutes = sorted(name for name in fresh if sources[name].get("venue_fallback"))
+    summary = {"sources": len(sources), "ok": len(healthy), "fresh_ok": len(fresh) - len(substitutes),
                "carried_forward": len(healthy - fresh)}
+    if substitutes:
+        summary["openalex_fallback"] = substitutes
     if retained_only:
         summary["retained_only"] = sorted(retained_only)
     if "language_decisions" in report:
@@ -549,6 +552,79 @@ def with_language_decisions(report):
     return annotated
 
 
+# Journal IDs checked against the publisher's article DOIs and ISSNs.
+NATURE_VENUES = {
+    "Nature": "S137773608",
+    "Nature Biotechnology": "S106963461",
+    "Nature Catalysis": "S4210229375",
+    "Nature Chemistry": "S202193212",
+    "Nature Communications": "S64187185",
+    "Nature Energy": "S2764528046",
+    "Nature Materials": "S103895331",
+    "Nature Medicine": "S203256638",
+    "Nature Methods": "S127827428",
+    "Nature Nanotechnology": "S7822423",
+    "Nature Photonics": "S120392215",
+    "Nature Physics": "S156274416",
+    "Nature Reviews Cancer": "S160464432",
+    "Nature Reviews Chemistry": "S4210174246",
+    "Nature Reviews Drug Discovery": "S186543748",
+    "Nature Reviews Genetics": "S8553189",
+    "Nature Reviews Materials": "S2764917516",
+    "Nature Reviews Microbiology": "S56802129",
+    "Nature Sustainability": "S4210188283",
+}
+
+
+def nature_fallbacks(sources, previous, *, now):
+    """Only fill expired, failed Nature feeds. Never merge two editions of a journal."""
+    from dailydigest.ingest.openalex import OpenAlexVenuesSource
+    from dailydigest.models import SourceSpec
+    from dailydigest.publications import derive_doi
+
+    seen = None
+    for name, venue in NATURE_VENUES.items():
+        failed = sources.get(name, {})
+        if failed.get("status") != "error" or failed.get("kind") != "rss" or failed.get("section") != "research":
+            continue
+        old = _snapshot_record(previous, name)
+        if (not old or not str(failed.get("url")).startswith("https://www.nature.com/")
+                or any(old.get(k) != failed.get(k) for k in IDENTITY_FIELDS)):
+            continue
+        # Keep the original RSS clock through multiple fallback or failed builds.
+        stamp = old.get("rss_fetched_at") or old.get("fetched_at")
+        try:
+            if now - datetime.fromisoformat(stamp) <= timedelta(hours=48):
+                continue
+        except (ValueError, TypeError):
+            continue
+        failed["rss_fetched_at"] = stamp
+        spec = SourceSpec(name="OpenAlex", kind="openalex_venues", section="research", venue_ids=[venue])
+        try:
+            papers = OpenAlexVenuesSource().fetch(spec, days=failed["days"])
+        except Exception as exc:
+            failed["venue_error"] = str(exc)[:300]
+            continue
+        if seen is None:
+            seen = {derive_doi(item) for row in sources.values() for item in row.get("items", [])}
+        # Retain the identity of an already saved or rated RSS paper, never its old contents.
+        prior_ids = {derive_doi(row): row["external_id"] for row in old["items"]
+                     if isinstance(row, dict) and row.get("external_id")}
+        items = []
+        for paper in papers:
+            doi = derive_doi(paper)
+            # The index spells one journal "Nature reviews. Cancer".
+            if not doi or doi in seen or paper.source.replace(".", "").casefold() != name.casefold():
+                continue
+            seen.add(doi)
+            items.append({**paper.model_dump(mode="json"), "source": name,
+                          "external_id": prior_ids.get(doi, paper.external_id)})
+        if items:
+            sources[name] = {**{k: failed[k] for k in IDENTITY_FIELDS if k in failed},
+                             "status": "ok", "items": items, "fetched_at": now.isoformat(),
+                             "venue_fallback": venue, "rss_fetched_at": stamp, "latest_attempt": failed}
+
+
 def carry_forward(report, previous, *, now=None):
     """Retain only compatible validated records without changing their age."""
     now = now or datetime.now(timezone.utc)
@@ -559,7 +635,7 @@ def carry_forward(report, previous, *, now=None):
         return merged
     for name, failed in merged["sources"].items():
         old = previous["sources"].get(name)
-        if failed.get("status") != "error" or not isinstance(old, dict):
+        if failed.get("status") != "error" or not isinstance(old, dict) or old.get("venue_fallback"):
             continue
         if any(old.get(field) != failed.get(field) for field in IDENTITY_FIELDS):
             continue
@@ -692,7 +768,11 @@ def main():
             # After the abstract fill: kept papers were filled when first seen.
             report["retained_papers"] = retain_dropped_papers(
                 report, catchup["sources"], previous, previous_catchup)
-        report = with_language_decisions(prepare_publication(report, previous, event=args.event))
+        report = prepare_publication(report, previous, event=args.event)
+        # Run after the ordinary release checks and 48-hour carry-forward.
+        with isolated_settings(scratch):
+            nature_fallbacks(report["sources"], previous, now=datetime.now(timezone.utc))
+        report = with_language_decisions(report)
         if catchup is not None:
             carry_forward_catchup(catchup["sources"], report, previous_catchup)
         summary = publish(report, output, allow_carry_forward=args.event == "push")

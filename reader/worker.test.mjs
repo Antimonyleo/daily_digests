@@ -251,3 +251,11 @@ test("compare funding while Crossref is pending and cache only the final papers 
   const saved = Object.values((await store.getValue(SEARCH_VECTORS)).entries);
   assert.deepEqual(saved.map(row => row.vec[0]).sort(), [5, 9]);
 });
+
+test("a substitute venue listing is identified as limited even when it returns papers", async () => {
+  const { sourceCheck } = await import("./worker.mjs");
+  const { sourceCoverage } = await import("./app.mjs");
+  const rows = sourceCheck({ sources: { Nature: { ok: true, items: 4, venue_fallback: "S137773608" } } });
+  assert.equal(rows[0].status, "partial");
+  assert.match(sourceCoverage(rows).details, /Nature.*RSS.*OpenAlex.*coverage/i);
+});

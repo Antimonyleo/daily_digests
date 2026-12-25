@@ -223,7 +223,9 @@ def coverage_summary() -> dict:
             if fetched:
                 public_times.append(fetched)
             freshness = f"Public feed: {fetched.strftime('%b %d, %Y %H:%M UTC')}" if fetched else "Public feed time not recorded"
-            if diagnostics.get("snapshot_latest_attempt_failed"):
+            if diagnostics.get("venue_fallback"):
+                freshness += " · RSS unavailable. OpenAlex coverage may differ."
+            elif diagnostics.get("snapshot_latest_attempt_failed"):
                 freshness += " · Latest collection failed; showing earlier public data"
             elif diagnostics.get("snapshot_carried_forward"):
                 freshness += " · Earlier validated snapshot retained for code update"

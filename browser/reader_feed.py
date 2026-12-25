@@ -785,6 +785,8 @@ def main():
         record = snapshot["sources"].get(name, {})
         if stat["ok"] and record.get("fetched_at"):
             stat["fetched_at"] = record["fetched_at"]
+            if record.get("venue_fallback"):
+                stat["venue_fallback"] = record["venue_fallback"]
             if record.get("carried_forward"):
                 stat["carried_forward"] = True
     for document, path in ((older, args.catchup_output), (main, args.output)):

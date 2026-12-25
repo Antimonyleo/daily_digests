@@ -248,7 +248,8 @@ export function oldestPublicUpdate(feed) {
 // "Latest source check": feed sources and all searches actually run in this browser.
 export function sourceCheck(feed, personalStats = [], deadlineStats = null) {
   const rows = Object.entries(feed.sources || {}).map(([source, s]) => ({
-    source, status: !s.ok ? "failed" : s.carried_forward ? "retained" : "ok",
+    source, status: !s.ok ? "failed" : s.venue_fallback ? "partial" : s.carried_forward ? "retained" : "ok",
+    venueFallback: s.venue_fallback,
     items: s.items ?? 0, expired: s.expired, fetchedAt: s.fetched_at ?? null, newest: s.newest ?? null, error: s.error ?? null,
   }));
   for (const s of [...personalStats, ...(deadlineStats || [])]) {

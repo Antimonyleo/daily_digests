@@ -670,3 +670,51 @@ def test_bundled_lists_are_collected_from_the_app_files_without_requests(monkeyp
     calls = snapshot['sources']['Fellowships and awards']['items']
     assert all(item['metadata']['record_type'] == 'call' for item in calls)
     assert collector.validate_report(snapshot, now=NOW)['fresh_ok'] == 2
+
+
+def test_nature_fallback_only_after_expiry_preserves_rss_error_and_unique_journal_dois(monkeypatch):
+    from dailydigest.ingest.openalex import OpenAlexVenuesSource
+    from dailydigest.models import Item
+
+    name = 'Nature Materials'
+    record = dict(kind='rss', section='research', url='https://www.nature.com/nmat.rss',
+                  days=21, category=None, items=[])
+    old = dict(record, status='ok', fetched_at=(NOW - timedelta(hours=48)).isoformat())
+    old['items'] = [{'url': 'https://doi.org/10.1038/paper', 'external_id': 'original-rss-id'}]
+    previous = {'sources': {name: old}}
+    failed = dict(record, status='error', error='HTTP 503', fetched_at=None)
+    sources = {name: failed.copy(), 'Other': {'items': [{'url': 'https://doi.org/10.1038/taken'}]}}
+    calls = []
+
+    def listing(self, spec, days):
+        calls.append((spec.venue_ids, days))
+        return [Item(source=journal, section='research', url='https://doi.org/10.1038/'+doi,
+                     title='Paper', external_id=doi, published_at=NOW)
+                for journal, doi in [(name, 'paper'), (name, 'PAPER'), (name, 'taken'), ('Nature', 'wrong')]]
+
+    monkeypatch.setattr(OpenAlexVenuesSource, 'fetch', listing)
+    collector.nature_fallbacks(sources, previous, now=NOW)
+    assert not calls
+    later = NOW + timedelta(seconds=1)
+    collector.nature_fallbacks(sources, previous, now=later)
+    assert calls == [(['S103895331'], 21)]
+    fallback = sources[name]
+    assert fallback['venue_fallback'] == 'S103895331'
+    assert fallback['latest_attempt']['error'] == 'HTTP 503'
+    assert fallback['rss_fetched_at'] == old['fetched_at']
+    assert [r['external_id'] for r in fallback['items']] == ['original-rss-id']
+    recovered = {name: dict(record, status='ok', fetched_at=later.isoformat())}
+    collector.nature_fallbacks(recovered, {'sources': sources}, now=later)
+    assert not collector._earlier_rows({'sources': sources}, None, name, recovered[name])
+    assert len(calls) == 1
+
+    for result in [[], RuntimeError('HTTP 429')]:
+        def unavailable(*args, result=result, **kwargs):
+            if isinstance(result, Exception):
+                raise result
+            return result
+        monkeypatch.setattr(OpenAlexVenuesSource, 'fetch', unavailable)
+        retry = {name: failed.copy()}
+        collector.nature_fallbacks(retry, {'sources': sources}, now=later)
+        assert retry[name]['status'] == 'error' and not retry[name]['items']
+        assert retry[name]['rss_fetched_at'] == old['fetched_at']

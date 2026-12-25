@@ -556,7 +556,8 @@ export function sourceCoverage(rows = []) {
   const notice = [failed && `${failed} unavailable`, partial && `${partial} limited`,
     retained && `${retained} earlier ${retained === 1 ? "copy" : "copies"}`].filter(Boolean).join(" · ");
   const details = [...rows].sort((a, b) => Number(a.status === "ok") - Number(b.status === "ok")).map(s => {
-    const state = s.expired ? "expired" : s.status === "failed" ? "unavailable" : s.status === "partial" ? "limited results"
+    const state = s.expired ? "expired" : s.status === "failed" ? "unavailable" : s.venueFallback
+      ? "RSS unavailable. OpenAlex coverage may differ." : s.status === "partial" ? "limited results"
       : s.status === "retained" ? "earlier copy" : s.items === 0 ? "no items returned" : "responded";
     const n = (s.items > 0 && s.status !== "failed") ? ` · ${esc(s.items)} item${s.items === 1 ? "" : "s"}` : "";
     const when = Number.isFinite(Date.parse(s.fetchedAt))

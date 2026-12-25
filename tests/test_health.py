@@ -349,3 +349,17 @@ def test_coverage_preserves_watched_author_resolution_states(tmp_path, monkeypat
     ]
     assert result['authors'][0]['name'] == 'Ada Example'
     assert result['checked_at']
+
+
+def test_coverage_reports_substitute_journal_not_old_rss(tmp_path, monkeypatch):
+    from dailydigest.health import coverage_summary
+
+    monkeypatch.setattr('dailydigest.health.get_settings', lambda: type('S', (), {'db_path': str(tmp_path/'digest.db')})())
+    _write_health_payload(tmp_path/'health.json', [
+        {'source': 'Nature', 'ok': True, 'items': 2, 'diagnostics': {
+            'transport': 'public_snapshot', 'snapshot_fetched_at': _recent_ts(),
+            'venue_fallback': 'S137773608', 'snapshot_latest_attempt_failed': True}},
+    ])
+    summary = coverage_summary()
+    assert summary['limited'] == 1
+    assert 'RSS unavailable. OpenAlex coverage may differ.' in summary['rows'][0]['freshness']
