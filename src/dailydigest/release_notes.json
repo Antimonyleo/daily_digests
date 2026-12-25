@@ -2,6 +2,21 @@
   "schema": 1,
   "releases": [
     {
+      "version": "2026.12.25",
+      "date": "2026-12-25",
+      "title": "Morning digests, folder backups and a simpler way to save papers",
+      "notes": [
+        "In the installed app, schedule a morning digest even when DailyDigest is closed.",
+        "In the installed app, choose a folder to save a ZIP backup after each brew. You can see how much space your backups use.",
+        "Send a paper to Zotero from the installed app, or download an RIS file on the website.",
+        "Copy a paper or a whole section for use with an AI tool of your choice.",
+        "Catch up on older papers after a break. Papers that leave a journal feed can stay available for up to 14 days.",
+        "Funding and events now include more conference deadlines and postdoctoral opportunities in Hong Kong and Taiwan.",
+        "Email delivery and ratings by email reply have been removed. Rate papers directly in DailyDigest.",
+        "The dd companion command has been retired. Link the website from the installed app. Docker support is frozen in experiments/docker/."
+      ]
+    },
+    {
       "version": "2026.12.7.2",
       "date": "2026-12-07",
       "title": "Fuller digests for fields outside the listed journals",
