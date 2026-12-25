@@ -941,6 +941,49 @@ function euItem(spec, metadata, today, horizon, seen, now) {
   };
 }
 
+// Keep the portal's page order. Pages and live searches use identical requests.
+async function* euPages(ctx, programme, division) {
+  for (let page = 1; page <= EU.maxPages; page++) {
+    const payload = await euSearch(ctx, page, programme, division);
+    const results = get(payload, "results");
+    if (!Array.isArray(results)) throw new PyError("RuntimeError", "Invalid EU portal response");
+    const total = totalOf(payload);
+    const exhausted = !results.length || (total !== null && page * EU.pageSize >= total);
+    yield { results, total, exhausted };
+    if (exhausted) break;
+  }
+}
+
+// These two queries have no profile inputs. Publish unfiltered metadata so the
+// browser can still choose the next deadline and route calls at Brew time.
+export async function publicEuListing(key, fetcher = fetch, collected = Date.now()) {
+  const ctx = { fetch: fetcher, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
+  const results = [];
+  for await (const page of euPages(ctx, HORIZON_EUROPE, key === "msca" ? MSCA : "")) {
+    for (const { metadata } of page.results) results.push({ metadata });
+    if (page.exhausted && results.length === page.total) {
+      const ids = new Set(results.map(row => first(row.metadata, "identifier")));
+      if (ids.has("") || ids.size !== page.total) break;
+      return { key, collected, total: page.total, results };
+    }
+  }
+  throw new Error("Incomplete EU portal listing");
+}
+
+async function euSnapshot(ctx, programme, division) {
+  if (!ctx.loadEu || programme !== HORIZON_EUROPE) return null;
+  const key = division ? "msca" : "horizon";
+  try {
+    const data = await ctx.loadEu(key);
+    // Allow the eight-hour schedule some build time. Never serve an older
+    // edition as a live check, even when the portal is unavailable.
+    if (data?.key === key && Number.isFinite(data.collected) && data.collected <= ctx.now
+      && ctx.now - data.collected <= DAY / 2 && Array.isArray(data.results)
+      && data.results.length === data.total && data.results.every(row => isDict(row?.metadata))) return data;
+  } catch { /* optional file unavailable, query the portal */ }
+  return null;
+}
+
 // Every open or forthcoming topic, kept when a deadline falls in the horizon:
 // the portal's status flag lags and its keyword search misses most topics.
 async function fetchEuFunding(ctx, spec) {
@@ -952,22 +995,21 @@ async function fetchEuFunding(ctx, spec) {
   const diagnostic = { query: division || programme, attempted: true, returned_count: 0, total_available: null,
     truncated: false, stop_reason: "exhausted", failure: null };
   ctx.diagnostics = { queries: [diagnostic], returned_count: 0 };
-  let exhausted = false;
-  for (let page = 1; page <= EU.maxPages; page++) {
-    const payload = await euSearch(ctx, page, programme, division);
-    const results = get(payload, "results");
-    if (!Array.isArray(results)) throw new PyError("RuntimeError", `${spec.name} returned an invalid EU portal response`);
+  const snapshot = await euSnapshot(ctx, programme, division);
+  if (snapshot) ctx.fetchedAt = new Date(snapshot.collected).toISOString();
+  const pages = snapshot ? [{ ...snapshot, exhausted: true }] : euPages(ctx, programme, division);
+  let complete = false;
+  for await (const { results, total, exhausted } of pages) {
     for (const row of results) {
-      const item = euItem(spec, or(get(row, "metadata"), {}), today, horizon, seen, ctx.now);
+      const item = euItem(spec, or(get(row, "metadata"), {}), today, horizon, seen, snapshot?.collected ?? ctx.now);
       if (item && fellowshipsOnly && !FELLOWSHIP_TOPIC.test(`${item.external_id} ${item.title}`)) continue;
       if (item) out.push(item);
     }
-    const total = totalOf(payload); // unknown: read on until a page comes back empty
     diagnostic.total_available = total;
-    if (!results.length || (total !== null && page * EU.pageSize >= total)) { exhausted = true; break; }
+    complete = exhausted;
   }
   // Results are not sorted by deadline, so the health report shows a partial read.
-  if (!exhausted) Object.assign(diagnostic, { truncated: true, stop_reason: "page_budget" });
+  if (!complete) Object.assign(diagnostic, { truncated: true, stop_reason: "page_budget" });
   diagnostic.returned_count = ctx.diagnostics.returned_count = out.length;
   return { items: out };
 }
@@ -1040,19 +1082,19 @@ export async function searchByProvider(options) {
 //
 // An empty answer is a healthy source with nothing open (ok, 0 items); an
 // unreadable one is a failure. Nothing here turns one into the other.
-export async function runFundingSearches({ profile, specs, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+export async function runFundingSearches({ profile, specs, now, fetch, loadEu, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   sections = { opportunities: true, events: true }, regions = null, timeoutMs } = {}) {
   // A topic and a career-award query can return the same id. Reuse only
   // successful reads for this brew. Recheck deadlines on the next one.
   const grantDetails = { cache: new Map(), limit: 3 };
   const found = [], stats = [];
   for (const spec of fundingSpecs(specs, { sections, regions })) {
-    const ctx = { fetch, sleep, now, timeoutMs, grantDetails, diagnostics: {} };
+    const ctx = { fetch, loadEu, sleep, now, timeoutMs, grantDetails, diagnostics: {} };
     try {
       const { items: rows } = await ADAPTERS[spec.kind](ctx, spec, profile);
       for (const item of routeCalls(spec, rows, { eventsOn: Boolean(sections.events) })) found.push({ ...item, spec: spec.name });
       stats.push({ source: spec.name, section: spec.section, ok: true, items: rows.length, error: null,
-        diagnostics: structuredClone(ctx.diagnostics) });
+        ...(ctx.fetchedAt && { fetchedAt: ctx.fetchedAt }), diagnostics: structuredClone(ctx.diagnostics) });
     } catch (error) {
       stats.push({ source: spec.name, section: spec.section, ok: false, items: 0, error: cut(describe(error)),
         diagnostics: structuredClone(ctx.diagnostics) });

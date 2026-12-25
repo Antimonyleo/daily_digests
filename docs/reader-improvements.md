@@ -1053,3 +1053,36 @@ via Crossref. A simulated OpenAlex refusal with a 37-second cooldown
 recovered all 2,425 scores after waiting 37.01 seconds. A one-hour
 cooldown stopped after one OpenAlex request. The saved digest and
 bookmark survived reopening and reload.
+
+## Public EU funding listings · December 25 UTC
+
+The US profile also checks international MSCA fellowships. A single
+successful portal request took 29.575 seconds. The Horizon Europe search
+reported 780 topics and still returned only 100 per page when asked for
+1,000. Page five failed even after retries.
+
+Each Pages build now tries the two fixed public searches independently.
+It publishes only complete listings with distinct identifiers. The Reader
+downloads a listing only for an applicable source and shows when it was
+collected. The 12-hour lifetime allows time for the eight-hour schedule
+and build. Changes at the portal may take that long to appear. Each Brew
+rechecks opening dates, deadlines, stage and section locally. A missing,
+expired or incomplete file and custom programmes use the original portal
+search. If that also fails, the existing source health rules apply.
+
+With a recorded 762-topic Horizon listing and 20 MSCA entries, the two
+files were 640 kB and 16 kB before compression. A simulated page-five
+outage published only MSCA. Across four dates, two regions and four
+section combinations, 1,592 routed rows matched the live path apart
+from the original verification timestamps. Chrome replays for US and
+Germany preserved all 4,118 candidate scores, final vectors and ordered
+cards. They saved one and nine portal requests respectively. Missing
+and expired file replays matched the US baseline, including requests.
+
+Three alternating Chrome pairs used the same 56 local papers and
+recorded API responses. We replayed the measured MSCA wait and allowed
+450 ms cold and 250 ms warm for the new file. Median US Cold fell from
+38.73 to 27.33 seconds and Warm from 31.38 to 8.11 seconds. These are
+slow-portal scenarios on a busy host. The gain depends on a successful
+public collection. A live local build missed both files during timeouts,
+and a second collected MSCA only.

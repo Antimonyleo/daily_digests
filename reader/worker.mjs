@@ -254,7 +254,7 @@ export function sourceCheck(feed, personalStats = [], deadlineStats = null) {
   for (const s of [...personalStats, ...(deadlineStats || [])]) {
     const partial = s.partial || s.diagnostics?.queries?.some(q => q.truncated);
     rows.push({ source: s.source, status: !s.ok ? "failed" : partial ? "partial" : "ok",
-      items: s.items ?? 0, newest: null, error: s.error ?? null, personal: true, authorChecks: s.authorChecks });
+      items: s.items ?? 0, newest: null, error: s.error ?? null, personal: !s.fetchedAt, fetchedAt: s.fetchedAt, authorChecks: s.authorChecks });
   }
   return rows;
 }
@@ -369,7 +369,7 @@ export async function runReaderBrew(input, progress, deps) {
   // Compare personal papers while Grants.gov is still fetching details.
   // Keep the two embedding calls serial: they share the model and vector cache.
   const pendingFunding = fundingSpecs.length ? deps.funding.searchByProvider({ profile, specs: fundingSpecs, now, fetch: searchFetch(deps.fetch),
-      sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
+      loadEu: deps.loadEu, sections: deadlineOn, regions: fundingRegions(opportunityProfile.country), ...sleep })
       .catch((error) => ({ items: [], stats: fundingSpecs.map((spec) => ({ source: spec.name, section: spec.section,
         ok: false, items: 0, error: String(error?.message || error).slice(0, 200) })) })) : null;
   // Only overlap a first Brew. Returning readers should use their cached
@@ -565,17 +565,17 @@ if (inWorker) {
         const [tea, funding] = await Promise.all([import("./tea.mjs"), import("./funding-sources.mjs")]);
         const store = await storeModule.openBrowserStore(globalThis.indexedDB);
         const info = await modelModule.readerBuildInfo();
+        const publicListing = async file => {
+          const response = await fetch(new URL(file, info.feed), { credentials: "omit", signal: AbortSignal.timeout(1500) });
+          return response.ok ? response.json() : null;
+        };
         let embedding = "papers";
         result = await runReaderBrew(input, progress, {
           store, searches, text, tea, funding, feedBase: info.feed, modelTag: info.models, fetch: globalThis.fetch.bind(globalThis), signal: controller.signal,
           cancelled: () => controller.signal.aborted,
           awards: missing => awardVectors(info, missing),
-          loadAcs: async () => {
-            const response = await fetch(new URL("acs-titles.json", info.feed), {
-              credentials: "omit", signal: AbortSignal.timeout(1500),
-            });
-            return response.ok ? response.json() : null;
-          },
+          loadAcs: () => publicListing("acs-titles.json"),
+          loadEu: key => publicListing(`eu-${key}.json`),
           loadFeed: feedModule.loadFeed, buildReader: embedModule.buildReader, readerCacheKey: embedModule.readerCacheKey,
           settingsFields: services.settingsFields, onEmbedding: (kind) => { embedding = kind; },
           loadEmbedder: () => modelModule.loadReaderEmbedder({ info, shouldCancel: () => controller.signal.aborted,

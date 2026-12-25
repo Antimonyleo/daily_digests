@@ -261,3 +261,59 @@ test("Grants.gov skips completed rounds with multiple old dates, preserving roll
   const { items } = await runFundingSearches({ specs: [spec], now: Date.parse("2026-12-17T12:00Z"), fetch });
   assert.deepEqual(items.map(i => i.external_id), Object.keys(rows).slice(1));
 });
+
+const eu = { name: "Horizon", kind: "eu_funding", section: "opportunities", profile_driven: false, fetch: "browser" };
+const msca = { ...eu, name: "MSCA", section: "events", condition: "msca_fellowships", calls: true };
+const euRows = [
+  { metadata: { identifier: ["HORIZON-PF-1"], title: ["Fellowship"], startDate: ["2026-12-25"],
+    deadlineDate: ["2026-12-24", "2027-02-05"] } },
+  { metadata: { identifier: ["HORIZON-2"], title: ["Research project"], deadlineDate: ["2026-12-24"] } },
+];
+const portal = async () => new Response(JSON.stringify({ totalResults: euRows.length, results: euRows }));
+const collected = Date.parse("2026-12-24T23:00:00Z"), brewTime = Date.parse("2026-12-25T01:00:00Z");
+
+test("public EU listings reuse the original filters across midnight and preserve collection time and call routing", async () => {
+  const { publicEuListing } = await import("./funding-sources.mjs");
+  for (const [spec, key] of [[eu, "horizon"], [msca, "msca"]]) {
+    const snapshot = await publicEuListing(key, portal, collected);
+    const options = { specs: [spec], now: brewTime, sections: { opportunities: true, events: false } };
+    const live = await runFundingSearches({ ...options, fetch: portal });
+    const requested = [];
+    const result = await runFundingSearches({ ...options, loadEu: async name => { requested.push(name); return snapshot; } });
+    assert.deepEqual(requested, [key]);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].metadata.deadline, "2027-02-05");
+    assert.equal(result.items[0].metadata.status, "open");
+    assert.equal(result.items[0].section, "opportunities");
+    live.items[0].metadata.verified_at = pyIso(collected);
+    live.stats[0].fetchedAt = new Date(collected).toISOString();
+    assert.deepEqual(result, live);
+  }
+});
+
+test("incomplete, stale, wrong or unavailable EU listings use the original portal and preserve failures", async () => {
+  const { publicEuListing } = await import("./funding-sources.mjs");
+  const listing = await publicEuListing("msca", portal, collected);
+  const options = { now: brewTime, specs: [msca], fetch: portal, sleep: async () => {} };
+  const live = await runFundingSearches(options);
+  for (const value of [null, { ...listing, results: [] }, { ...listing, key: "horizon" },
+    { ...listing, collected: collected - 86400000 }, { ...listing, collected: brewTime + 1000 }]) {
+    assert.deepEqual(await runFundingSearches({ ...options, loadEu: async () => value }), live);
+  }
+  const down = await runFundingSearches({ ...options, loadEu: async () => { throw Error("offline"); },
+    fetch: async () => new Response("", { status: 504 }) });
+  assert.equal(down.stats[0].ok, false);
+  assert.deepEqual(down.items, []);
+  await assert.rejects(publicEuListing("msca", async () => new Response(JSON.stringify({ totalResults: 9, results: [] })), collected));
+});
+
+test("a repeated EU page cannot replace missing opportunities, and custom programmes stay live", async () => {
+  const { publicEuListing } = await import("./funding-sources.mjs");
+  const duplicate = async () => new Response(JSON.stringify({ totalResults: 2, results: [euRows[0], euRows[0]] }));
+  await assert.rejects(publicEuListing("horizon", duplicate, collected), /Incomplete/);
+  let loaded = false;
+  const custom = await runFundingSearches({ specs: [{ ...eu, query: "custom" }], now: brewTime, fetch: portal,
+    loadEu: () => { loaded = true; } });
+  assert.equal(loaded, false);
+  assert.equal(custom.items.length, 1);
+});
