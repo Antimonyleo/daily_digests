@@ -1097,3 +1097,35 @@ host, three further pairs with the same 29.575-second MSCA scenario
 measured 37.68 → 21.55 seconds Cold and 31.33 → 8.21 seconds Warm.
 All three preserved the 2,425 scores and 18 ordered cards. Neither
 timing series establishes a sub-20-second live Cold Brew.
+
+### OpenAlex access and EU recovery · December 25 UTC
+
+The anonymous OpenAlex endpoint returned 429 with waits of 37 and 39
+seconds. Either wait alone exceeds the 20-second target. Settings →
+OpenAlex access accepts an optional [personal key](https://help.openalex.org/api/authentication/)
+for this page only. Chrome replays with a dummy key verified that only
+OpenAlex received the header, storage contained no key, reload cleared it,
+and a 401 or extended 429 preserved the digest and bookmark. The live
+CORS preflight allowed Authorization. No real account key was tested.
+
+The EU portal returned only 100 of 780 records even with pageSize 1000.
+The build now reads at most two known pages at once per listing, preserving
+source order. Repeated 504s still occurred, including on page one. If a
+refresh fails, Pages can retain a complete listing for the remainder of
+its original 12 hours. A production recovery check retained all 20 MSCA
+entries with the original timestamp. Horizon had no previous file.
+Replaying 762 Horizon and 20 MSCA records across four dates, two regions
+and four section combinations matched all 1,592 results. Duplicate IDs,
+missing pages and expired files fell back to live search.
+
+With the same US inputs, three workers instead of two took 28.23 and
+26.55 s versus 26.77 and 24.35 s, with peak browser PSS rising from
+about 1.5 to 2.6 GiB. Starting topic inference earlier took 24.84 and
+25.16 s versus 24.53 and 25.09 s. Both experiments preserved all 165
+comparison rows, 2,425 scores and 18 ordered cards. Neither shipped.
+
+Five fresh Chrome 152 sessions on the same 12-logical-CPU host replayed
+the same US response timings with the release build. Cold Brew took
+24.64, 24.79, 23.77, 24.74 and 25.28 s (median 24.74 s). Warm median
+was 8.29 s. All ten runs made 125 requests and matched the 18 ordered
+cards. These timings exclude any additional OpenAlex cooldown.

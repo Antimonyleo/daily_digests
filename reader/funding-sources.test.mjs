@@ -297,6 +297,7 @@ test("incomplete, stale, wrong or unavailable EU listings use the original porta
   const options = { now: brewTime, specs: [msca], fetch: portal, sleep: async () => {} };
   const live = await runFundingSearches(options);
   for (const value of [null, { ...listing, results: [] }, { ...listing, key: "horizon" },
+    { ...listing, results: [euRows[0], euRows[0]] }, { ...listing, results: [euRows[0], { metadata: {} }] },
     { ...listing, collected: collected - 86400000 }, { ...listing, collected: brewTime + 1000 }]) {
     assert.deepEqual(await runFundingSearches({ ...options, loadEu: async () => value }), live);
   }
@@ -316,4 +317,25 @@ test("a repeated EU page cannot replace missing opportunities, and custom progra
     loadEu: () => { loaded = true; } });
   assert.equal(loaded, false);
   assert.equal(custom.items.length, 1);
+});
+
+test("Horizon builds overlap at most two known pages and preserve portal order", async () => {
+  const { publicEuListing } = await import("./funding-sources.mjs");
+  const pages = [];
+  const finished = [];
+  let active = 0, peak = 0;
+  const listing = await publicEuListing("horizon", async url => {
+    const page = Number(new URL(url).searchParams.get("pageNumber"));
+    pages.push(page);
+    peak = Math.max(peak, ++active);
+    if (page === 2) await new Promise(resolve => setTimeout(resolve, 10));
+    finished.push(page);
+    active--;
+    const results = Array.from({ length: page === 4 ? 1 : 100 }, (_, i) => ({ metadata: { identifier: [String((page - 1) * 100 + i)] } }));
+    return Response.json({ totalResults: 301, results });
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(pages, [1, 2, 3, 4]);
+  assert.deepEqual(finished, [1, 3, 4, 2]);
+  assert.deepEqual(listing.results.map(r => r.metadata.identifier[0]), Array.from({ length: 301 }, (_, i) => String(i)));
 });

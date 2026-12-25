@@ -1,14 +1,26 @@
-// Independent public listings. A failed Horizon page must not prevent MSCA
-// from being published, or a missing listing from falling back to live search.
+// MSCA and Horizon refresh independently. A timeout in one must not lose the other.
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { publicEuListing } from "../reader/funding-sources.mjs";
+import { publicEuListing, usableEuListing } from "../reader/funding-sources.mjs";
 
+const previous = process.argv[2];
 await Promise.all(["msca", "horizon"].map(async key => {
+  const file = `eu-${key}.json`;
+  const path = `browser/dist/assets/${file}`;
   try {
-    const listing = await publicEuListing(key);
-    await writeFile(`browser/dist/assets/eu-${key}.json`, JSON.stringify(listing));
-    console.log("EU listing", key, listing.total, new Date(listing.collected).toISOString());
+    let listing;
+    if (previous) {
+      if (existsSync(path)) return;
+      const response = await fetch(new URL(file, previous), { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      listing = await response.json();
+      if (!usableEuListing(listing, key, Date.now())) throw new Error("Expired or incomplete listing");
+    } else {
+      listing = await publicEuListing(key);
+    }
+    await writeFile(path, JSON.stringify(listing));
+    console.log(previous ? "EU retained" : "EU listing", key, listing.total, new Date(listing.collected).toISOString());
   } catch (error) {
-    console.warn(`::warning::EU ${key} unavailable. Reader will query the portal directly. ${error.message}`);
+    console.warn(`::warning::EU ${key} ${previous ? "unavailable, using live search" : "refresh failed"}. ${error.message}`);
   }
 }));

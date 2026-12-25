@@ -941,7 +941,7 @@ function euItem(spec, metadata, today, horizon, seen, now) {
   };
 }
 
-// Keep the portal's page order. Pages and live searches use identical requests.
+// Live queries also handle unknown totals and report partial reads at the page limit.
 async function* euPages(ctx, programme, division) {
   for (let page = 1; page <= EU.maxPages; page++) {
     const payload = await euSearch(ctx, page, programme, division);
@@ -960,16 +960,38 @@ export async function publicEuListing(key, fetcher = fetch, collected = Date.now
   // The portal can take over 40 s to return a full page. Only the background
   // build waits longer. Keep the browser's live fallback timeout unchanged.
   const ctx = { fetch: fetcher, timeoutMs: 90000, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
-  const results = [];
-  for await (const page of euPages(ctx, HORIZON_EUROPE, key === "msca" ? MSCA : "")) {
-    for (const { metadata } of page.results) results.push({ metadata });
-    if (page.exhausted && results.length === page.total) {
-      const ids = new Set(results.map(row => first(row.metadata, "identifier")));
-      if (ids.has("") || ids.size !== page.total) break;
-      return { key, collected, total: page.total, results };
+  const read = page => euSearch(ctx, page, HORIZON_EUROPE, key === "msca" ? MSCA : "");
+  const firstPage = await read(1);
+  const total = totalOf(firstPage);
+  if (total === null || total > EU.maxPages * EU.pageSize) throw new Error("Unknown or excessive EU portal total");
+  const pages = [firstPage];
+  // A slow page can retry while the other request moves on. Keep portal order.
+  const count = Math.ceil(total / EU.pageSize);
+  let next = 2;
+  const collect = async () => {
+    while (next <= count) {
+      const n = next++;
+      pages[n - 1] = await read(n);
     }
-  }
-  throw new Error("Incomplete EU portal listing");
+  };
+  try { await Promise.all([collect(), collect()]); }
+  finally { next = count + 1; } // Stop scheduling pages after a failed request.
+  const results = pages.flatMap(page => {
+    if (totalOf(page) !== total || !Array.isArray(page.results)) throw new Error("Inconsistent EU portal listing");
+    return page.results.map(({ metadata }) => ({ metadata }));
+  });
+  const listing = { key, collected, total, results };
+  if (!usableEuListing(listing, key, collected)) throw new Error("Incomplete EU portal listing");
+  return listing;
+}
+
+// A failed refresh may reuse the last complete listing only for the remainder
+// of its original 12 hours. Apply the same rule when the reader opens it.
+export function usableEuListing(data, key, now) {
+  if (data?.key !== key || !Number.isFinite(data.collected) || data.collected > now
+      || now - data.collected > DAY / 2 || !Array.isArray(data.results) || data.results.length !== data.total) return false;
+  const ids = new Set(data.results.map(row => isDict(row?.metadata) ? first(row.metadata, "identifier") : ""));
+  return !ids.has("") && ids.size === data.total;
 }
 
 async function euSnapshot(ctx, programme, division) {
@@ -977,11 +999,7 @@ async function euSnapshot(ctx, programme, division) {
   const key = division ? "msca" : "horizon";
   try {
     const data = await ctx.loadEu(key);
-    // Allow the eight-hour schedule some build time. Never serve an older
-    // edition as a live check, even when the portal is unavailable.
-    if (data?.key === key && Number.isFinite(data.collected) && data.collected <= ctx.now
-      && ctx.now - data.collected <= DAY / 2 && Array.isArray(data.results)
-      && data.results.length === data.total && data.results.every(row => isDict(row?.metadata))) return data;
+    if (usableEuListing(data, key, ctx.now)) return data;
   } catch { /* optional file unavailable, query the portal */ }
   return null;
 }
