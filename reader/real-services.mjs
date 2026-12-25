@@ -730,7 +730,7 @@ export async function createRealServices(deps = {}) {
       return checkApiConnection({ backend, baseUrl, apiKey: key, model }, { fetch: fetchImpl });
     },
 
-    async brew({ mode = "usual", signal, onProgress = () => {} } = {}) {
+    async brew({ mode = "usual", signal, openAlexKey, onProgress = () => {} } = {}) {
       if (!(await store.getProfile())) throw serviceError("invalid", "Add your topics in Settings first.");
       if (globalThis.navigator?.onLine === false) throw serviceError("offline", "You’re offline. Your saved digests are still here; brew again when you’re back online.");
       const settings = await store.getSettings();
@@ -763,7 +763,7 @@ export async function createRealServices(deps = {}) {
             else if (data.type === "error") reject(serviceError(data.kind || "failed", data.message));
           });
           worker.addEventListener("error", (event) => reject(serviceError("failed", `The brewing worker stopped: ${event.message || "unknown error"}`)));
-          worker.postMessage({ type: "brew", id, input: { source: "reader", now: t, digestId, timeZone: tz(settings), mode } });
+          worker.postMessage({ type: "brew", id, input: { source: "reader", now: t, digestId, timeZone: tz(settings), mode, openAlexKey } });
         });
         await changed("brew");
         if (result.firstBrew) {

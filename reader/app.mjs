@@ -667,6 +667,7 @@ const pendingRatings = new Set();
 
 const app = {
   services: null, info: null, profile: null, route: null, digest: null, settingsDirty: false,
+  openAlexKey: "", // Current page only. Never part of the stored profile or backup.
   brewing: null, ownsDesk: true, channel: null, ignoreHash: false,
 };
 
@@ -1553,7 +1554,7 @@ async function runBrew(mode) {
     if ((app.profile?.readingMode || "usual") !== mode) {
       app.profile = await app.services.saveProfile({ ...app.profile, readingMode: mode });
     }
-    const result = await app.services.brew({ mode, signal: controller.signal, onProgress });
+    const result = await app.services.brew({ mode, signal: controller.signal, onProgress, openAlexKey: app.openAlexKey });
     showFreshness(result.feedGeneratedAt);
     onProgress({ stage: "done", detail: "Ready", fraction: 1 });
     find("#cancel-button").hidden = true;
@@ -1579,7 +1580,16 @@ async function runBrew(mode) {
       find("#cancel-button").hidden = true;
       find("#brew-title").textContent = title;
       find("#detail").textContent = stopped ? message : "Brew interrupted";
-      if (!stopped) { err.textContent = message; err.hidden = false; }
+      if (!stopped) {
+        err.textContent = message;
+        if (message.startsWith("OpenAlex")) {
+          const link = document.createElement("a");
+          link.href = "#/settings?focus=openalex";
+          link.textContent = "OpenAlex key settings";
+          err.append(" ", link);
+        }
+        err.hidden = false;
+      }
       find("#retry-button").hidden = false;
     }
     storageTrouble(error);
@@ -1761,6 +1771,11 @@ async function renderSettingsPage(focusIndex) {
           <p class="hint" id="connection-check-note">Only when clicked: tests the API directly from this browser with a small request that may be billed. Testing does not save settings.</p>
           <p class="hint" id="connection-check-status" role="status" aria-live="polite"></p></div>
       </div>`, { cls: "step settings-disclosure settings-row", valueId: "summary-current" })}
+    ${settingsRow("openalex-settings", "OpenAlex access", app.openAlexKey ? "Key in use" : "Optional", "Use your own key when anonymous searches are busy.", `
+      <label for="openalex-key">OpenAlex API key</label>
+      <input id="openalex-key" type="password" autocomplete="off" aria-describedby="openalex-hint" placeholder="${app.openAlexKey ? "Leave blank to keep this key" : "Optional"}">
+      <p class="hint" id="openalex-hint">If anonymous searches are busy, use a <a href="https://openalex.org/settings/api-key" target="_blank" rel="noopener noreferrer">free OpenAlex key</a>. Sent only to OpenAlex. Cleared on reload or when you close this page.</p>
+      ${app.openAlexKey ? '<label><input type="checkbox" id="remove-openalex-key"> Remove this key when saving</label>' : ""}`)}
     ${settingsRow("author-settings", "Researchers to follow", "", "Follow full researcher names. Ambiguous identities are not guessed.", `
       <label for="authors_of_interest">Researchers to follow</label>
       <textarea id="authors_of_interest" name="authors_of_interest" rows="3" placeholder="A researcher’s full name&#10;Another researcher’s full name">${esc(profile.authors)}</textarea>
@@ -2073,9 +2088,11 @@ async function renderSettingsPage(focusIndex) {
     };
     if (fd.get("remove_llm_api_key") === "true") next.apiKey = "";
     else if (apiKey && apiKey !== "***") next.apiKey = apiKey;
+    const openAlexKey = $("#remove-openalex-key")?.checked ? "" : $("#openalex-key").value.trim() || app.openAlexKey;
     status.textContent = "Saving…";
     try {
       app.profile = await app.services.saveProfile(next);
+      app.openAlexKey = openAlexKey;
       app.settingsDirty = false;
       sessionStorage.removeItem("dailydigest-topic-draft");
       errorsBox.hidden = true;
@@ -2087,6 +2104,10 @@ async function renderSettingsPage(focusIndex) {
       fail(error.errors?.map((e) => e.message) || [errorText(error)], error.errors?.[0]?.field);
     }
   });
+  if (focusIndex === "openalex") {
+    $("#openalex-settings").open = true;
+    $("#openalex-key").focus();
+  }
   if (saved && !imported && /^\d$/.test(focusIndex) && rows[focusIndex]) editTopic(Number(focusIndex), true);
   if (imported || (draft && firstUse)) markDirty();
   addPip(localToday(Date.now(), app.profile?.timeZone));

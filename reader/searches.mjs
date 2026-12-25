@@ -1570,16 +1570,21 @@ function failure(message, fetchedCount = 0) {
 
 async function httpText(ctx, url, headers) {
   const openAlex = url.startsWith("https://api.openalex.org/");
+  const key = openAlex && ctx.openAlex.key;
+  if (openAlex && ctx.openAlex.invalid) throw new Error("OpenAlex rejected the API key");
   if (openAlex && ctx.openAlex.blocked) throw new Error("OpenAlex rate limit (429)");
   let status, text, retryAfter;
   try {
     const signal = ctx.timeoutMs && globalThis.AbortSignal?.timeout ? AbortSignal.timeout(ctx.timeoutMs) : undefined;
-    const response = await ctx.fetch(url, { headers, signal });
+    const response = await ctx.fetch(url, key
+      ? { headers: { ...headers, Authorization: `Bearer ${key}` }, signal, redirect: "error" }
+      : { headers, signal });
     status = response.status;
+    if (key && (status === 401 || status === 403)) ctx.openAlex.invalid = true;
     if (openAlex && status === 429) retryAfter = response.headers?.get("Retry-After");
     text = await response.text();
   } catch (error) {
-    const transport = new Error(`${error?.name || "Error"}: ${error?.message || error}`);
+    const transport = new Error(key ? "OpenAlex request failed" : `${error?.name || "Error"}: ${error?.message || error}`);
     transport.transient = true;
     throw transport;
   }
@@ -2199,8 +2204,8 @@ export function searchByProvider(options) {
 // `sleep(ms)` waits. Returns the results in configured order, each tagged with
 // its source spec, and one status per source.
 export async function runPersonalSearches({ profile, specs, days, now, fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
-  timeoutMs = 20000, listings = null, loadAcs, onRateLimit }) {
-  const openAlex = { remaining: 60000, blocked: false };
+  timeoutMs = 20000, listings = null, loadAcs, onRateLimit, openAlexKey }) {
+  const openAlex = { remaining: 60000, blocked: false, key: openAlexKey };
   const shared = { fetch, sleep, now, timeoutMs, openAlex, onRateLimit, loadAcs,
     acsTitles: new Map(), listings: listings ?? new Map() };
   const items = [], stats = [];
@@ -2214,6 +2219,7 @@ export async function runPersonalSearches({ profile, specs, days, now, fetch, sl
     } catch (error) {
       stats.push({ source: spec.name, ok: false, items: 0, error: String(error?.message || error).slice(0, 200) });
     }
+    if (openAlex.invalid && spec.kind.startsWith("openalex")) stats.at(-1).keyRejected = true;
     if (openAlex.blocked && (ctx.partial || !stats.at(-1).ok) && spec.kind.startsWith("openalex")) stats.at(-1).rateLimited = true;
   }
   if (!listings) await applyAcsTitles(items, shared.listings);
@@ -2223,6 +2229,9 @@ export async function runPersonalSearches({ profile, specs, days, now, fetch, sl
 // pipeline.ingest_all stops a brew whose every profile-driven research search
 // failed, so generic feeds never replace a personalized digest.
 export function personalCoverageError(specs, stats) {
+  if (stats.some(s => s.keyRejected)) {
+    return "OpenAlex rejected the API key. Replace or remove it in Settings. Your saved digest is unchanged.";
+  }
   if (stats.some(s => s.rateLimited)) {
     return "OpenAlex is still rate limiting searches (HTTP 429). Try again later. Your saved digest is unchanged.";
   }

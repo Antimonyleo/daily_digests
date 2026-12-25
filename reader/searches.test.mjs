@@ -340,3 +340,31 @@ test("Pages requests only the public four-day ACS listing and publishes plain ti
   });
   assert.deepEqual(result, { day: "2026-12-24", titles: { "10.1021/test": "Paper title" } });
 });
+
+test("OpenAlex credentials are confined to that host and unavailable credentials stop publication", async () => {
+  const options = { profile: { keywords: ["alpha", "beta"], authors_of_interest: ["Test Author"] }, days: 4, now,
+    specs: specs.filter(s => s.kind.startsWith("openalex")), openAlexKey: "fixture-only" };
+  const calls = [];
+  const results = await runPersonalSearches({ ...options, fetch: async (url, init) => {
+    calls.push([new URL(url).hostname, init.headers.Authorization, init.redirect]);
+    return Response.json({ results: url.includes("/authors?") ? [] :
+      [{ title: "Paper", id: "W1", doi: "10.1021/example" }] });
+  } });
+  assert.ok(calls.some(([host]) => host === "api.crossref.org"));
+  for (const [host, token, redirect] of calls) {
+    assert.equal(token, host === "api.openalex.org" ? "Bearer fixture-only" : undefined);
+    if (token) assert.equal(redirect, "error");
+  }
+  assert.doesNotMatch(JSON.stringify(results), /fixture-only/);
+  let attempts = 0;
+  const { stats } = await runPersonalSearches({ ...options, fetch: async () => {
+    attempts++;
+    return new Response("fixture-only", { status: 401 });
+  } });
+  assert.equal(attempts, 1);
+  assert.match(personalCoverageError(options.specs, stats), /OpenAlex.*key/i);
+  assert.doesNotMatch(JSON.stringify(stats), /fixture-only/);
+  const failed = await runPersonalSearches({ ...options, sleep: async () => {},
+    fetch: async () => { throw new Error("Invalid header fixture-only"); } });
+  assert.doesNotMatch(JSON.stringify(failed), /fixture-only/);
+});

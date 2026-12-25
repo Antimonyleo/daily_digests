@@ -377,7 +377,7 @@ export async function runReaderBrew(input, progress, deps) {
   const listings = !cached && !missing.length ? new Map() : null;
   const [found, reader] = await Promise.all([
     personal ? searches.searchByProvider({ profile, specs, days, now, listings, fetch: searchFetch(deps.fetch), ...sleep,
-      loadAcs: deps.loadAcs,
+      loadAcs: deps.loadAcs, openAlexKey: input.openAlexKey,
       onRateLimit: ms => progress("ingest", `OpenAlex is busy. Retrying in ${Math.ceil(ms / 1000)} seconds…`, null),
     }) : null,
     prepareTopics(),
