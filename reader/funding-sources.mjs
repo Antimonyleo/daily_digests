@@ -957,7 +957,9 @@ async function* euPages(ctx, programme, division) {
 // These two queries have no profile inputs. Publish unfiltered metadata so the
 // browser can still choose the next deadline and route calls at Brew time.
 export async function publicEuListing(key, fetcher = fetch, collected = Date.now()) {
-  const ctx = { fetch: fetcher, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
+  // The portal can take over 40 s to return a full page. Only the background
+  // build waits longer. Keep the browser's live fallback timeout unchanged.
+  const ctx = { fetch: fetcher, timeoutMs: 90000, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
   const results = [];
   for await (const page of euPages(ctx, HORIZON_EUROPE, key === "msca" ? MSCA : "")) {
     for (const { metadata } of page.results) results.push({ metadata });

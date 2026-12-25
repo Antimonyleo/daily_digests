@@ -1086,3 +1086,14 @@ recorded API responses. We replayed the measured MSCA wait and allowed
 slow-portal scenarios on a busy host. The gain depends on a successful
 public collection. A live local build missed both files during timeouts,
 and a second collected MSCA only.
+
+A subsequent MSCA request returned all 20 records after 41.92 seconds.
+Replaying that response reproduced a cancellation at 40 seconds. The
+background build now allows 90 seconds per request and eight minutes
+in total, with the browser still at 40 seconds. The replay succeeded on
+the first attempt. A live build saved MSCA, identical to the earlier
+response, while Horizon exceeded the overall time limit. On a quieter
+host, three further pairs with the same 29.575-second MSCA scenario
+measured 37.68 → 21.55 seconds Cold and 31.33 → 8.21 seconds Warm.
+All three preserved the 2,425 scores and 18 ordered cards. Neither
+timing series establishes a sub-20-second live Cold Brew.

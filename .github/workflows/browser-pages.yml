@@ -170,7 +170,7 @@ jobs:
           # Optional, using the same localhost preview. Live searches still run on every Brew.
           timeout 180s node browser/build-awards.mjs || echo "::warning::Public awards unavailable. Reader will embed locally."
       - name: Collect public EU opportunities for the Reader
-        run: timeout 300s node browser/build-eu.mjs || echo "::warning::EU collection interrupted. Missing listings use live search."
+        run: timeout 480s node browser/build-eu.mjs || echo "::warning::EU collection interrupted. Missing listings use live search."
       - name: Publish shared ACS title checks
         run: timeout 105s node browser/build-acs.mjs || echo "::warning::ACS titles unavailable. Reader will check Crossref directly."
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
