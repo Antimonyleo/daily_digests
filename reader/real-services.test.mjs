@@ -675,3 +675,46 @@ test("study leaves an ungraded legacy neutral vote unrated but counts an explici
   await store.vote(item, { value: -1, grade: 40, at: NOW + 1 });
   assert.deepEqual((await s.feedbackStats()).useful, [{ digestId: "test", shown: 1, rated: 1, useful: 0 }]);
 });
+
+test("OpenAlex is page-only by default, remembered on request and removable across tabs", async () => {
+  const { services: s, store } = await services();
+  const reload = async () => (await services({ store })).services;
+  const key = "fictional-openalex-only";
+  assert.equal(await s.openAlexAccess(), "");
+  await s.saveProfile(fictional(), { openAlex: { key } });
+  assert.equal(await s.openAlexAccess(), "page");
+  assert.equal(await (await reload()).openAlexAccess(), "");
+  assert.doesNotMatch(JSON.stringify(await store.getSecrets()), /fictional-openalex/);
+  await s.saveProfile(fictional(), { openAlex: { remember: true } });
+  const other = await reload();
+  assert.equal(await other.openAlexAccess(), "saved");
+  await other.saveProfile(fictional());
+  assert.equal(await other.openAlexAccess(), "saved");
+  await other.saveProfile(fictional(), { openAlex: { remember: false } });
+  assert.equal(await other.openAlexAccess(), "page");
+  assert.equal(await s.openAlexAccess(), "");
+  await other.saveProfile(fictional(), { openAlex: { key, remember: true } });
+  await s.saveProfile(fictional(), { openAlex: { remove: true, remember: true } });
+  assert.equal(await other.openAlexAccess(), "");
+  assert.doesNotMatch(JSON.stringify(await store.getSecrets()), /fictional-openalex/);
+});
+
+test("a remembered OpenAlex key never travels with a profile, backup, restore or recovery copy", async () => {
+  const { services: s, store } = await services();
+  const openAlex = { key: "fictional-openalex-only", remember: true };
+  await s.saveProfile({ ...fictional(), apiKey: "other-credential" }, { openAlex });
+  assert.doesNotMatch(JSON.stringify([await s.start(), await s.getProfile(), await store.getSettings()]), /fictional-openalex/);
+  const standard = await (await s.exportBackup()).blob.text();
+  const full = await (await s.exportBackup({ includeCredentials: true })).blob.text();
+  assert.match(full, /other-credential/);
+  assert.doesNotMatch(standard + full + await (await s.recoveryExport()).blob.text(), /fictional-openalex/);
+  const restore = JSON.parse(full);
+  restore.stores.secrets.push({ name: "READER_OPENALEX_KEY", value: "fictional-openalex-injected" });
+  await s.restoreBackup(JSON.stringify(restore));
+  assert.equal(await s.openAlexAccess(), "");
+  assert.doesNotMatch(await (await s.recoveryCopyExport()).blob.text(), /fictional-openalex/);
+  await s.saveProfile(fictional(), { openAlex });
+  await s.startFresh();
+  assert.equal(await s.openAlexAccess(), "");
+  assert.doesNotMatch(await (await s.recoveryExport()).blob.text(), /fictional-openalex/);
+});

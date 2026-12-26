@@ -668,7 +668,6 @@ const pendingRatings = new Set();
 
 const app = {
   services: null, info: null, profile: null, route: null, digest: null, settingsDirty: false,
-  openAlexKey: "", // Current page only. Never part of the stored profile or backup.
   brewing: null, ownsDesk: true, channel: null, ignoreHash: false,
 };
 
@@ -1555,7 +1554,7 @@ async function runBrew(mode) {
     if ((app.profile?.readingMode || "usual") !== mode) {
       app.profile = await app.services.saveProfile({ ...app.profile, readingMode: mode });
     }
-    const result = await app.services.brew({ mode, signal: controller.signal, onProgress, openAlexKey: app.openAlexKey });
+    const result = await app.services.brew({ mode, signal: controller.signal, onProgress });
     showFreshness(result.feedGeneratedAt);
     onProgress({ stage: "done", detail: "Ready", fraction: 1 });
     find("#cancel-button").hidden = true;
@@ -1695,6 +1694,8 @@ export function focusExamples(row) {
 
 async function renderSettingsPage(focusIndex) {
   const saved = await app.services.getProfile();
+  const access = await app.services.openAlexAccess();
+  const remembered = access === "saved";
   const firstUse = !saved;
   const imported = app.importedInterests;
   app.importedInterests = null;
@@ -1772,11 +1773,13 @@ async function renderSettingsPage(focusIndex) {
           <p class="hint" id="connection-check-note">Only when clicked: tests the API directly from this browser with a small request that may be billed. Testing does not save settings.</p>
           <p class="hint" id="connection-check-status" role="status" aria-live="polite"></p></div>
       </div>`, { cls: "step settings-disclosure settings-row", valueId: "summary-current" })}
-    ${settingsRow("openalex-settings", "OpenAlex access", app.openAlexKey ? "Key in use" : "Optional", "Use your own key when anonymous searches are busy.", `
+    ${access === null ? "" : settingsRow("openalex-settings", "OpenAlex access", remembered ? "Saved in this browser" : access ? "This page only" : "Optional", "Use your own key when anonymous searches are busy.", `
       <label for="openalex-key">OpenAlex API key</label>
-      <input id="openalex-key" type="password" autocomplete="off" aria-describedby="openalex-hint" placeholder="${app.openAlexKey ? "Leave blank to keep this key" : "Optional"}">
-      <p class="hint" id="openalex-hint">If anonymous searches are busy, use a <a href="https://openalex.org/settings/api-key" target="_blank" rel="noopener noreferrer">free OpenAlex key</a>. Sent only to OpenAlex. Cleared on reload or when you close this page.</p>
-      ${app.openAlexKey ? '<label><input type="checkbox" id="remove-openalex-key"> Remove this key when saving</label>' : ""}`)}
+      <input id="openalex-key" type="password" autocomplete="off" aria-describedby="openalex-hint" placeholder="${access ? "Leave blank to keep this key" : "Optional"}">
+      <p class="hint" id="openalex-hint">If anonymous searches are busy, use a <a href="https://openalex.org/settings/api-key" target="_blank" rel="noopener noreferrer">free OpenAlex key</a>. Sent only to OpenAlex. By default, reloading clears it.</p>
+      <label><input type="checkbox" id="remember-openalex-key" autocomplete="off" ${remembered ? "checked" : ""} aria-describedby="openalex-privacy"> Remember this key in this browser</label>
+      <p class="hint" id="openalex-privacy">Private devices only. Other pages on this host can read the key. Backups exclude it.${remembered ? ' Uncheck and save to keep it only until reload.' : ''}</p>
+      ${access ? '<label><input type="checkbox" id="remove-openalex-key" autocomplete="off"> Remove this key when saving</label>' : ""}`)}
     ${settingsRow("author-settings", "Researchers to follow", "", "Follow full researcher names. Ambiguous identities are not guessed.", `
       <label for="authors_of_interest">Researchers to follow</label>
       <textarea id="authors_of_interest" name="authors_of_interest" rows="3" placeholder="A researcher’s full name&#10;Another researcher’s full name">${esc(profile.authors)}</textarea>
@@ -1801,6 +1804,9 @@ async function renderSettingsPage(focusIndex) {
   </form></div><div id="pip-slot"></div></main>`;
 
   const form = $("#settings-form");
+  $("#remove-openalex-key")?.addEventListener("change", (event) => {
+    $("#openalex-key").disabled = $("#remember-openalex-key").disabled = event.target.checked;
+  });
   const status = $("#settings-save-status");
   const markDirty = () => { app.settingsDirty = true; if (!firstUse) status.textContent = "Unsaved changes."; updateSummaries(); };
 
@@ -2089,11 +2095,17 @@ async function renderSettingsPage(focusIndex) {
     };
     if (fd.get("remove_llm_api_key") === "true") next.apiKey = "";
     else if (apiKey && apiKey !== "***") next.apiKey = apiKey;
-    const openAlexKey = $("#remove-openalex-key")?.checked ? "" : $("#openalex-key").value.trim() || app.openAlexKey;
+    const key = $("#openalex-key")?.value.trim();
+    const remove = $("#remove-openalex-key")?.checked;
+    const remember = $("#remember-openalex-key")?.checked;
+    if (remember && !key && !access) {
+      fail(["Enter an OpenAlex key or uncheck Remember."], "openalex-key");
+      return;
+    }
+    const openAlex = key || remove || (access && remember !== remembered) ? { key, remove, remember } : undefined;
     status.textContent = "Saving…";
     try {
-      app.profile = await app.services.saveProfile(next);
-      app.openAlexKey = openAlexKey;
+      app.profile = await app.services.saveProfile(next, { openAlex });
       app.settingsDirty = false;
       sessionStorage.removeItem("dailydigest-topic-draft");
       errorsBox.hidden = true;
@@ -2105,7 +2117,7 @@ async function renderSettingsPage(focusIndex) {
       fail(error.errors?.map((e) => e.message) || [errorText(error)], error.errors?.[0]?.field);
     }
   });
-  if (focusIndex === "openalex") {
+  if (focusIndex === "openalex" && access !== null) {
     $("#openalex-settings").open = true;
     $("#openalex-key").focus();
   }
@@ -2583,7 +2595,7 @@ function wireShell() {
   });
   $("#export").addEventListener("click", async () => {
     const include = $("#include-credentials").checked;
-    if (include && !confirm("Include saved API keys and credentials in this backup? Keep the downloaded file private.")) return;
+    if (include && !confirm("Include saved credentials except the OpenAlex key? Keep the downloaded file private.")) return;
     try {
       const { filename, blob } = await app.services.exportBackup({ includeCredentials: include });
       download(filename, blob);

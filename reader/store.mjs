@@ -50,6 +50,8 @@ export const RETENTION_DAYS = 30;
 // "Up to three copies are retained." (the restore dialog)
 export const MAX_RECOVERY_COPIES = 3;
 export const SEED_WORKS_MESSAGE = "Replace each unmatched DOI with its paper title or a short description. ";
+// Device-only credential. Never export, retain in recovery copies or accept from a backup.
+export const OPENALEX_SECRET = "READER_OPENALEX_KEY";
 // Recovery copies live in kv under "recovery:<time>:<n>"; they never enter a
 // backup, a dump or the counts.
 export const isRecoveryName = (name) => typeof name === "string" && (name === "recovery" || name.startsWith("recovery:"));
@@ -616,6 +618,7 @@ export function openStore(adapter) {
     // Every store, without recovery copies (withRecovery: true includes them).
     async dump({ withRecovery = false } = {}) {
       const s = await readAll(STORE_NAMES);
+      s.secrets = s.secrets.filter((e) => e.name !== OPENALEX_SECRET);
       if (!withRecovery) s.kv = s.kv.filter((e) => !isRecoveryName(e.name));
       return s;
     },
@@ -626,6 +629,7 @@ export function openStore(adapter) {
     async replaceAll(stores, { recovery = null } = {}) {
       return tx(STORE_NAMES, "readwrite", async (t) => {
         const current = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await t.scan(n)])));
+        current.secrets = current.secrets.filter((e) => e.name !== OPENALEX_SECRET);
         let copies = current.kv.filter((e) => isRecoveryName(e.name));
         current.kv = current.kv.filter((e) => !isRecoveryName(e.name));
         if (recovery && STORE_NAMES.some((n) => current[n].length)) {
@@ -641,6 +645,7 @@ export function openStore(adapter) {
           await t.clear(name);
           for (const value of stores[name] || []) {
             if (name === "kv" && isRecoveryName(value.name)) continue;
+            if (name === "secrets" && value.name === OPENALEX_SECRET) continue;
             await t.put(name, value);
           }
         }

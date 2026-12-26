@@ -519,6 +519,8 @@ export async function createRealServices(deps = {}) {
     return info;
   };
   const storeModule = await import("./store.mjs");
+  const { OPENALEX_SECRET } = storeModule;
+  let pageKey = "";
   let store;
   try {
     store = deps.store || await storeModule.openBrowserStore(idb);
@@ -610,7 +612,11 @@ export async function createRealServices(deps = {}) {
     const was = (await inspectLinked()).auto;
     scheduler?.cancel();
     if (was) await linked.setAutomatic(false).catch(() => {});
-    try { return await work(); } catch (error) {
+    try {
+      const result = await work();
+      pageKey = "";
+      return result;
+    } catch (error) {
       if (was) await linked.setAutomatic(true).catch(() => {});
       throw error;
     }
@@ -691,7 +697,12 @@ export async function createRealServices(deps = {}) {
 
     async getProfile() { return uiProfile(); },
 
-    async saveProfile(profile) {
+    async openAlexAccess() {
+      if (pageKey) return "page";
+      return (await store.getSecrets())[OPENALEX_SECRET] ? "saved" : "";
+    },
+
+    async saveProfile(profile, { openAlex } = {}) {
       const secrets = await store.getSecrets();
       const next = { ...defaultProfile(), ...(await uiProfile() || {}), ...profile };
       const errors = validateProfile(next, Boolean(secrets[API_KEY_SECRET]));
@@ -713,6 +724,11 @@ export async function createRealServices(deps = {}) {
         if (profileChanged) await store.setProfile(toStoredProfile(next, await store.getProfile()));
         await store.setSettings(toStoredSettings(next, await store.getSettings()));
         if (profile.apiKey !== undefined) await store.setSecret(API_KEY_SECRET, profile.apiKey || null);
+        if (openAlex) {
+          const key = openAlex.remove ? "" : openAlex.key?.trim() || pageKey || secrets[OPENALEX_SECRET] || "";
+          await store.setSecret(OPENALEX_SECRET, openAlex.remember ? key : null);
+          pageKey = openAlex.remember ? "" : key;
+        }
       });
       await changed("profile");
       return uiProfile();
@@ -730,12 +746,14 @@ export async function createRealServices(deps = {}) {
       return checkApiConnection({ backend, baseUrl, apiKey: key, model }, { fetch: fetchImpl });
     },
 
-    async brew({ mode = "usual", signal, openAlexKey, onProgress = () => {} } = {}) {
+    async brew({ mode = "usual", signal, onProgress = () => {} } = {}) {
       if (!(await store.getProfile())) throw serviceError("invalid", "Add your topics in Settings first.");
       if (globalThis.navigator?.onLine === false) throw serviceError("offline", "You’re offline. Your saved digests are still here; brew again when you’re back online.");
       const settings = await store.getSettings();
       const t = now();
       const digestId = localDate(t, tz(settings));
+      // Read at Brew time so forgetting a saved key takes effect in other tabs too.
+      const openAlexKey = pageKey || (await store.getSecrets())[OPENALEX_SECRET];
       // Overlap the first model download with the feed. Browsers without a
       // controlling service worker still load the same files on demand.
       try {

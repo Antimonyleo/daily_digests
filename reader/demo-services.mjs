@@ -139,6 +139,7 @@ export function createDemoServices({ storage = globalThis.localStorage, now = ()
         storage: { persisted: null, usage: null, quota: null } };
     },
     async getProfile() { return state.profile ? structuredClone(state.profile) : null; },
+    async openAlexAccess() { return null; }, // The demo makes no personal searches.
     async saveProfile(profile) {
       const next = { ...defaultProfile(), ...(state.profile || {}), ...profile };
       next.topics = (next.topics || []).filter((t) => t.name?.trim()).map((t) => ({ name: t.name.trim(),

@@ -73,7 +73,8 @@ export const SERVICE_CONTRACT = Object.freeze({
   // ---- Profile / Settings -------------------------------------------------------
   getProfile: "-> Profile|null",
   // Validates and saves; rejects {kind:"invalid", errors:[{field,message}]}.
-  saveProfile: "(Profile) -> Profile",
+  openAlexAccess: "-> 'saved' | 'page' | '' | null (demo)",
+  saveProfile: "(Profile, {openAlex?: {key, remember, remove}}?) -> Profile",
   // PubMed spelling check of one edited topic name (network, only after typing stops).
   checkTopicWording: "(name) -> {suggestion: string|null}",
   // A small paid test call to the configured summary API (only when clicked).
