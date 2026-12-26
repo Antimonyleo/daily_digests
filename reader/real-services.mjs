@@ -870,7 +870,11 @@ export async function createRealServices(deps = {}) {
     async feedbackStats() {
       const history = await store.history({ now: now() });
       const latest = latestVotes(history.votes);
-      const grades = new Map([...latest.values()].map((v) => [v.key, v.grade ?? (v.value === 1 ? 70 : 10)]));
+      const grades = new Map();
+      for (const v of latest.values()) {
+        if (v.value === 0 && v.grade == null) continue; // Legacy neutral, no rating.
+        grades.set(v.key, v.grade ?? (v.value === 1 ? 70 : 10));
+      }
       const useful = (await store.digests()).slice(0, 14).map((d) => {
         const research = d.picks.filter((p) => p.section === "research");
         return { digestId: d.id, shown: research.length, rated: research.filter((p) => grades.has(p.key)).length,

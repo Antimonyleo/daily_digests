@@ -663,3 +663,15 @@ test("only a confirmed cold Brew asks the site for the public model, without rea
   await s.brew();
   assert.deepEqual(requests, ["prepare-model"]);
 });
+
+test("study leaves an ungraded legacy neutral vote unrated but counts an explicit Hmmm", async () => {
+  const { services: s, store } = await services();
+  const item = { key: "legacy", section: "research" };
+  await store.recordDigest({ digestId: "test", now: NOW, result: { picks: [{ item, section: "research" }] } });
+  await store.vote(item, { value: 0, grade: null, at: NOW });
+  const stats = await s.feedbackStats();
+  assert.deepEqual(stats.useful, [{ digestId: "test", shown: 1, rated: 0, useful: 0 }]);
+  assert.equal(stats.bad, 0);
+  await store.vote(item, { value: -1, grade: 40, at: NOW + 1 });
+  assert.deepEqual((await s.feedbackStats()).useful, [{ digestId: "test", shown: 1, rated: 1, useful: 0 }]);
+});
