@@ -298,14 +298,35 @@ test("incomplete, stale, wrong or unavailable EU listings use the original porta
   const live = await runFundingSearches(options);
   for (const value of [null, { ...listing, results: [] }, { ...listing, key: "horizon" },
     { ...listing, results: [euRows[0], euRows[0]] }, { ...listing, results: [euRows[0], { metadata: {} }] },
-    { ...listing, collected: collected - 86400000 }, { ...listing, collected: brewTime + 1000 }]) {
+    { ...listing, collected: brewTime - 2 * 86400000 - 1 }, { ...listing, collected: brewTime + 1000 }]) {
     assert.deepEqual(await runFundingSearches({ ...options, loadEu: async () => value }), live);
   }
+  const kept = await runFundingSearches({ ...options, loadEu: async () => ({ ...listing, collected: brewTime - 47 * 3600000 }),
+    fetch: () => assert.fail("a listing under 48 hours old needs no request") });
+  assert.equal(kept.items.length, live.items.length);
   const down = await runFundingSearches({ ...options, loadEu: async () => { throw Error("offline"); },
     fetch: async () => new Response("", { status: 504 }) });
   assert.equal(down.stats[0].ok, false);
   assert.deepEqual(down.items, []);
   await assert.rejects(publicEuListing("msca", async () => new Response(JSON.stringify({ totalResults: 9, results: [] })), collected));
+});
+
+test("a brew retries a quick EU failure but not a slow one, and the build retries both", async (t) => {
+  const { publicEuListing } = await import("./funding-sources.mjs");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: brewTime });
+  let calls = 0, ms = 0;
+  const failing = async () => { calls++; t.mock.timers.tick(ms); return new Response("", { status: 504 }); };
+  const brew = () => runFundingSearches({ specs: [msca], now: brewTime, fetch: failing, sleep: async () => {} });
+  assert.equal((await brew()).stats[0].ok, false);
+  assert.equal(calls, 3);
+  calls = 0; ms = 30000;
+  assert.equal((await brew()).stats[0].ok, false);
+  assert.equal(calls, 1);
+  calls = 0;
+  const build = assert.rejects(publicEuListing("msca", failing, collected), /504/);
+  for (let i = 0; i < 40; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); }
+  await build;
+  assert.equal(calls, 3);
 });
 
 test("a repeated EU page cannot replace missing opportunities, and custom programmes stay live", async () => {

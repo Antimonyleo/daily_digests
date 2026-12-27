@@ -1129,3 +1129,17 @@ the same US response timings with the release build. Cold Brew took
 24.64, 24.79, 23.77, 24.74 and 25.28 s (median 24.74 s). Warm median
 was 8.29 s. All ten runs made 125 requests and matched the 18 ordered
 cards. These timings exclude any additional OpenAlex cooldown.
+
+### EU outage · December 26
+
+After the EU portal failed from late December 25, both published listings
+passed their 12-hour lifetime and two scheduled builds could not replace
+them. A live US Brew then took 103.11 s for 18 items, against 23.32 s with
+the listings. Papers were compared within 12 s. Three failed EU requests
+of about 30 s each took most of the rest.
+
+A Brew now stops asking the portal after a failure that took 20 seconds or
+more. Quick failures still get three attempts, and so does every failure in
+the background build. A complete listing can be reused for 48 hours instead
+of 12, matching the retained feeds. Deadlines are still checked at Brew
+time, but changes at the portal can take that long to appear.

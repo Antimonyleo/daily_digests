@@ -582,12 +582,14 @@ async function attempt(ctx, url, init, timeoutMs) {
   }
 }
 
-async function requestJson(ctx, url, init, timeoutMs) {
+// A failure slower than `slowMs` is final: the service is down, not busy.
+async function requestJson(ctx, url, init, timeoutMs, slowMs = Infinity) {
   for (let n = 1; ; n++) {
+    const started = Date.now();
     try {
       return await attempt(ctx, url, init, ctx.timeoutMs ?? timeoutMs);
     } catch (error) {
-      if (!error?.transient || n >= RETRY_ATTEMPTS) throw error;
+      if (!error?.transient || n >= RETRY_ATTEMPTS || Date.now() - started >= slowMs) throw error;
       await ctx.sleep(retryWaitMs(n));
     }
   }
@@ -856,7 +858,7 @@ async function fetchNihGuide(ctx, spec, profile) {
 
 export const EU_SEARCH_URL = "https://api.tech.ec.europa.eu/search-api/prod/rest/search";
 const EU_TOPIC_URL = "https://ec.europa.eu/info/funding-tenders/opportunities/portal/screen/opportunities/topic-details/";
-const EU = { maxPages: 12, pageSize: 100, timeoutMs: 40000 };
+const EU = { maxPages: 12, pageSize: 100, timeoutMs: 40000, slowMs: 20000 };
 const HORIZON_EUROPE = "43108390", MSCA = "43108473";
 // Individual fellowships; MSCA doctoral networks and staff exchanges are institutional.
 const FELLOWSHIP_TOPIC = /-PF-|fellowship/iu;
@@ -877,7 +879,7 @@ function euSearch(ctx, page, programme, division) {
   const params = [["apiKey", "SEDIA"], ["text", "***"], ["pageSize", String(EU.pageSize)], ["pageNumber", String(page)]];
   return requestJson(ctx, `${EU_SEARCH_URL}?${urlencode(params)}`, {
     method: "POST", body: form, headers: { Accept: "application/json", "User-Agent": USER_AGENT },
-  }, EU.timeoutMs);
+  }, EU.timeoutMs, ctx.background ? Infinity : EU.slowMs);
 }
 
 function first(metadata, key) {
@@ -958,8 +960,8 @@ async function* euPages(ctx, programme, division) {
 // browser can still choose the next deadline and route calls at Brew time.
 export async function publicEuListing(key, fetcher = fetch, collected = Date.now()) {
   // The portal can take over 40 s to return a full page. Only the background
-  // build waits longer. Keep the browser's live fallback timeout unchanged.
-  const ctx = { fetch: fetcher, timeoutMs: 90000, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
+  // build waits longer and retries slow failures. A brew has a reader waiting.
+  const ctx = { fetch: fetcher, background: true, timeoutMs: 90000, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
   const read = page => euSearch(ctx, page, HORIZON_EUROPE, key === "msca" ? MSCA : "");
   const firstPage = await read(1);
   const total = totalOf(firstPage);
@@ -986,10 +988,10 @@ export async function publicEuListing(key, fetcher = fetch, collected = Date.now
 }
 
 // A failed refresh may reuse the last complete listing only for the remainder
-// of its original 12 hours. Apply the same rule when the reader opens it.
+// of its original 48 hours, as other sources do. Deadlines are checked at Brew time. Apply the same rule when the reader opens it.
 export function usableEuListing(data, key, now) {
   if (data?.key !== key || !Number.isFinite(data.collected) || data.collected > now
-      || now - data.collected > DAY / 2 || !Array.isArray(data.results) || data.results.length !== data.total) return false;
+      || now - data.collected > 2 * DAY || !Array.isArray(data.results) || data.results.length !== data.total) return false;
   const ids = new Set(data.results.map(row => isDict(row?.metadata) ? first(row.metadata, "identifier") : ""));
   return !ids.has("") && ids.size === data.total;
 }
