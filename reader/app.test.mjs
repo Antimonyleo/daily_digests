@@ -8,7 +8,7 @@ import {
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
   backupReminderDue, backupReminderText, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
   daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
-  firstBrewMessage, emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, renderResearchTopics, focusExamples, pipMarkup, opportunityProfileForm,
+  firstBrewMessage, emptyDeadlineSections, renderEmptySection, failedSectionNote, emptyDeadlineNote, renderRelatedResearch, renderResearchTopics, focusExamples, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
 import { runBrew, loadDemoFeed, withSections } from "./worker.mjs";
 import { createDemoServices } from "./demo-services.mjs";
@@ -447,6 +447,23 @@ test("today's digest names enabled funding and events sections that had nothing 
   assert.equal(emptyDeadlineNote(["opportunities", "events"]), " No qualifying funding or events records today.");
   assert.equal(emptyDeadlineNote([]), "");
   assert.equal(emptyDeadlineNote(undefined), "");
+});
+
+test("a digest says when every funding or events source failed, also on later days", () => {
+  const profile = { sections: { opportunities: { on: true, max: 5 }, events: { on: true, max: 5 } } };
+  const digest = { id: TODAY, items: [eventItem()], failedDeadlineSections: ["opportunities"] };
+  for (const todayId of [TODAY, "2026-12-16"]) {
+    assert.deepEqual(emptyDeadlineSections({ digest, profile, todayId }), ["opportunities"]);
+  }
+  const html = renderEmptySection("opportunities", digest);
+  assert.match(html, /data-section="opportunities" open>.*<span class="section-count">Unavailable<\/span>/);
+  assert.match(html, /Funding sources could not be reached during this brew/);
+  assert.doesNotMatch(html, /No qualified new funding calls/);
+  assert.match(renderEmptySection("events", digest), /No qualified new events/);
+  // Bundled listings can still fill a section whose live sources failed.
+  assert.match(failedSectionNote("events", { failedDeadlineSections: ["events"] }), /events may be missing/);
+  assert.equal(failedSectionNote("events", digest), "");
+  assert.equal(failedSectionNote("research", digest), "");
 });
 
 test("Pip is the old component: markup from _pip.html.j2, controller from _pip.js.j2", () => {

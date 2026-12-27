@@ -453,7 +453,7 @@ export function deadlineSupply(feed, { days, settings = {}, opportunityProfile =
     empty: sorted([...successful].filter((x) => !nonempty.has(x))) };
 }
 
-const DEADLINE_DEGRADED = (section) => `${section === "opportunities" ? "Funding" : "Events"} source coverage is `
+export const DEADLINE_DEGRADED = (section) => `${section === "opportunities" ? "Funding" : "Events"} source coverage is `
   + "degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current "
   + "digest. Check source health and retry.";
 
@@ -479,7 +479,9 @@ const isSearch = (spec) => !spec.local_only && (spec.kind === "openalex_authors"
 // many distinct English research papers they leave (`distinct_research`);
 // `personalStats` and `personal` are runPersonalSearches' stats and items
 // (null stats: the searches were not run, so the shared feed is judged alone).
-// Returns null, or {gate, message} with the brew's message.
+// Returns null, or {gate, message} with the brew's message. Unlike the app,
+// failed funding or events sources do not stop the papers: brewDigest reports
+// them as failedDeadlineSections and the digest says so.
 export function coverageError(feed, personalStats = null, { days, settings = {}, personal = [],
   opportunityProfile = null, deadlineStats = null } = {}) {
   const s = { ...SELECT_DEFAULTS, ...settings };
@@ -525,8 +527,6 @@ export function coverageError(feed, personalStats = null, { days, settings = {},
   research += personalResearch;
   english += personal.length;
   if (!total) return { gate: "no_items", message: NO_ITEMS };
-  const [failed] = deadlineSupply(feed, { days: index + 1, settings: s, opportunityProfile, deadlineStats }).failed;
-  if (failed) return { gate: "deadline", section: failed, message: DEADLINE_DEGRADED(failed) };
   if (personalized.length && !personalized.some((stat) => stat.ok)) {
     return { gate: "personalized", message: PERSONALIZED };
   }
@@ -935,9 +935,10 @@ export function brewDigest(feed, reader, history, { now, digestId, windowDays, m
   const coverage = coverageError(feed, personalStats, { days, settings, personal: personalItems,
     opportunityProfile: oppProfile, deadlineStats });
   // Deadline sections whose sources answered with no records ("No qualifying … records today").
-  const emptyDeadlineSections = deadlineOn
-    ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }).empty : [];
-  return { picks, overflow, notShown, coverage, emptyDeadlineSections, appOnlySources: appOnlySources(feed, settings),
+  // Failed ones had no source answer at all.
+  const { empty: emptyDeadlineSections, failed: failedDeadlineSections } = deadlineOn
+    ? deadlineSupply(feed, { days, settings, opportunityProfile: oppProfile, deadlineStats }) : { empty: [], failed: [] };
+  return { picks, overflow, notShown, coverage, emptyDeadlineSections, failedDeadlineSections, appOnlySources: appOnlySources(feed, settings),
     researchHighlights: focusResearch ? researchHighlights(picks) : null,
     researchByTopic: researchByTopic(readerProfile?.canonical_facets, pickable, qualified, picks, settings, reader.downweight),
     funnel, consumedPins: [...evaluated],

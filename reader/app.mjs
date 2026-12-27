@@ -379,11 +379,19 @@ export function renderTracked(rows) {
   }).join("")}</ul></section>`;
 }
 // Today's digest names an enabled funding or events section that had nothing qualified.
+// Any digest names one whose sources all failed.
 export function emptyDeadlineSections({ digest, profile, todayId }) {
-  if (!digest || digest.id !== todayId) return [];
+  if (!digest) return [];
   const shown = new Set((digest.items || []).map((it) => it.section));
-  return ["opportunities", "events"].filter((k) => profile?.sections?.[k]?.on && !shown.has(k));
+  return ["opportunities", "events"].filter((k) => !shown.has(k)
+    && (digest.failedDeadlineSections?.includes(k) || (digest.id === todayId && profile?.sections?.[k]?.on)));
 }
+const FAILED_SECTION_NOTES = {
+  opportunities: "Funding sources could not be reached during this brew, so calls may be missing. Your papers are not affected. Brew again later to check for calls.",
+  events: "Event sources could not be reached during this brew, so events may be missing. Your papers are not affected. Brew again later to check for events.",
+};
+export const failedSectionNote = (key, digest) => (digest?.failedDeadlineSections?.includes(key)
+  ? `<div class="empty-section-note" role="note">${FAILED_SECTION_NOTES[key]}</div>` : "");
 const EMPTY_SECTION_NOTES = {
   opportunities: "No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.",
   events: "No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.",
@@ -391,7 +399,9 @@ const EMPTY_SECTION_NOTES = {
 function sectionToggle(title, count) {
   return `<summary class="section-toggle"><span class="section-heading"><span class="section-mark" aria-hidden="true"></span>${esc(title)}</span><span class="section-toggle-side"><span class="section-count">${count}</span><span class="section-chevron" aria-hidden="true">⌄</span></span></summary>`;
 }
-export function renderEmptySection(key) {
+export function renderEmptySection(key, digest = null) {
+  const failed = failedSectionNote(key, digest);
+  if (failed) return `<details class="section-block empty-section" data-section="${key}" open>${sectionToggle(sectionTitle(key), "Unavailable")}${failed}</details>`;
   return `<details class="section-block empty-section" data-section="${key}">${sectionToggle(sectionTitle(key), 0)}<div class="empty-section-note">${EMPTY_SECTION_NOTES[key]}</div></details>`;
 }
 // The brew's ingest step names enabled deadline sections with no records today (run.html.j2).
@@ -865,11 +875,11 @@ async function renderDigestPage(route) {
     ${renderComingDeadlines(coming)}
     ${emptyState}
     ${sections.map((s, i) => `<details class="section-block" id="section-${s.key}" data-section="${s.key}"${i === 0 ? " open" : ""}>
-      ${sectionToggle(s.title, s.items.length)}
+      ${sectionToggle(s.title, s.items.length)}${failedSectionNote(s.key, digest)}
       <div class="section-tools"><button class="copy-for-ai btn" type="button" data-ai-scope="section" aria-label="Copy for AI · ${esc(s.title)}" title="Copy the visible items in this section as one prompt">Copy for AI</button><span class="sr-only" role="status"></span></div>
       ${s.items.map((it) => renderItem(it, { todayId })).join("")}
     </details>`).join("")}
-    ${emptyDeadline.map(renderEmptySection).join("")}
+    ${emptyDeadline.map((key) => renderEmptySection(key, digest)).join("")}
     <p class="empty filter-empty" id="filter-empty" hidden>No items match this view.</p>
     ${renderOverflow(digest?.overflow || [])}
     ${renderRelatedResearch(digest?.researchByTopic)}
@@ -991,7 +1001,7 @@ function wireDigestPage(route) {
       block.hidden = !!active && !visible;
       if (active && visible) block.open = true;
       const link = $(`[data-section-link="${block.dataset.section}"] span`, root);
-      $(".section-count", block).textContent = visible;
+      if (!block.matches(".empty-section")) $(".section-count", block).textContent = visible;
       if (link) link.textContent = visible;
     }
     const related = $("#related-research", root);

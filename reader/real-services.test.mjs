@@ -9,6 +9,7 @@ import { createRealServices, toUiProfile, toStoredProfile, toStoredSettings, set
   suggestTopicSpelling, checkApiConnection, parseConnectLink, API_KEY_SECRET } from "./real-services.mjs";
 import { checkServices, defaultProfile, DIGEST_EXTRAS } from "./services.mjs";
 import { readerCacheKey } from "./embed.mjs";
+import { SELECT_DEFAULTS } from "./select.mjs";
 import * as searches from "./searches.mjs";
 import * as text from "./text.mjs";
 
@@ -174,6 +175,38 @@ test("a degraded brew keeps the saved digest", async () => {
   await s.saveProfile(fictional());
   await assert.rejects(s.brew({ mode: "full" }), (e) => e.kind === "degraded" && /coverage is degraded/.test(e.message));
   assert.equal((await s.listDigests()).length, 0);
+});
+
+test("papers publish when funding sources fail, but never replace funding already in today's digest", async () => {
+  const store = openStore(memoryAdapter());
+  let answered = false;
+  const { reader } = await loadDemoFeed({ base: new URL("./", import.meta.url).href, fetcher: fileFetcher });
+  const enabled = { ...SELECT_DEFAULTS.enabled, ...reader.settings?.enabled, opportunities: true };
+  const { services: s, clock } = await services({ store, worker: inProcessWorker(store, {
+    reader: { ...reader, settings: { ...reader.settings, enabled } }, feedTransform: (f) => {
+    const { source_specs, ...feed } = f; // eslint-disable-line no-unused-vars
+    return { ...feed, sources: { ...feed.sources,
+      "Fictional Grants": { section: "opportunities", kind: "nih_reporter", ok: answered, items: answered ? 1 : 0 } } };
+  } }) });
+  const ui = fictional();
+  await s.saveProfile({ ...ui, sections: { ...ui.sections, opportunities: { on: true, max: 5 } },
+    opportunityProfile: { career_stage: "Postdoctoral researcher", institution_type: "Nonprofit university", country: "United States", applicant_role: "Fellow" } });
+  const brew = async () => { clock.t += 1000; return s.getDigest((await s.brew({ mode: "full" })).digestId); };
+  const first = await brew();
+  assert.ok(first.items.some((it) => it.section === "research"));
+  assert.deepEqual(first.failedDeadlineSections, ["opportunities"]);
+  // Failing again changes nothing the reader had, so it may publish again.
+  assert.deepEqual((await brew()).failedDeadlineSections, ["opportunities"]);
+  answered = true;
+  const good = await brew();
+  assert.deepEqual(good.failedDeadlineSections, []);
+  // Today's digest now lists a call: a later failure must keep it.
+  const readDigest = store.digest, saved = await store.digest(good.id);
+  store.digest = async () => ({ ...saved, picks: [...saved.picks, { key: "call", section: "opportunities" }] });
+  answered = false;
+  await assert.rejects(brew(), (e) => e.kind === "degraded" && /^Funding source coverage is degraded/.test(e.message));
+  store.digest = readDigest;
+  assert.equal((await store.digest(good.id)).runId, saved.runId);
 });
 
 test("the searches' requests carry no User-Agent", async () => {

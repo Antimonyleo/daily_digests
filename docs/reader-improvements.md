@@ -1143,3 +1143,10 @@ more. Quick failures still get three attempts, and so does every failure in
 the background build. A complete listing can be reused for 48 hours instead
 of 12, matching the retained feeds. Deadlines are still checked at Brew
 time, but changes at the portal can take that long to appear.
+
+In the same replay a reader in Germany got no digest, because the EU portal
+is the only live Funding source there and one failed section stopped the
+Brew. The Reader now publishes the papers and marks that section
+Unavailable. If today's digest already lists items in the failed section, a
+repeat Brew still stops and keeps them. Paper coverage rules are unchanged,
+and the installed app keeps its original rule.

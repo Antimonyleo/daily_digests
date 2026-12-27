@@ -822,6 +822,7 @@ export async function createRealServices(deps = {}) {
       }
       return { id: d.id, brewedAt: d.runAt ?? d.createdAt, mode: d.mode, summarizer: extras.summarizer || summarizerLabel("extractive"),
         items, funnel: d.funnel, sourceCheck: extras.sourceCheck || [], feedGeneratedAt: extras.feedGeneratedAt || null,
+        failedDeadlineSections: extras.failedDeadlineSections || [],
         researchByTopic: Array.isArray(extras.researchByTopic) ? extras.researchByTopic : [],
         overflow, notShown: extras.notShown || null };
     },

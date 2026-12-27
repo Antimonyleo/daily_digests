@@ -8,7 +8,7 @@ import {
   opportunityContext, readerSourceSections, CALL_TYPES,
 } from "./opportunities.mjs";
 import {
-  brewDigest, coverageError, deadlineSupply, feedSpecs, isActionable, opportunityRelevance, placeItem, sectionOn,
+  brewDigest, coverageError, deadlineSupply, DEADLINE_DEGRADED, feedSpecs, isActionable, opportunityRelevance, placeItem, sectionOn,
   readerSections, windowItems,
 } from "./digest.mjs";
 import {
@@ -103,14 +103,17 @@ test("a reader's sections and country choose the sources, and calls follow the s
   }
 });
 
-test("funding and events coverage: every provider failed stops the brew; empty sections are reported", () => {
+test("funding and events coverage: failed and empty sections are reported and never stop the papers", () => {
   for (const c of golden.coverage) {
     const feed = { sources: c.sources };
     const settings = settingsOf(c.settings);
     const profile = loadOpportunityProfile(c.profile);
     const got = coverageError(feed, null, { days: 2, settings, opportunityProfile: profile });
-    assert.equal(got?.message ?? null, c.expected, JSON.stringify(c.sources));
-    assert.deepEqual(deadlineSupply(feed, { days: 2, settings, opportunityProfile: profile }).empty, c.empty);
+    const supply = deadlineSupply(feed, { days: 2, settings, opportunityProfile: profile });
+    // The app stops where the Reader publishes its papers and names the section.
+    assert.equal(got, null, JSON.stringify(c.sources));
+    assert.equal(supply.failed.length ? DEADLINE_DEGRADED(supply.failed[0]) : null, c.expected, JSON.stringify(c.sources));
+    assert.deepEqual(supply.empty, c.empty);
   }
 });
 
@@ -296,8 +299,8 @@ test("the shared feed's calls, applicant regions, app-only and browser-fetched s
   const supply = (deadlineStats) => deadlineSupply(feed, { days: 1, settings, opportunityProfile: profiles.us, deadlineStats });
   assert.deepEqual(supply(null).failed, []);
   assert.deepEqual(supply([{ source: "Fictional Grants Office", ok: false, items: 0 }]).failed, ["opportunities"]);
-  assert.match(coverageError(feed, null, { days: 1, settings, opportunityProfile: profiles.us,
-    deadlineStats: [{ source: "Fictional Grants Office", ok: false, items: 0 }] }).message, /^Funding source coverage is degraded/);
+  assert.equal(coverageError(feed, null, { days: 1, settings, opportunityProfile: profiles.us,
+    deadlineStats: [{ source: "Fictional Grants Office", ok: false, items: 0 }] }), null);
   assert.deepEqual(supply([{ source: "Fictional Grants Office", ok: true, items: 0 }]).empty, ["opportunities"]);
   assert.equal(coverageError(feed, null, { days: 1, settings, opportunityProfile: profiles.us,
     deadlineStats: [{ source: "Fictional Grants Office", ok: true, items: 2 }] }), null);

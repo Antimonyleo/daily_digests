@@ -12,7 +12,7 @@
 //     (digest.mjs), writes the summaries (text.mjs) and records it (store.mjs).
 //     input = {source: "reader", now: ms, digestId, timeZone, mode, backfillDays?}
 //   "demo" (runBrew): the fictional golden fixture, recorded by the page.
-import { brewDigest, catchUpWindow, poolDays, sectionOn, versionLinkView } from "./digest.mjs";
+import { brewDigest, catchUpWindow, DEADLINE_DEGRADED, poolDays, sectionOn, versionLinkView } from "./digest.mjs";
 import { fundingRegions, loadOpportunityProfile, opportunityContext } from "./opportunities.mjs";
 import { readerSettings, unitFloat32 } from "./embed.mjs";
 import { SELECT_DEFAULTS } from "./select.mjs";
@@ -463,6 +463,12 @@ export async function runReaderBrew(input, progress, deps) {
   // pipeline.ingest_all's coverage gates (digest.mjs coverageError): a degraded
   // brew stops, and the saved digest stays.
   if (out.coverage) throw brewError("degraded", out.coverage.message || String(out.coverage), { gate: out.coverage.gate });
+  // Papers still publish when every funding or events source fails, unless
+  // that would replace listings today's digest already has.
+  const today = out.failedDeadlineSections?.length ? await store.digest(digestId) : null;
+  const known = today ? (await store.getValue(DIGEST_EXTRAS(digestId), {}))?.failedDeadlineSections || [] : [];
+  const lost = out.failedDeadlineSections?.find((s) => !known.includes(s) && today?.picks?.some((p) => p.section === s));
+  if (lost) throw brewError("degraded", DEADLINE_DEGRADED(lost), { gate: "deadline" });
   if (out.emptyDeadlineSections?.length) {
     progress("rank", "Ranking against your interests…", 0.7, { emptyDeadlineSections: out.emptyDeadlineSections });
   }
@@ -525,6 +531,7 @@ export async function runReaderBrew(input, progress, deps) {
     // Enabled deadline sections with no qualifying record ("No qualifying
     // funding or events records today.").
     emptyDeadlineSections: out.emptyDeadlineSections || [],
+    failedDeadlineSections: out.failedDeadlineSections || [],
     appOnlySources: out.appOnlySources || [],
   });
   // Pip's deck for this digest, rebuilt from the brew as run_all does. Pip

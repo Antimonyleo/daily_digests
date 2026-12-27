@@ -237,7 +237,8 @@ Checked in the demo (`?demo`: fictional calls and events stand in for the feed's
 - [x] Section titles `Funding & Opportunities` and `Events & Calls`, in the contents strip and as section blocks.
 - [x] Today's digest shows an enabled section with no qualified items as an empty block (count 0) with the old notes: `No qualified new funding calls were selected in this brew. Calls that do not pass the topic, deadline, official-source, and eligibility checks remain excluded.` / `No qualified new events were selected in this brew. Events that do not pass the topic, date, official-source, and eligibility checks remain excluded.`
 - [~] During a Brew, the worker’s `emptyDeadlineSections` notice appears under the progress bar. The digest also explains an empty deadline section.
-- [~] Degraded wording: `Funding source coverage is degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current digest. Check source health and retry.` (and `Events …`) comes from the brew as a `degraded` error; the brew page shows it as given and the saved digest stays. Needs the worker's funding sources to be seen in a real brew.
+- [x] When every Funding or Events source fails, the papers still publish and that section shows `Unavailable` with a note. The app stops instead. A repeat Brew still stops if today's digest already lists items in that section.
+- [~] Degraded wording for that repeat Brew: `Funding source coverage is degraded: every configured provider failed. Brew stopped so a partial slate does not replace the current digest. Check source health and retry.` (and `Events …`) comes from the brew as a `degraded` error; the brew page shows it as given and the saved digest stays. Needs the worker's funding sources to be seen in a real brew.
 
 ### Card facts (D:620-650, W:1063-1082, O:394-454)
 - [x] `.opportunity-facts` with `data-opportunity-kind` event / call / funding.
