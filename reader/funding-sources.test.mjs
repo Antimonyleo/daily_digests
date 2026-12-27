@@ -316,13 +316,22 @@ test("a brew retries a quick EU failure but not a slow one, and the build retrie
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: brewTime });
   let calls = 0, ms = 0;
   const failing = async () => { calls++; t.mock.timers.tick(ms); return new Response("", { status: 504 }); };
-  const brew = () => runFundingSearches({ specs: [msca], now: brewTime, fetch: failing, sleep: async () => {} });
+  const brew = (specs = [msca]) => runFundingSearches({ specs, now: brewTime, fetch: failing, sleep: async () => {} });
   assert.equal((await brew()).stats[0].ok, false);
   assert.equal(calls, 3);
   calls = 0; ms = 30000;
   assert.equal((await brew()).stats[0].ok, false);
   assert.equal(calls, 1);
+  // A second EU search does not wait for the same outage, and the next brew asks again.
   calls = 0;
+  assert.deepEqual((await brew([eu, msca])).stats.map((s) => s.ok), [false, false]);
+  assert.equal(calls, 1);
+  await brew([eu, msca]);
+  assert.equal(calls, 2);
+  calls = 0; ms = 0;
+  await brew([eu, msca]);
+  assert.equal(calls, 6);
+  calls = 0; ms = 30000;
   const build = assert.rejects(publicEuListing("msca", failing, collected), /504/);
   for (let i = 0; i < 40; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); }
   await build;

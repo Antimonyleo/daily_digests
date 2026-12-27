@@ -1139,7 +1139,8 @@ the listings. Papers were compared within 12 s. Three failed EU requests
 of about 30 s each took most of the rest.
 
 A Brew now stops asking the portal after a failure that took 20 seconds or
-more. Quick failures still get three attempts, and so does every failure in
+more. Any other EU search in that Brew then fails at once.
+Quick failures still get three attempts, and so does every failure in
 the background build. A complete listing can be reused for 48 hours instead
 of 12, matching the retained feeds. Deadlines are still checked at Brew
 time, but changes at the portal can take that long to appear.

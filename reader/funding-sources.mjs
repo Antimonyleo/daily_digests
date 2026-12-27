@@ -866,7 +866,8 @@ const EU_FIELDS = ["title", "identifier", "status", "deadlineDate", "startDate",
   "typesOfAction", "deadlineModel", "url"];
 
 // Multipart JSON parts: a CORS simple request, so no preflight.
-function euSearch(ctx, page, programme, division) {
+async function euSearch(ctx, page, programme, division) {
+  if (ctx.euPortal?.down) throw ctx.euPortal.down;
   const must = [{ terms: { type: ["1"] } }, { terms: { status: ["31094501", "31094502"] } }];
   if (programme) must.push({ terms: { frameworkProgramme: [programme] } });
   if (division) must.push({ terms: { programmeDivision: [division] } });
@@ -877,9 +878,16 @@ function euSearch(ctx, page, programme, division) {
   part("displayFields", EU_FIELDS);
   part("sort", { field: "sortStatus", order: "ASC" });
   const params = [["apiKey", "SEDIA"], ["text", "***"], ["pageSize", String(EU.pageSize)], ["pageNumber", String(page)]];
-  return requestJson(ctx, `${EU_SEARCH_URL}?${urlencode(params)}`, {
-    method: "POST", body: form, headers: { Accept: "application/json", "User-Agent": USER_AGENT },
-  }, EU.timeoutMs, ctx.background ? Infinity : EU.slowMs);
+  const started = Date.now();
+  try {
+    return await requestJson(ctx, `${EU_SEARCH_URL}?${urlencode(params)}`, {
+      method: "POST", body: form, headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    }, EU.timeoutMs, ctx.background ? Infinity : EU.slowMs);
+  } catch (error) {
+    // The other EU search of this brew would wait just as long.
+    if (ctx.euPortal && error?.transient && Date.now() - started >= EU.slowMs) ctx.euPortal.down = error;
+    throw error;
+  }
 }
 
 function first(metadata, key) {
@@ -1109,9 +1117,10 @@ export async function runFundingSearches({ profile, specs, now, fetch, loadEu, s
   // A topic and a career-award query can return the same id. Reuse only
   // successful reads for this brew. Recheck deadlines on the next one.
   const grantDetails = { cache: new Map(), limit: 3 };
+  const euPortal = { down: null };
   const found = [], stats = [];
   for (const spec of fundingSpecs(specs, { sections, regions })) {
-    const ctx = { fetch, loadEu, sleep, now, timeoutMs, grantDetails, diagnostics: {} };
+    const ctx = { fetch, loadEu, sleep, now, timeoutMs, grantDetails, euPortal, diagnostics: {} };
     try {
       const { items: rows } = await ADAPTERS[spec.kind](ctx, spec, profile);
       for (const item of routeCalls(spec, rows, { eventsOn: Boolean(sections.events) })) found.push({ ...item, spec: spec.name });
