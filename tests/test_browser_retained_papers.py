@@ -152,6 +152,25 @@ def test_returning_reader_also_gets_older_leavers(monkeypatch, published):
     assert reader(monkeypatch, report, catchup, 10) == (["new", "recent", "older"], [True])
 
 
+def test_dropped_paper_moves_to_catchup_after_day_five_and_expires_after_day_fourteen(monkeypatch):
+    # NOW is day six, when a returning reader needs the catch-up file.
+    published_at = NOW - timedelta(days=6)
+    previous = snapshot({FEED.name: record([paper("leaver", 6)], at=published_at)}, published_at)
+    tail = None
+    for age in range(1, 16):
+        at = published_at + timedelta(days=age)
+        report = snapshot({FEED.name: record([], at=at)}, at)
+        catchup = {**snapshot({}, at), "days": collector.CATCHUP_DAYS}
+        collector.retain_dropped_papers(report, catchup["sources"], previous, tail, now=at)
+        tail = collector.validate_catchup(catchup, report, now=at)
+        assert keys(report["sources"][FEED.name]["items"]) == (["leaver"] if age <= 5 else [])
+        older = tail["sources"].get(FEED.name, {}).get("items", [])
+        assert keys(older) == (["leaver"] if 6 <= age <= 14 else [])
+        if age == 6:
+            assert reader(monkeypatch, report, tail, 10) == (["leaver"], [True])
+        previous = report
+
+
 @pytest.mark.parametrize("tails", [RuntimeError("404"), {"version": 1, "public_only": True, "sources": {}}])
 def test_unavailable_catch_up_file_leaves_the_main_feed(monkeypatch, published, tails):
     report, _ = published
