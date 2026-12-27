@@ -552,6 +552,10 @@ def with_language_decisions(report):
     return annotated
 
 
+# A copy must outlive the build, its browser checks and the deployment. The
+# build rejects the whole site if one reaches 48 hours on the way.
+PUBLISH_MARGIN = timedelta(hours=1)
+
 # Journal IDs checked against the publisher's article DOIs and ISSNs.
 NATURE_VENUES = {
     "Nature": "S137773608",
@@ -577,7 +581,7 @@ NATURE_VENUES = {
 
 
 def nature_fallbacks(sources, previous, *, now):
-    """Only fill expired, failed Nature feeds. Never merge two editions of a journal."""
+    """Only fill failed Nature feeds whose copy carry_forward let go. Never merge two editions of a journal."""
     from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.models import SourceSpec
     from dailydigest.publications import derive_doi
@@ -594,7 +598,7 @@ def nature_fallbacks(sources, previous, *, now):
         # Keep the original RSS clock through multiple fallback or failed builds.
         stamp = old.get("rss_fetched_at") or old.get("fetched_at")
         try:
-            if now - datetime.fromisoformat(stamp) <= timedelta(hours=48):
+            if now + PUBLISH_MARGIN - datetime.fromisoformat(stamp) <= timedelta(hours=48):
                 continue
         except (ValueError, TypeError):
             continue
@@ -640,7 +644,7 @@ def carry_forward(report, previous, *, now=None):
         if any(old.get(field) != failed.get(field) for field in IDENTITY_FIELDS):
             continue
         try:
-            valid = _validate_record(name, old, now=now)
+            valid = _validate_record(name, old, now=now + PUBLISH_MARGIN)
         except (ValueError, TypeError):
             continue
         if valid:

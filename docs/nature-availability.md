@@ -39,7 +39,8 @@ remaining supply. A sustained OpenAlex 429 can still stop Brew separately.
 
 After the normal publication checks pass, the Collector can query the
 matching OpenAlex venue when the current RSS request failed and a prior
-matching RSS timestamp proves that its 48 hours have elapsed. Each
+matching RSS timestamp proves that its 48 hours have elapsed or end within
+the hour that a build may still need. Each
 journal has its own query. Unknown dates, empty results and errors leave
 the source unavailable. A successful RSS fetch takes precedence.
 
@@ -57,3 +58,11 @@ retained RSS article URLs matched by DOI. RSS and indexed articles have
 different windows and contents, so this is overlap, not a recall estimate.
 Some known DOIs listed PubMed as their primary source. Do not silently
 replace RSS or combine all 19 journals under one shared cap.
+
+## First live expiry
+
+Build 52049712089 collected at 03:47–03:53 UTC on December 27 and kept the
+Nature Biotechnology copy from 03:53:13 two days earlier. The copy reached
+48 hours before the build step validated it, which rejected the whole site.
+The previous site stayed online. The Collector now lets go of any copy with
+less than one hour left, for every source.

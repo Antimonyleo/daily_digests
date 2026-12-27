@@ -672,14 +672,27 @@ def test_bundled_lists_are_collected_from_the_app_files_without_requests(monkeyp
     assert collector.validate_report(snapshot, now=NOW)['fresh_ok'] == 2
 
 
-def test_nature_fallback_only_after_expiry_preserves_rss_error_and_unique_journal_dois(monkeypatch):
+def test_a_retained_copy_outlives_the_build_that_publishes_it():
+    # On 2026-12-27 a copy passed collection and reached 48 hours minutes later,
+    # so the build rejected the whole site.
+    current, previous, _ = scenario('scheduled-retained-arxiv', NOW)
+    name = 'c'
+    for age, kept in [(timedelta(hours=46, minutes=59), True), (timedelta(hours=47, minutes=57), False)]:
+        previous['sources'][name]['fetched_at'] = (NOW - age).isoformat()
+        merged = collector.carry_forward(current, previous, now=NOW)
+        assert bool(merged['sources'][name].get('carried_forward')) is kept
+        for minutes in (0, 10, 59):  # collection, build and browser checks
+            collector._validate_record(name, merged['sources'][name], now=NOW + timedelta(minutes=minutes))
+
+
+def test_nature_fallback_only_near_expiry_preserves_rss_error_and_unique_journal_dois(monkeypatch):
     from dailydigest.ingest.openalex import OpenAlexVenuesSource
     from dailydigest.models import Item
 
     name = 'Nature Materials'
     record = dict(kind='rss', section='research', url='https://www.nature.com/nmat.rss',
                   days=21, category=None, items=[])
-    old = dict(record, status='ok', fetched_at=(NOW - timedelta(hours=48)).isoformat())
+    old = dict(record, status='ok', fetched_at=(NOW - timedelta(hours=47)).isoformat())
     old['items'] = [{'url': 'https://doi.org/10.1038/paper', 'external_id': 'original-rss-id'}]
     previous = {'sources': {name: old}}
     failed = dict(record, status='error', error='HTTP 503', fetched_at=None)
