@@ -684,6 +684,12 @@ function showError(message) {
   $("#app-error").hidden = false;
   setStatus("Action needs attention");
 }
+// Brew messages promise that the saved digest is safe. A first brew has none.
+export function firstBrewMessage(message) {
+  return message.replace("Your saved digest is unchanged", "No digest was created")
+    .replace("Your saved digests are still here; brew again", "Brew again")
+    .replace(/ so (?:generic feeds do|a partial slate does) not replace the current (?:personalized )?digest/, " and no digest was created");
+}
 function errorText(error) { return String(error?.message || error || "Something went wrong."); }
 function storageTrouble(error) {
   if (error?.kind !== "storage") return false;
@@ -1487,7 +1493,7 @@ async function renderBrewPage(route) {
     <h1 id="brew-title">Brewing your digest</h1>
     <div class="brew-progress"><span id="detail" aria-live="polite">Starting…</span><span id="brew-time" role="timer">0:00</span></div>
     <div class="progress-shell" id="progress-shell" role="progressbar" aria-label="Brewing progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="6"><div class="progress-bar" id="progress-bar" style="width: 6%"></div></div>
-    <p class="serving-note" id="brew-note">Keep this tab open. Your previous digest stays available until the new one is saved.</p>
+    <p class="serving-note" id="brew-note">Keep this tab open.${list.length ? " Your previous digest stays available until the new one is saved." : ""}</p>
     <p id="brew-deadlines" hidden></p>
     <div class="err" id="err" role="alert" hidden></div>
     <button class="btn retry" id="retry-button" type="button" hidden>Try again</button>
@@ -1568,7 +1574,9 @@ async function runBrew(mode) {
   } catch (error) {
     const stopped = error.kind === "cancelled";
     const title = stopped ? "Brew stopped" : "This brew needs attention";
-    const message = stopped ? "Brew stopped before publication. Your saved digest is unchanged." : errorText(error);
+    const wording = stopped ? "Brew stopped before publication. Your saved digest is unchanged." : errorText(error);
+    const saved = await app.services.listDigests().catch(() => null);
+    const message = saved?.length === 0 ? firstBrewMessage(wording) : wording;
     setStatus(title);
     if (app.route.page !== "brew") {
       status.textContent = message;

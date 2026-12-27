@@ -8,7 +8,7 @@ import {
   doiFromQuery, itemMatches, percentages, commitPriority, weightsAfterAdd, priorityTotal, parseTopicDraft,
   backupReminderDue, backupReminderText, sourceMix, usefulnessLine, learningMessage, renderItem, renderSavedCard, sectionTitle, canHaveReasons,
   daysUntil, countdownText, countdownSoon, opportunityFacts, comingDeadlines, renderComingDeadlines, renderTracked,
-  emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, renderResearchTopics, focusExamples, pipMarkup, opportunityProfileForm,
+  firstBrewMessage, emptyDeadlineSections, renderEmptySection, emptyDeadlineNote, renderRelatedResearch, renderResearchTopics, focusExamples, pipMarkup, opportunityProfileForm,
 } from "./app.mjs";
 import { runBrew, loadDemoFeed, withSections } from "./worker.mjs";
 import { createDemoServices } from "./demo-services.mjs";
@@ -25,6 +25,21 @@ test("escaping and links", () => {
   assert.equal(esc(`<script>"x"&'y'</script>`), "&lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;");
   assert.equal(safeUrl("javascript:alert(1)"), "#");
   assert.equal(safeUrl("https://example.org/a"), "https://example.org/a");
+});
+
+test("a first brew that stops never mentions a digest the reader does not have", () => {
+  // Read the wording from the sources, so a new or changed message is checked too.
+  const source = ["worker", "searches", "digest", "real-services"].map((name) =>
+    readFileSync(new URL(`./${name}.mjs`, import.meta.url), "utf8").replace(/["`]\s*\+\s*["`]/g, "")).join("\n");
+  const messages = source.match(/["`][^"`\n]*(?:saved digests? (?:is|are)|replace the current)[^"`\n]*["`]/g);
+  assert.ok(messages.length >= 9, `${messages.length} messages found`);
+  for (const message of messages) {
+    const shown = firstBrewMessage(message);
+    assert.match(shown, /No digest was created|no digest was created|Brew again when/, message);
+    assert.doesNotMatch(shown, /saved digest|current (?:personalized )?digest/);
+  }
+  const other = "Add your topics in Settings first.";
+  assert.equal(firstBrewMessage(other), other);
 });
 
 test("greeting follows the time of day, then reading habits", () => {
