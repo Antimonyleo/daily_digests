@@ -1145,6 +1145,12 @@ the background build. A complete listing can be reused for 48 hours instead
 of 12, matching the retained feeds. Deadlines are still checked at Brew
 time, but changes at the portal can take that long to appear.
 
+If the portal fails every attempt in a build and no listing is left, the
+build publishes a marker with the time. For up to 12 hours a Brew then
+reports the source as unavailable at once instead of waiting for the same
+failure. A recovered portal is noticed at the next build or when the marker
+expires.
+
 In the same replay a reader in Germany got no digest, because the EU portal
 is the only live Funding source there and one failed section stopped the
 Brew. The Reader now publishes the papers and marks that section

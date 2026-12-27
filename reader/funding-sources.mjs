@@ -996,7 +996,8 @@ export async function publicEuListing(key, fetcher = fetch, collected = Date.now
 }
 
 // A failed refresh may reuse the last complete listing only for the remainder
-// of its original 48 hours, as other sources do. Deadlines are checked at Brew time. Apply the same rule when the reader opens it.
+// of its original 48 hours, as other sources do. Apply the same rule when the
+// reader opens it. Deadlines are checked at Brew time.
 export function usableEuListing(data, key, now) {
   if (data?.key !== key || !Number.isFinite(data.collected) || data.collected > now
       || now - data.collected > 2 * DAY || !Array.isArray(data.results) || data.results.length !== data.total) return false;
@@ -1004,13 +1005,19 @@ export function usableEuListing(data, key, now) {
   return !ids.has("") && ids.size === data.total;
 }
 
+// The build publishes {key, down: time} when the portal failed every attempt and
+// no listing is left. A brew then skips the same wait. Builds run about every
+// eight hours, so an older marker says nothing about the portal now.
+export const euPortalDown = (data, key, now) => data?.key === key && Number.isFinite(data.down)
+  && data.down <= now && now - data.down <= DAY / 2;
+
 async function euSnapshot(ctx, programme, division) {
   if (!ctx.loadEu || programme !== HORIZON_EUROPE) return null;
   const key = division ? "msca" : "horizon";
-  try {
-    const data = await ctx.loadEu(key);
-    if (usableEuListing(data, key, ctx.now)) return data;
-  } catch { /* optional file unavailable, query the portal */ }
+  let data = null;
+  try { data = await ctx.loadEu(key); } catch { /* optional file unavailable, query the portal */ }
+  if (usableEuListing(data, key, ctx.now)) return data;
+  if (euPortalDown(data, key, ctx.now)) throw new PyError("ConnectError", "The EU portal did not answer the latest site build");
   return null;
 }
 

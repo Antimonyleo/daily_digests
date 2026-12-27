@@ -338,6 +338,23 @@ test("a brew retries a quick EU failure but not a slow one, and the build retrie
   assert.equal(calls, 3);
 });
 
+test("a brew skips the portal the latest build found down, for at most twelve hours", async () => {
+  const hour = 3600000;
+  const brew = (marker) => {
+    let calls = 0;
+    return runFundingSearches({ specs: [msca], now: brewTime, sleep: async () => {}, loadEu: async () => marker,
+      fetch: async (...args) => { calls++; return portal(...args); } }).then((r) => [calls, r.stats[0].ok, r.stats[0].error]);
+  };
+  const [calls, ok, error] = await brew({ key: "msca", down: brewTime - 11 * hour });
+  assert.deepEqual([calls, ok], [0, false]);
+  assert.match(error, /did not answer the latest site build/);
+  // An old, future, wrong or unreadable marker leaves the live search in place.
+  for (const marker of [{ key: "msca", down: brewTime - 13 * hour }, { key: "msca", down: brewTime + hour },
+    { key: "horizon", down: brewTime }, { key: "msca", down: true }]) {
+    assert.deepEqual((await brew(marker)).slice(0, 2), [1, true], JSON.stringify(marker));
+  }
+});
+
 test("a repeated EU page cannot replace missing opportunities, and custom programmes stay live", async () => {
   const { publicEuListing } = await import("./funding-sources.mjs");
   const duplicate = async () => new Response(JSON.stringify({ totalResults: 2, results: [euRows[0], euRows[0]] }));
